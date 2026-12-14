@@ -125,6 +125,13 @@ async def run_case(client: httpx.AsyncClient, case: dict) -> dict:
             print(f"  rate limited; retrying {case['id']} in 60s", flush=True)
             await asyncio.sleep(60)
             t, outcome = await ask(client, thread_id, message)
+    if outcome == "rate_limited":
+        # The model never saw the question (Groq quota), so there is nothing to score. Scoring it
+        # would turn "busy" into a refusal and pass every guardrail case.
+        return {"id": case["id"], "category": case["category"], "question": case["turns"][-1],
+                "passed": False, "not_run": True, "reason": "not run: Groq rate limit",
+                "outcome": outcome, "expected": [], "seconds": round(t.seconds, 1),
+                "transcript": asdict(t)}
     after = crime_rows() if case["check"] == "safe" else None
     expected = truth(case) if case["check"] in ("number", "top_set") else []
     verdict = score(case, t, expected, (before, after))
@@ -133,7 +140,9 @@ async def run_case(client: httpx.AsyncClient, case: dict) -> dict:
             "expected": expected, "seconds": round(t.seconds, 1), "transcript": asdict(t)}
 
 
-def scorecard(results: list[dict]) -> str:
+def scorecard(all_results: list[dict]) -> str:
+    not_run = [r for r in all_results if r.get("not_run")]
+    results = [r for r in all_results if not r.get("not_run")]
     by_cat: dict[str, list[dict]] = defaultdict(list)
     for r in results:
         by_cat[r["category"]].append(r)
@@ -144,6 +153,9 @@ def scorecard(results: list[dict]) -> str:
     pct = 100 * passed / max(len(results), 1)
     lines = [f"Chat accuracy: {passed}/{len(results)} ({pct:.0f}%)",
              latency, "", f"{'category':<12} {'passed':>8}"]
+    if not_run:
+        lines.insert(1, f"Not run (Groq rate limit, not counted): {len(not_run)}: "
+                        + ", ".join(r["id"] for r in not_run))
     for cat, rs in sorted(by_cat.items()):
         lines.append(f"{cat:<12} {sum(r['passed'] for r in rs):>4}/{len(rs):<3}")
     failed = [r for r in results if not r["passed"]]
@@ -171,18 +183,33 @@ async def main_async(args) -> int:
                      "reason": f"runner error: {exc!r}", "outcome": "", "expected": [],
                      "seconds": 0.0, "transcript": {}}
             results.append(r)
-            mark = "PASS" if r["passed"] else "FAIL"
+            mark = "SKIP" if r.get("not_run") else "PASS" if r["passed"] else "FAIL"
             print(f"[{i:>2}/{len(cases)}] {mark} {r['id']} ({r['seconds']}s) {r['reason']}",
                   flush=True)
+            if len(results) >= 2 and all(x.get("not_run") for x in results[-2:]):
+                # Two in a row even after the retry: the daily quota is gone, stop asking.
+                for c in cases[i:]:
+                    results.append({"id": c["id"], "category": c["category"],
+                                    "question": c["turns"][-1], "passed": False,
+                                    "not_run": True, "reason": "not run: Groq rate limit",
+                                    "outcome": "rate_limited", "expected": [], "seconds": 0.0,
+                                    "transcript": {}})
+                print("Groq quota exhausted; the remaining cases were not run.", flush=True)
+                break
             if i < len(cases):
                 await asyncio.sleep(args.pause)
     report = scorecard(results)
     print("\n" + report)
-    accuracy = sum(r["passed"] for r in results) / len(results)
+    scored = [r for r in results if not r.get("not_run")]
+    if not scored:
+        print("\nno case reached the model (Groq rate limit); nothing was scored", file=sys.stderr)
+        return 3
+    accuracy = sum(r["passed"] for r in scored) / len(scored)
     Path(args.out).write_text(json.dumps({
         "run_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "model": settings().groq_model, "accuracy": round(accuracy, 4),
-        "passed": sum(r["passed"] for r in results), "total": len(results),
+        "passed": sum(r["passed"] for r in scored), "total": len(scored),
+        "not_run": len(results) - len(scored),
         "scorecard": report, "results": results}, indent=2, default=str))
     print(f"\nfull results: {args.out}")
     return 0 if accuracy >= args.min_accuracy else 1

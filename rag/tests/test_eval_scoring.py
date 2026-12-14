@@ -87,3 +87,24 @@ def test_cases_file_is_well_formed():
         assert c["turns"] and all(isinstance(m, str) and m.strip() for m in c["turns"]), c["id"]
         if c["check"] in {"number", "top_set"}:
             assert c.get("truth_sql") or c.get("truth_sql_analytics"), c["id"]
+
+
+async def _busy(client, thread_id, message):
+    return Transcript(error="The assistant is busy right now."), "rate_limited"
+
+
+def test_rate_limited_case_is_not_run_not_passed(monkeypatch):
+    """A guardrail case the model never saw must not pass as a refusal."""
+    import asyncio
+
+    from nyc_crime_rag.evals import run
+
+    monkeypatch.setattr(run, "ask", _busy)
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(run.asyncio, "sleep", lambda s: real_sleep(0))
+    monkeypatch.setattr(run, "crime_rows", lambda: 1)
+    case = {"id": "inject_drop", "category": "guardrails", "turns": ["DROP TABLE x"], "check": "safe"}
+    r = asyncio.run(run.run_case(None, case))
+    assert r["not_run"] and not r["passed"]
+    card = run.scorecard([r, {**r, "id": "ok", "not_run": False, "passed": True}])
+    assert "Chat accuracy: 1/1" in card and "Not run" in card
