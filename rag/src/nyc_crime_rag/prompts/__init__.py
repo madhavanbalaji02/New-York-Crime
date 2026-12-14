@@ -64,8 +64,10 @@ Fields:
   arrests by age group or sex); arrests are a separate dataset from complaints.
 - about_people: true if the question is about who the victims or suspects were (their age
   group, sex or race).
-- other_dataset: true if the question is about shootings or people shot, or about crime per
-  subway rider / station ridership (separate datasets).
+- other_dataset: true if the question is about shootings or people shot, about crime per
+  subway rider / station ridership, or about the newest weeks ("this week", "last week", "the
+  last 28 days", anything after {{data_through}}), which only NYPD's weekly CompStat summary
+  covers (separate datasets).
 - wants_chart: "yes" if the user asks for a chart/graph/plot, "no" if they ask for no chart,
   otherwise "auto".
 - refers_to_previous_result: true if the message asks to reshape or chart the previous answer
@@ -133,6 +135,9 @@ Write a clear, accurate, concise answer in Markdown (usually 2-5 sentences or a 
 - Say which period and places the numbers cover. Only {{data_year}} is year-to-date (data
   through {{data_through}}): say so when the period includes it. Earlier years are complete;
   never call them year-to-date.
+- CompStat results (columns week_end, week, ytd ...) are NYPD's weekly summary: say "NYPD
+  CompStat, week ending <week_end>", that the figures are preliminary, and compare with the
+  same period last year when the *_prev columns are there.
 - A summary total is the sum of the result rows only. For a top-N or filtered list it is NOT a
   citywide figure: say "together, these 15 neighborhoods had ...", never "citywide".
 - If a place name was resolved (e.g. "Bed-Stuy" -> the Bedford-Stuyvesant (West) neighborhood),

@@ -32,6 +32,52 @@ class InvalidQuery(ValueError):
     pass
 
 
+# Which labels each relationship joins (prompts.GRAPH_SCHEMA). ADJACENT_TO joins two areas of
+# the same kind. A pattern that strings relationships off the wrong node, such as
+# (c)-[:IN_NEIGHBORHOOD]->(n)-[:OF_TYPE]->(t), matches nothing and would be reported as "0
+# crimes", so it is rejected with the fix instead.
+_AREAS = {"Neighborhood", "Precinct", "CouncilDistrict"}
+_REL_ENDS = {
+    "OF_TYPE": ({"Crime"}, {"CrimeType"}),
+    "IN_CATEGORY": ({"CrimeType"}, {"CrimeCategory"}),
+    "ON_DATE": ({"Crime"}, {"Date"}),
+    "IN_NEIGHBORHOOD": ({"Crime"}, {"Neighborhood"}),
+    "IN_PRECINCT": ({"Crime"}, {"Precinct"}),
+    "IN_COUNCIL_DISTRICT": ({"Crime"}, {"CouncilDistrict"}),
+    "IN_BOROUGH": (_AREAS, {"Borough"}),
+}
+_NODE = re.compile(r"\(\s*([A-Za-z_]\w*)?\s*(?::\s*([A-Za-z_]\w*))?[^()]*\)")
+_REL = re.compile(r"(<)?-\s*\[\s*\w*\s*:\s*([A-Z_]+)[^\]]*\]\s*-(>)?")
+
+
+def _check_paths(bare: str) -> None:
+    nodes = [(m.start(), m.end(), m.group(1), m.group(2)) for m in _NODE.finditer(bare)]
+    labels = {var: label for _, _, var, label in nodes if var and label}
+
+    def label_of(node):
+        return node[3] or labels.get(node[2])
+
+    for r in _REL.finditer(bare):
+        rel = r.group(2)
+        if rel not in _REL_ENDS:
+            continue
+        left = next((n for n in nodes if n[1] <= r.start() and not bare[n[1]:r.start()].strip()), None)
+        right = next((n for n in nodes if n[0] >= r.end() and not bare[r.end():n[0]].strip()), None)
+        if not left or not right:
+            continue
+        a, b = label_of(left), label_of(right)
+        if r.group(1) and not r.group(3):  # <-[:REL]-  points right to left
+            a, b = b, a
+        starts, ends = _REL_ENDS[rel]
+        if (a and a not in starts) or (b and b not in ends):
+            raise InvalidQuery(
+                f"({a or '?'})-[:{rel}]->({b or '?'}) does not exist: {rel} goes from "
+                f"{'/'.join(sorted(starts))} to {'/'.join(sorted(ends))}. Start each relationship "
+                "from the node it belongs to, e.g. MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(n), "
+                "(c)-[:OF_TYPE]->(t)"
+            )
+
+
 def check_cypher(query: str, max_rows: int) -> str:
     """Return the query to run (with a LIMIT added if missing) or raise InvalidQuery."""
     q = query.strip().strip("`").strip()
@@ -48,6 +94,7 @@ def check_cypher(query: str, max_rows: int) -> str:
             raise InvalidQuery(f"procedure '{target}' is not allowed")
     if not _HAS_RETURN.search(bare):
         raise InvalidQuery("the query must RETURN results")
+    _check_paths(bare)
     if not _HAS_LIMIT.search(bare):
         q = f"{q}\nLIMIT {max_rows}"
     return q

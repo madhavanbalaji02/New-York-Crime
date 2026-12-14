@@ -23,7 +23,10 @@ New York City, NYPD open data, 2006 onward.
     age_group ('<18','18-24','25-44','45-64','65+','Unknown'), sex ('Male','Female',
     'Other or not recorded'), race ('Black','White Hispanic','White','Asian / Pacific Islander',
     'Black Hispanic','American Indian/Alaskan Native','Other','Unknown'), complaints).
+    crime_type_clean uses the same Title Case names as crime_incidents ('Felony Assault',
+    'Misdemeanor Assault', 'Robbery' ...): filter it with =, never ILIKE a fragment.
     ALWAYS SUM("complaints") (never COUNT rows) and filter ONE role. No neighborhoods here.
+    It is complete on its own: never join it to crime_incidents.
   shooting_incidents : one row per shooting INCIDENT (a separate NYPD dataset, 2006 onward)
     (incident_key, occur_date, year, hour, borough, precinct, nta_code, council_district,
     location_type, inside ('INSIDE'|'OUTSIDE'), victims, murders). victims / murders (people
@@ -33,6 +36,18 @@ New York City, NYPD open data, 2006 onward.
     Terminal (1,2,3,7,A,C,E,N,Q,R,W,S)'), borough, months, ridership, complaints, felonies,
     per_million_riders). Match station names with ILIKE '%name%'. For "most dangerous station"
     rank per_million_riders among stations with ridership >= 1000000.
+  compstat_weekly : NYPD's weekly CompStat summary, the NEWEST numbers (weeks after the
+    complaint data ends), preliminary. One row per week, area and category:
+    (week_start, week_end, year, area_type ('city'|'patrol_borough'|'precinct'), area_id
+    ('city', 'pbbn', or the precinct number as text: '75'), area_name, category, is_major,
+    week, week_prev, d28, d28_prev, ytd, ytd_prev, chg_2yr). "week"/"d28"/"ytd" are this
+    week, the last 28 days and the year to date; the *_prev columns are the same periods a year
+    earlier. categories: 'Murder', 'Rape', 'Robbery', 'Felony assault', 'Burglary',
+    'Grand larceny', 'Grand larceny auto' (is_major: the seven major felonies), 'Total major
+    felonies', 'Transit crimes', 'Housing crimes', 'Petit larceny', 'Retail theft',
+    'Misdemeanor assault', 'Rape (FBI definition)', 'Other sex crimes', 'Shooting victims',
+    'Shooting incidents', 'Hate crimes', 'Traffic fatalities'.
+    Always filter the latest week: week_end = (SELECT max(week_end) FROM compstat_weekly).
 
 === DATABASE RELATIONSHIPS ===
 Areas are stored as codes:
@@ -83,17 +98,22 @@ Lookup tables:
    "temporal_crime_stats") for the same crime type, years and area, and name the result
    arrests_per_100_complaints. Never join arrests to complaints row by row.
 9. Never select "LATITUDE"/"LONGITUDE" or list individual arrests; aggregate instead.
-11. RATES: for "per capita", "per resident", "rate" or "safest/most dangerous" questions, divide
+10. RATES: for "per capita", "per resident", "rate" or "safest/most dangerous" questions, divide
    by the lookup table's "population" and name the result per_100k_residents:
      ROUND(100000.0 * COUNT(*) / NULLIF(pn."population", 0), 1)
    (per year: also divide by the number of years). Exclude areas with "population" < 1000
    (parks, airports, cemeteries) and, for neighborhoods, any "nta_type" other than
    'residential' (Rikers Island's census residents are inmates): their rates are meaningless.
-11. SHOOTINGS: for shootings use shooting_incidents (COUNT(*) = incidents, SUM(victims) =
-   people shot), not crime_incidents. Join neighborhood_names on nta_code for names.
-12. VICTIMS / SUSPECTS: use complaint_demographics; return shares with the Unknown and
-   'Other or not recorded' groups included, never filtered out.
-13. Return ONLY the SQL query — no explanations, no markdown fences.
-10. Return ONLY the SQL query — no explanations, no markdown fences.
-11. Always write a SQL query for the user question and get the result from database.
-12. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST
+   For the "safest" (lowest rate) areas, keep the same filters and ORDER BY the rate ASC.
+11. SHOOTINGS: only for questions about shootings, people shot or gun violence use
+   shooting_incidents (COUNT(*) = incidents, SUM(victims) = people shot), not crime_incidents.
+   Its "murders" column counts shooting deaths ONLY: for murders or homicides in general use
+   crime_incidents with "CRIME_TYPE_CLEAN" = 'Murder'. Join neighborhood_names on nta_code.
+12. VICTIMS / SUSPECTS: use complaint_demographics alone. For "how many" questions return the
+   SUM; for profiles return shares with the 'Unknown' and 'Other or not recorded' groups
+   included, never filtered out.
+13. LATEST WEEKS: for "this week", "last week", "the last 28 days" or numbers after the
+   complaint data ends, use compstat_weekly (latest week only) and return week_end with it.
+14. Always write a SQL query for the user question and get the result from the database.
+15. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST
+16. Return ONLY the SQL query — no explanations, no markdown fences.

@@ -218,3 +218,16 @@
     Coney Island-Stillwell Av and Broadway Junction rank high partly because people are taken
     off trains there. Subway complaints nearly doubled in 2024; complaint counts rise with
     enforcement as well as with crime.
+
+- id: compstat_weekly
+  title: Latest weekly numbers (NYPD CompStat)
+  text: >-
+    Full complaint records are published once a quarter, so they end one to four months before
+    today. NYPD's CompStat report is published every week for the city, each patrol borough and
+    each precinct: this week, the last 28 days and the year to date, each against the same
+    period a year earlier. It covers the seven major felonies (murder, rape, robbery, felony
+    assault, burglary, grand larceny, grand larceny auto) and transit, housing, petit larceny,
+    retail theft, misdemeanor assault, other sex crimes, shootings, hate crimes and traffic
+    fatalities. The figures are preliminary, and CompStat's categories are its own, so they are
+    not added to the complaint counts. "Murders" here and in the complaint data count all
+    homicides; the shootings dataset counts only people killed by gunfire.

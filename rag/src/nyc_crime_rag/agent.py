@@ -29,6 +29,8 @@ from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql, cl
 from nyc_crime_rag.tools.neo4j_mcp import CypherError, GraphUnavailable, read_cypher
 
 log = logging.getLogger(__name__)
+# Neo4j's wording when a query outlasts the transaction time limit.
+_TIMED_OUT = re.compile(r"time ?out|timed out|terminated", re.IGNORECASE)
 
 Intent = Literal["data", "forecast", "definition", "greeting", "off_topic"]
 
@@ -270,9 +272,16 @@ async def graph_analyst(state: State) -> dict:
             rows = await read_cypher(cypher)
         except InvalidQuery as exc:
             error = f"Rejected before running: {exc}"
+            log.warning("cypher attempt %d rejected: %s", attempt, exc)
             continue
         except CypherError as exc:
+            if _TIMED_OUT.search(str(exc)):
+                # A whole-city scan (a year of every crime) can outlast the graph's time limit;
+                # rewriting it won't help, and Postgres answers the same question in a second.
+                log.warning("cypher attempt %d timed out; falling back to SQL", attempt)
+                return {"fallback": True, **got}
             error = f"Neo4j error: {exc}"
+            log.warning("cypher attempt %d failed: %s", attempt, str(exc)[:300])
             continue
         except GraphUnavailable:
             log.warning("graph unavailable; falling back to SQL")
@@ -324,9 +333,11 @@ async def sql_analyst(state: State) -> dict:
             sql = check_sql(sql)
         except InvalidQuery as exc:
             error = str(exc)
+            log.warning("sql attempt %d rejected: %s", attempt, exc)
             continue
         error = await postgres.explain(sql)
         if error:
+            log.warning("sql attempt %d failed EXPLAIN: %s", attempt, error[:300])
             continue
         try:
             async with postgres.connection() as conn:
