@@ -4,6 +4,7 @@ assistant's SQL agent.
     crime_incidents          one row per complaint (from silver.complaints)
     arrests                  one row per arrest (from silver.arrests)
     precinct_names, council_district_names, neighborhood_names, crime_types   lookups
+                             (areas carry their 2020 Census population)
     temporal_crime_stats     materialized view: year x crime type x weekday x hour -> count
     arrest_stats             materialized view: year x crime type -> arrests
 
@@ -130,6 +131,10 @@ CREATE TABLE IF NOT EXISTS neighborhood_names (
     nta_code text PRIMARY KEY, nta_name text NOT NULL, borough text, nta_type text);
 CREATE TABLE IF NOT EXISTS crime_types (
     ky_cd integer PRIMARY KEY, crime_type_clean text NOT NULL, crime_category text NOT NULL);
+-- 2020 Census residents (nyc_crime_scripts/population.py). Added after the tables existed.
+ALTER TABLE precinct_names ADD COLUMN IF NOT EXISTS population integer;
+ALTER TABLE council_district_names ADD COLUMN IF NOT EXISTS population integer;
+ALTER TABLE neighborhood_names ADD COLUMN IF NOT EXISTS population integer;
 """
 
 
@@ -163,14 +168,19 @@ def load_lookups(conn, collections: dict) -> None:
         cur.execute("TRUNCATE precinct_names, council_district_names, neighborhood_names, "
                     "crime_types")
         cur.executemany(
-            "INSERT INTO precinct_names VALUES (%s, %s, %s)",
-            [(int(r["area_id"]), r["name"], r["borough"]) for r in rows["precinct"]])
+            "INSERT INTO precinct_names (precinct_id, precinct_name, borough, population) "
+            "VALUES (%s, %s, %s, %s)",
+            [(int(r["area_id"]), r["name"], r["borough"], r.get("population"))
+             for r in rows["precinct"]])
         cur.executemany(
-            "INSERT INTO council_district_names VALUES (%s, %s, %s)",
-            [(int(r["area_id"]), r["name"], r["borough"]) for r in rows["council_district"]])
+            "INSERT INTO council_district_names (council_district_id, council_district_name, "
+            "borough, population) VALUES (%s, %s, %s, %s)",
+            [(int(r["area_id"]), r["name"], r["borough"], r.get("population"))
+             for r in rows["council_district"]])
         cur.executemany(
-            "INSERT INTO neighborhood_names VALUES (%s, %s, %s, %s)",
-            [(r["area_id"], r["name"], r["borough"], r.get("nta_type"))
+            "INSERT INTO neighborhood_names (nta_code, nta_name, borough, nta_type, population) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            [(r["area_id"], r["name"], r["borough"], r.get("nta_type"), r.get("population"))
              for r in rows["neighborhood"]])
         cur.executemany(
             "INSERT INTO crime_types VALUES (%(ky_cd)s, %(crime_type_clean)s, %(crime_category)s)",

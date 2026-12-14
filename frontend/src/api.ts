@@ -13,7 +13,11 @@ export const GRANULARITIES: Record<
     singular: 'Neighborhood',
     studioAreaType: 'neighborhood',
   },
-  precinct: { label: 'Precincts', singular: 'Precinct', studioAreaType: 'precinct' },
+  precinct: {
+    label: 'Precincts',
+    singular: 'Precinct',
+    studioAreaType: 'precinct',
+  },
   council_district: {
     label: 'Council districts',
     singular: 'Council district',
@@ -27,6 +31,12 @@ export interface AreaProperties {
   name: string | null
   borough: string | null
   crime_count: number
+  // 2020 Census residents; null when the boundary file predates populations.
+  population: number | null
+  // Crimes per 100,000 residents, per `rate_period`; null for areas with too
+  // few residents for a rate to mean anything (parks, airports, cemeteries).
+  rate_per_100k: number | null
+  rate_period: 'day' | 'year'
   source: 'historical' | 'prediction'
 }
 
@@ -160,7 +170,11 @@ export const endpoints = {
     buildUrl(`/api/trend/${granularity}`, { days, geography_id: geographyId }),
   studio: (
     areaType: string,
-    params: { area_id?: string; crime_type_kind?: string; date?: string | null },
+    params: {
+      area_id?: string
+      crime_type_kind?: string
+      date?: string | null
+    },
   ) => buildUrl(`/api/studio/${areaType}`, params),
   analytics: (params: { start_year: number; end_year: number; crime_type?: string | null }) =>
     buildUrl('/api/analytics', params),

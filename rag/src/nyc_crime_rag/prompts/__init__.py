@@ -81,9 +81,11 @@ Nodes:
 (:CrimeType {{{{name}}}}) names: {CRIME_TYPES}
 (:CrimeCategory {{{{name}}}}) names: {CATEGORIES}
 (:Date {{{{date, year, month, day_of_week, is_weekend}}}})
-(:Neighborhood {{{{id 'BK0101', name, borough, nta_type ('residential'|'park'|'cemetery'|'airport'|...)}}}})
-(:Precinct {{{{id 1-123, name ('75th Precinct', 'Midtown South Precinct'), borough}}}})
-(:CouncilDistrict {{{{id 1-51, name, borough}}}})  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
+(:Neighborhood {{{{id 'BK0101', name, borough, population, nta_type ('residential'|'park'|'cemetery'|'airport'|...)}}}})
+(:Precinct {{{{id 1-123, name ('75th Precinct', 'Midtown South Precinct'), borough, population}}}})
+(:CouncilDistrict {{{{id 1-51, name, borough, population}}}})
+population = 2020 Census residents; per-resident rates: 100000.0 * count / a.population, only
+where a.population >= 1000  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
 Relationships:
 (Crime)-[:OF_TYPE]->(CrimeType)-[:IN_CATEGORY]->(CrimeCategory)
 (Crime)-[:ON_DATE]->(Date)
@@ -128,8 +130,10 @@ Write a clear, accurate, concise answer in Markdown (usually 2-5 sentences or a 
   it is year-to-date (data through {{data_through}}).
 - If a place name was resolved (e.g. "Bed-Stuy" -> the Bedford-Stuyvesant (West) neighborhood),
   say so once.
-- Add a caveat only when relevant: counts are reported complaints, not rates (no population
-  data); rape and some sex crimes have no published location, so they only count citywide;
+- Add a caveat only when relevant: raw counts favour areas with few residents, so for
+  "safest/most dangerous" give rates per 100,000 residents (2020 Census) when the results have
+  them; rates divide by residents, not visitors, so Midtown and other commercial areas still
+  rank high; rape and some sex crimes have no published location, so they only count citywide;
   hour 0 is inflated by unknown times; arrests per 100 complaints is a ratio of two separate
   counts, not the share of complaints solved.
 - If the results are empty, say nothing matched and suggest how to rephrase.

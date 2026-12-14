@@ -9,8 +9,9 @@ NYPD records carry the precinct (ADDR_PCT_CD) but not the neighborhood or the co
 district, so those two are assigned by a point-in-polygon join on the record's coordinates
 (`assign_areas`, run inside Spark). Records without coordinates keep a precinct only.
 
-Every feature is normalised to the properties {area_id, name, borough} (+ nta_type for
-neighborhoods) so the backend, the graph and the pipeline all read one shape. Two copies go to
+Every feature is normalised to the properties {area_id, name, borough, population} (+ nta_type
+for neighborhoods) so the backend, the graph and the pipeline all read one shape. Population is
+the 2020 Census count (population.py). Two copies go to
 MinIO: full resolution under boundaries/full/ (for the spatial join and adjacency) and a
 simplified one under boundaries/ for the web map (about a tenth of the size).
 """
@@ -167,9 +168,11 @@ class AreaIndex:
 
 
 def refresh_boundaries() -> dict[str, int]:
-    """Download all three layers, normalise, and upload full + simplified copies to MinIO."""
+    """Download all three layers, normalise, attach 2020 Census populations, and upload full +
+    simplified copies to MinIO."""
     from nyc_crime_scripts import storage
     from nyc_crime_scripts.config import settings
+    from nyc_crime_scripts.population import attach_populations, download_blocks
 
     s = settings()
     raw = {t: download(s.socrata_domain, LAYERS[t], s.socrata_app_token) for t in AREA_TYPES}
@@ -180,6 +183,8 @@ def refresh_boundaries() -> dict[str, int]:
         "council_district": normalise("council_district", raw["council_district"],
                                       borough_of=borough_lookup(neighborhoods)),
     }
+    covered = attach_populations(collections, download_blocks())
+    log.info("residents covered per layer: %s", covered)
     counts = {}
     for area_type, coll in collections.items():
         key = LAYERS[area_type].key

@@ -9,9 +9,9 @@ last five full years plus the current year to date. Older questions go to SQL (P
              description, premises, location_of_occurrence, jurisdiction, latitude, longitude})
     (Crime)-[:OF_TYPE]->(:CrimeType {name})-[:IN_CATEGORY]->(:CrimeCategory {name})
     (Crime)-[:ON_DATE]->(:Date {date, year, month, day_of_week, is_weekend})
-    (Crime)-[:IN_NEIGHBORHOOD]->(:Neighborhood {id 'BK0101', name, borough, nta_type})
-    (Crime)-[:IN_COUNCIL_DISTRICT]->(:CouncilDistrict {id 1-51, name, borough})
-    (Crime)-[:IN_PRECINCT]->(:Precinct {id, name, borough})
+    (Crime)-[:IN_NEIGHBORHOOD]->(:Neighborhood {id 'BK0101', name, borough, nta_type, population})
+    (Crime)-[:IN_COUNCIL_DISTRICT]->(:CouncilDistrict {id 1-51, name, borough, population})
+    (Crime)-[:IN_PRECINCT]->(:Precinct {id, name, borough, population})
     (Neighborhood|CouncilDistrict|Precinct)-[:IN_BOROUGH]->(:Borough {name})
     (Neighborhood|CouncilDistrict|Precinct)-[:ADJACENT_TO]-(same label)   shared border
 
@@ -148,7 +148,8 @@ def sync_reference_nodes(session, collections: dict, start: date, end: date) -> 
                  for r in rows[area_type]]
         session.run(
             f"UNWIND $rows AS r MERGE (a:{label} {{id: r.id}}) "
-            "SET a.name = r.name, a.borough = r.borough, a.nta_type = r.nta_type "
+            "SET a.name = r.name, a.borough = r.borough, a.nta_type = r.nta_type, "
+            "a.population = r.population "
             "WITH a, r WHERE r.borough IS NOT NULL "
             "MERGE (b:Borough {name: r.borough}) MERGE (a)-[:IN_BOROUGH]->(b)",
             rows=items,

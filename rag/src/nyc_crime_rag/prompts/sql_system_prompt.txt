@@ -28,11 +28,12 @@ Areas are stored as codes:
 
 Lookup tables:
   precinct_names        : "precinct_id" (int PK), "precinct_name" (text, e.g. '75th Precinct',
-                          'Midtown South Precinct'), "borough"
+                          'Midtown South Precinct'), "borough", "population"
   neighborhood_names    : "nta_code" (text PK), "nta_name" (text, e.g. 'Greenpoint',
-                          'Midtown-Times Square'), "borough", "nta_type"
+                          'Midtown-Times Square'), "borough", "nta_type", "population"
   council_district_names: "council_district_id" (int PK), "council_district_name"
-                          (text, 'Council District 33'), "borough"
+                          (text, 'Council District 33'), "borough", "population"
+  "population" is the 2020 Census resident count (city total 8,804,190; boroughs: sum it).
 
 === CRITICAL RULES ===
 1. QUOTING IDENTIFIERS: Enclose ALL column and table names in double quotes:
@@ -67,6 +68,12 @@ Lookup tables:
    "temporal_crime_stats") for the same crime type, years and area, and name the result
    arrests_per_100_complaints. Never join arrests to complaints row by row.
 9. Never select "LATITUDE"/"LONGITUDE" or list individual arrests; aggregate instead.
+11. RATES: for "per capita", "per resident", "rate" or "safest/most dangerous" questions, divide
+   by the lookup table's "population" and name the result per_100k_residents:
+     ROUND(100000.0 * COUNT(*) / NULLIF(pn."population", 0), 1)
+   (per year: also divide by the number of years). Exclude areas with "population" < 1000
+   (parks, airports, cemeteries): their rates are meaningless.
+11. Return ONLY the SQL query — no explanations, no markdown fences.
 10. Return ONLY the SQL query — no explanations, no markdown fences.
 11. Always write a SQL query for the user question and get the result from database.
 12. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST

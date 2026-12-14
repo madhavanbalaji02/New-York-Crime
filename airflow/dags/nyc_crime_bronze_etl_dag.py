@@ -29,7 +29,10 @@ def ensure_boundaries(params) -> dict:
     from nyc_crime_scripts.config import settings
 
     storage.ensure_buckets(settings().minio_bucket, settings().lakehouse_bucket)
-    present = storage.get_json("boundaries/full/neighborhoods.geojson") is not None
+    current = storage.get_json("boundaries/full/neighborhoods.geojson")
+    # Files written before populations were added lack properties.population: refresh them.
+    present = current is not None and all(
+        "population" in f["properties"] for f in current["features"])
     if present and not params["force"]:
         return {"refreshed": False}
     return {"refreshed": True, **refresh_boundaries()}

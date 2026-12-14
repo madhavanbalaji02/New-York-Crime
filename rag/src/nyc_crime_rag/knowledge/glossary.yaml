@@ -169,12 +169,14 @@
     the city's official boundary maps. Areas separated by water are not neighbours.
 
 - id: counts_not_rates
-  title: Counts, not per-capita rates
+  title: Crime rates per resident
   text: >-
-    The database has no population figures, so it gives crime counts, not crime rates.
-    Comparing raw counts favours small or sparsely populated areas and penalises busy commercial
-    areas such as Midtown, so "safest area" questions should be answered with that caveat
-    rather than a ranking presented as safety.
+    Every precinct, neighborhood and council district carries its 2020 Census population
+    (8,804,190 residents citywide), so crime can be given per 100,000 residents. Rates are
+    fairer than raw counts for "safest" or "most dangerous" comparisons, with one caveat:
+    they divide by residents, not by the people present, so busy commercial and tourist areas
+    such as Midtown, where few people live but millions pass through, still rank very high.
+    Parks, airports and cemeteries, with under 1,000 residents, have no meaningful rate.
 
 - id: forecasts
   title: Crime forecasts

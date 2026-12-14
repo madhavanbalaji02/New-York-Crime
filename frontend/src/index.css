@@ -333,6 +333,19 @@ select {
   margin-bottom: 14px;
 }
 
+.card-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.segmented-small button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
 .card h2 {
   color: var(--text-strong);
   font-family: var(--font-display);

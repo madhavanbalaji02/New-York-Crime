@@ -52,8 +52,7 @@ def write_evaluation_report(results: list[dict]) -> Path:
         lines += [
             f"### {r['granularity']}",
             "",
-            f"- Training window: {r['train_start']} to {r['train_end']} "
-            f"({r['train_rows']:,} rows)",
+            f"- Training window: {r['train_start']} to {r['train_end']} ({r['train_rows']:,} rows)",
             f"- Holdout window: {r['holdout_start']} to {r['holdout_end']} "
             f"({r['holdout_rows']:,} rows)",
             f"- MAE: **{r['mae']:.2f}** vs. naive lag-7 baseline {r['naive_mae']:.2f} "
