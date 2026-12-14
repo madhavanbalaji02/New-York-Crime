@@ -47,8 +47,11 @@ Design response, regardless of plan:
   `get_neo4j_schema` dump; the top 3 retrieved examples, not 32.
 - `reasoning_effort`: `low` for planning and answering, `medium` for query writing.
 - The LLM never sees full result sets: at most 30 rows plus row/column counts.
-- **Rate-limit handling:** on HTTP 429, honour `retry-after` up to 20 s once; otherwise reply
-  "The assistant is busy, please try again in a minute" with outcome `rate_limited`.
+- **Rate-limit handling:** on HTTP 429, honour `retry-after` up to 20 s once. Otherwise mark the
+  model busy until its `retry-after` and move to the next of `GROQ_FALLBACK_MODELS`
+  (gpt-oss-20b: same family, its own free quota of 100 requests a day). When every model is
+  busy, reply with the real wait ("try again in about 14 minutes"; "in a minute" for short
+  waits) and outcome `rate_limited`.
 
 Even so, the free tier supports a handful of users. **Recommendation: move to Groq's Developer
 plan before the page is announced publicly** (see question Q1).

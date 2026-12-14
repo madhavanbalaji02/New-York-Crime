@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # LLM
     groq_api_key: str
     groq_model: str = "openai/gpt-oss-120b"
+    # Tried in order when the main model is rate limited (each has its own free quota).
+    groq_fallback_models: list[str] = ["openai/gpt-oss-20b"]
     llm_timeout_s: float = 60.0
     rate_limit_max_wait_s: float = 20.0  # honour Groq's retry-after up to this, once
 

@@ -136,11 +136,14 @@ writes `deploy/snapshot/`, which you can `scp` home.
 
 ## Limits to know
 
-- **Chat quota.** Groq's free tier allows about 200,000 tokens a day for the whole site, and
-  one question uses several thousand. Expect a few dozen chat questions a day in total. Past
-  that the chat says it is busy and works again later; everything else on the site keeps
-  working. Each visitor can ask 5 questions at once, then one every 20 seconds
-  (`frontend/nginx.conf`), so one person can't use up the day's quota.
+- **Chat quota.** Groq's free tier allows 100 requests a day per model, counted over a
+  rolling 24 hours, for the whole site. One chat question takes 3 to 5 requests. When
+  gpt-oss-120b runs out, the chat switches to gpt-oss-20b, which has its own 100 a day
+  (`GROQ_FALLBACK_MODELS`). That makes roughly 40 to 60 questions a day in total. Past that
+  the chat says how long until it works again; everything else on the site keeps working.
+  Each visitor can ask 5 questions at once, then one every 20 seconds
+  (`frontend/nginx.conf`). That stops bursts, but one determined visitor could still use up
+  the day's quota in about 20 minutes.
 - **Idle servers.** Oracle can reclaim an Always Free server that is idle for a week (low CPU,
   network *and* memory use). This stack keeps memory well above that threshold, so it stays.
 - **Questions are logged.** If Langfuse keys are set in `.env`, chat questions are recorded
