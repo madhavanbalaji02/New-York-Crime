@@ -1,0 +1,33 @@
+# Public server additions, layered on the main file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Every service in docker-compose.yml publishes its port on 127.0.0.1 only, so on a server
+# nothing but Caddy below is reachable from the internet. Caddy gets a free HTTPS certificate
+# for SITE_DOMAIN (Let's Encrypt) and forwards everything to the frontend's nginx, which
+# already routes /api and /rag-api. Admin UIs (Airflow, MinIO, Neo4j, MLflow) stay private:
+# reach them through an SSH tunnel (deploy/README.md).
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    container_name: nyc_crime_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in infra/.env, e.g. nyc-crime.duckdns.org}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - frontend
+    networks:
+      - nyc-crime-net
+
+volumes:
+  caddy-data:
+  caddy-config:

@@ -54,3 +54,89 @@ class AnalyticsResponse(BaseModel):
     pattern_insights: PatternInsights
     kpis: KpiSummary
     arrest_by_crime_type: list[ArrestByCrimeType]  # top N by complaints
+
+
+class Share(BaseModel):
+    label: str
+    count: int
+    share: float  # percent of the role's complaints, 0-100
+
+
+class RoleProfile(BaseModel):
+    age_group: list[Share]
+    sex: list[Share]
+    race: list[Share]
+
+
+class DemographicsResponse(BaseModel):
+    start_year: int
+    end_year: int
+    crime_type: str | None
+    borough: str | None
+    complaints: int
+    victim: RoleProfile
+    suspect: RoleProfile
+
+
+class ShootingYear(BaseModel):
+    year: int
+    incidents: int
+    victims: int | None  # None after 2024: the current NYPD file has no victim details
+    murders: int | None
+
+
+class ShootingArea(BaseModel):
+    nta_code: str
+    name: str
+    borough: str | None
+    population: int | None
+    incidents: int
+    per_100k: float | None  # incidents per 100,000 residents per year, over the years shown
+
+
+class ShootingPoint(BaseModel):
+    lat: float
+    lon: float
+    date: str
+    murders: int | None
+
+
+class ShootingsResponse(BaseModel):
+    start_year: int
+    end_year: int
+    borough: str | None
+    data_through: str | None  # latest incident date in the file (the current year is partial)
+    incidents: int
+    by_year: list[ShootingYear]
+    by_hour: list[int]  # 24 incident counts, 0 = midnight hour
+    top_areas: list[ShootingArea]
+    points_year: int
+    points: list[ShootingPoint]
+
+
+class SubwayYear(BaseModel):
+    year: int
+    months: int  # months counted (fewer than 12 for the current year)
+    ridership: int
+    complaints: int
+    per_million_riders: float | None
+
+
+class SubwayStation(BaseModel):
+    station_complex_id: str
+    name: str
+    borough: str | None
+    lat: float
+    lon: float
+    ridership: int
+    complaints: int
+    felonies: int
+    per_million_riders: float | None  # None below the ridership floor
+
+
+class SubwayResponse(BaseModel):
+    year: int
+    years: list[int]
+    min_ridership: int
+    by_year: list[SubwayYear]
+    stations: list[SubwayStation]

@@ -144,9 +144,10 @@ services:
     hostname: airflow-scheduler
     command: scheduler
     # LocalExecutor runs the tasks here: the Spark driver, the Socrata download and the
-    # DockerOperator tasks, which need the Docker socket (group 0 can open it on Docker
-    # Desktop; on Linux add the host's docker group id instead).
-    group_add: ["0"]
+    # DockerOperator tasks, which need the Docker socket. Group 0 can open it on Docker
+    # Desktop; on a Linux server set DOCKER_GID in .env to the host's docker group id
+    # (getent group docker | cut -d: -f3).
+    group_add: ["${DOCKER_GID:-0}"]
     volumes:
       - ../airflow:/opt/airflow/project
       - airflow-logs:/opt/airflow/logs

@@ -74,3 +74,6 @@ to be learned.md
 
 # Claude Code project notes (local only)
 CLAUDE.md
+
+# Data snapshot for the server (deploy/snapshot.sh): real data and password hashes.
+deploy/snapshot/

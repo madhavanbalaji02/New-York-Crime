@@ -56,7 +56,8 @@ export function ForecastStrip({
         <h2>Next {FORECAST_DAYS_SHOWN} days</h2>
         <p className="card-sub">
           Predicted crimes per day for {scopeLabel}, each compared with the latest real day on the
-          same weekday. Pick a day to show it on the map.
+          same weekday. “Likely” is the range 4 days in 5 landed in when this forecast was replayed
+          over days the model never saw. Pick a day to show it on the map.
         </p>
       </div>
       {!ready ? (
@@ -79,6 +80,11 @@ export function ForecastStrip({
               <span className="forecast-date">{formatShortDate(day.date)}</span>
               <span className="forecast-value">{formatCount(day.count)}</span>
               <span className="forecast-unit">predicted crimes</span>
+              {day.low !== null && day.high !== null && (
+                <span className="forecast-range">
+                  likely {formatCount(day.low)}–{formatCount(day.high)}
+                </span>
+              )}
               <ComparisonDelta forecast={day.count} comparison={day.comparison} />
             </button>
           ))}

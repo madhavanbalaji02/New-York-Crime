@@ -16,7 +16,9 @@
 # - "Recent"/"last N days" is relative to the LATEST DATA DATE (max Date node), not today:
 #   the NYPD publishes quarterly.
 # - Neighbours: -[:ADJACENT_TO]- (undirected).
-# - Counts only, no population data: never present counts as per-capita rates.
+# - Rates: areas carry population (2020 Census). Per-resident rates divide by it and skip areas
+#   under 1,000 residents and non-residential neighborhoods (parks, airports, Rikers Island);
+#   raw counts are never called rates.
 # - Return named columns; ORDER BY and LIMIT for rankings.
 
 - id: count_area_year
@@ -318,6 +320,31 @@
     LIMIT 10
   notes: Counts, not rates; small neighborhoods have fewer crimes. Parks, cemeteries and
     airports are excluded by nta_type.
+
+- id: safest_areas_per_capita
+  question: Which neighborhoods had the lowest crime rate per resident in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(n:Neighborhood {nta_type: 'residential'})
+    WHERE c.year = 2024 AND n.population >= 1000
+    WITH n, count(c) AS crimes
+    RETURN n.name AS neighborhood, n.borough AS borough, n.population AS residents, crimes,
+           round(100000.0 * crimes / n.population, 1) AS per_100k_residents
+    ORDER BY per_100k_residents ASC
+    LIMIT 10
+  notes: Rates per 100,000 residents (2020 Census). Only residential neighborhoods with at least
+    1,000 residents (Rikers Island's census residents are inmates).
+
+- id: precinct_rate_per_capita
+  question: What was the crime rate per 100,000 residents in each Brooklyn precinct in 2024?
+  cypher: |
+    MATCH (b:Borough {name: 'Brooklyn'})<-[:IN_BOROUGH]-(p:Precinct)
+    WHERE p.population >= 1000
+    CALL (p) {
+      MATCH (c:Crime)-[:IN_PRECINCT]->(p) WHERE c.year = 2024 RETURN count(c) AS crimes
+    }
+    RETURN p.name AS precinct, p.population AS residents, crimes,
+           round(100000.0 * crimes / p.population, 1) AS per_100k_residents
+    ORDER BY per_100k_residents DESC
 
 - id: year_to_date_comparison
   question: Is crime up or down this year compared with the same period last year?

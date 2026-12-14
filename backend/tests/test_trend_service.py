@@ -81,3 +81,47 @@ async def test_non_numeric_id_for_a_numeric_area_matches_nothing(sqlite_session)
     trend = await get_trend(sqlite_session, "precinct", days=7, geography_id="MN0502")
 
     assert sum(p.count for p in trend.actual) == 0
+
+
+async def test_forecast_days_carry_a_likely_range(sqlite_session):
+    from nyc_crime_backend.db.models import ForecastInterval
+
+    await _seed(sqlite_session)
+    common = {"coverage": 0.8, "n": 60, "origin_date": date(2025, 1, 1), "horizon_days": 60}
+    sqlite_session.add_all(
+        [
+            ForecastInterval(
+                granularity="precinct",
+                scope="city",
+                q_low=0.8,
+                q_high=1.1,
+                model_name="m",
+                **common,
+            ),
+            ForecastInterval(
+                granularity="precinct",
+                scope="area",
+                q_low=-2.0,
+                q_high=1.0,
+                model_name="m",
+                **common,
+            ),
+        ]
+    )
+    await sqlite_session.commit()
+
+    city = await get_trend(sqlite_session, "precinct", days=7)
+    (point,) = city.predicted
+    assert (point.low, point.high) == (3.5 * 0.8, 3.5 * 1.1)
+    assert city.forecast_range.horizon_days == 60
+
+    one = await get_trend(sqlite_session, "precinct", days=7, geography_id="75")
+    (point,) = one.predicted
+    assert (point.low, point.high) == (0.0, 2.0)  # 1 - 2*sqrt(1) floors at zero; 1 + 1
+
+
+async def test_no_range_without_a_measured_spread(sqlite_session):
+    await _seed(sqlite_session)
+    trend = await get_trend(sqlite_session, "precinct", days=7)
+    assert trend.forecast_range is None
+    assert trend.predicted[0].low is None

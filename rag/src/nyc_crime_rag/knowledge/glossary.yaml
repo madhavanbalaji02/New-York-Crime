@@ -169,12 +169,15 @@
     the city's official boundary maps. Areas separated by water are not neighbours.
 
 - id: counts_not_rates
-  title: Counts, not per-capita rates
+  title: Crime rates per resident
   text: >-
-    The database has no population figures, so it gives crime counts, not crime rates.
-    Comparing raw counts favours small or sparsely populated areas and penalises busy commercial
-    areas such as Midtown, so "safest area" questions should be answered with that caveat
-    rather than a ranking presented as safety.
+    Every precinct, neighborhood and council district carries its 2020 Census population
+    (8,804,190 residents citywide), so crime can be given per 100,000 residents. Rates are
+    fairer than raw counts for "safest" or "most dangerous" comparisons, with one caveat:
+    they divide by residents, not by the people present, so busy commercial and tourist areas
+    such as Midtown, where few people live but millions pass through, still rank very high.
+    Parks, airports and cemeteries, with under 1,000 residents, have no meaningful rate, and
+    neither does Rikers Island, whose census residents are jail inmates.
 
 - id: forecasts
   title: Crime forecasts
@@ -185,3 +188,46 @@
     the NYPD publishes quarterly). The other predicts counts per crime type for each area, with
     a likely range. Forecasts are estimates learned from past patterns, not certainties, and
     individual small-area days are noisy.
+
+- id: victims_and_suspects
+  title: Victim and suspect profiles
+  text: >-
+    Each complaint records the victim's and the suspect's age group, sex and race, as reported
+    to the NYPD (table complaint_demographics, by year, crime type, precinct and borough).
+    Suspect details are descriptions given by victims and witnesses, not arrests or
+    convictions, and are often missing: about half of suspect ages and a third of victim
+    details are unknown. "Other or not recorded" covers complaints whose victim is a business
+    or the State rather than a person. Answers about who is affected should give shares with
+    the unknown share stated, and should not draw conclusions about groups of people.
+
+- id: shootings
+  title: Shooting incidents
+  text: >-
+    Shootings come from a separate NYPD dataset of shooting incidents (2006 onward), not from
+    the complaint records. Each row is an incident; one incident can have several victims. The
+    number of victims and of people killed is published through 2024 only (the current file
+    has no victim details). Shootings peaked in 2020-2021 at about 1,550 incidents a year and
+    have fallen since.
+
+- id: subway_crime
+  title: Subway crime per rider
+  text: >-
+    Complaints whose premises is the subway are matched to the nearest station complex and
+    divided by the MTA's ridership for that station (2018 onward). The current year stops at the
+    latest NYPD month, so both counts cover the same months. End-of-line stations such as
+    Coney Island-Stillwell Av and Broadway Junction rank high partly because people are taken
+    off trains there. Subway complaints nearly doubled in 2024; complaint counts rise with
+    enforcement as well as with crime.
+
+- id: compstat_weekly
+  title: Latest weekly numbers (NYPD CompStat)
+  text: >-
+    Full complaint records are published once a quarter, so they end one to four months before
+    today. NYPD's CompStat report is published every week for the city, each patrol borough and
+    each precinct: this week, the last 28 days and the year to date, each against the same
+    period a year earlier. It covers the seven major felonies (murder, rape, robbery, felony
+    assault, burglary, grand larceny, grand larceny auto) and transit, housing, petit larceny,
+    retail theft, misdemeanor assault, other sex crimes, shootings, hate crimes and traffic
+    fatalities. The figures are preliminary, and CompStat's categories are its own, so they are
+    not added to the complaint counts. "Murders" here and in the complaint data count all
+    homicides; the shootings dataset counts only people killed by gunfire.

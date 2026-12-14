@@ -1,6 +1,6 @@
 import type { Feature, Geometry } from 'geojson'
 import type { Layer, Path } from 'leaflet'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { GeoJSON, MapContainer, TileLayer } from 'react-leaflet'
 import type {
   AreaCollection,
@@ -11,8 +11,21 @@ import type {
 } from '../api'
 import { GRANULARITIES } from '../api'
 import { colorScale } from '../colorScale'
-import { broadCrimeLabel, formatCount, formatLongDate, formatPredicted } from '../format'
+import {
+  broadCrimeLabel,
+  formatCount,
+  formatLongDate,
+  formatPredicted,
+  formatRate,
+} from '../format'
 import { StatusMessage } from './StatusMessage'
+
+type Metric = 'count' | 'rate'
+
+// Fill for areas with no meaningful rate (too few residents): a neutral gray,
+// distinct from the ramp's palest red, so they read as "no rate" rather than
+// "low crime".
+const NO_RATE_FILL = '#3f3f46'
 
 export interface SelectedArea {
   id: string
@@ -58,6 +71,8 @@ function tooltipContent(
   borough: string | null,
   value: string,
   note: string,
+  rate: string | null,
+  population: number | null,
   studio?: StudioItem,
 ): HTMLElement {
   const root = document.createElement('div')
@@ -67,6 +82,7 @@ function tooltipContent(
   title.textContent = name
   root.append(title)
   if (borough) root.append(row('Borough', borough))
+  if (population !== null) root.append(row('Residents', formatCount(population)))
 
   if (studio?.safety_score !== null && studio?.safety_score !== undefined) {
     root.append(row('Safety', String(Math.round(studio.safety_score))))
@@ -82,6 +98,7 @@ function tooltipContent(
     // No gold_ml forecast for this area — fall back to the map's own number.
     root.append(row(note === 'predicted crimes' ? 'Predicted' : 'Crimes', value))
   }
+  if (rate !== null) root.append(row('Per 100k residents', rate))
 
   const topCrimes = [studio?.top_crime_1, studio?.top_crime_2, studio?.top_crime_3]
     .filter((c): c is string => Boolean(c))
@@ -117,10 +134,19 @@ export function CrimeMap({
   onSelect,
   studioTotals,
 }: Props) {
+  const [metric, setMetric] = useState<Metric>('count')
   const features = useMemo(() => data?.features ?? [], [data])
+  const hasRates = features.some((f) => f.properties.rate_per_100k != null)
+  const showRate = metric === 'rate' && hasRates
+  const valueOf = (p: AreaProperties): number | null => (showRate ? p.rate_per_100k : p.crime_count)
   const colorFor = useMemo(
-    () => colorScale(features.map((f) => f.properties.crime_count)),
-    [features],
+    () =>
+      colorScale(
+        features
+          .map((f) => (showRate ? f.properties.rate_per_100k : f.properties.crime_count))
+          .filter((v): v is number => v != null),
+      ),
+    [features, showRate],
   )
 
   // Keyed by area id so a tooltip can look its area up in O(1) on hover.
@@ -132,6 +158,11 @@ export function CrimeMap({
   const isPrediction = features[0]?.properties.source === 'prediction'
   const format = isPrediction ? formatPredicted : formatCount
   const valueNote = isPrediction ? 'predicted crimes' : 'crimes on record'
+  // Historical rates cover the latest 12 months of data (see map_service.py).
+  const ratePeriod =
+    features[0]?.properties.rate_period === 'year' ? 'in the last 12 months' : 'that day'
+  const rateText = (p: AreaProperties) =>
+    p.rate_per_100k == null ? null : `${formatRate(p.rate_per_100k)} ${ratePeriod}`
   // Prefer the gold_ml pipeline's name (it covers all 3 area types); fall back
   // to the boundary file's, then the bare id.
   const areaName = (p: AreaProperties) =>
@@ -146,7 +177,7 @@ export function CrimeMap({
     const p = feature.properties
     return {
       className: `area${p.geography_id === selectedId ? ' is-selected' : ''}`,
-      fillColor: colorFor(p.crime_count),
+      fillColor: valueOf(p) == null ? NO_RATE_FILL : colorFor(valueOf(p) as number),
       fillOpacity: 0.85,
     }
   }
@@ -159,28 +190,57 @@ export function CrimeMap({
         p.borough,
         format(p.crime_count),
         valueNote,
+        rateText(p),
+        p.population ?? null,
         studioByAreaId.get(p.geography_id),
       ),
       { sticky: true, className: 'map-tooltip' },
     )
-    layer.on({ click: () => toggle(p), mouseover: () => (layer as Path).bringToFront() })
+    layer.on({
+      click: () => toggle(p),
+      mouseover: () => (layer as Path).bringToFront(),
+    })
   }
 
   // One row per area: a few areas (islands, split precincts) span several polygons.
   const tableRows = [
     ...new Map(features.map((f) => [f.properties.geography_id, f.properties])).values(),
-  ].sort((a, b) => b.crime_count - a.crime_count)
+  ].sort((a, b) => (valueOf(b) ?? -1) - (valueOf(a) ?? -1))
 
   return (
     <section className={`card map-card${loading ? ' is-loading' : ''}`}>
       <div className="card-head">
-        <h2>
-          {isPrediction && date
-            ? `Predicted crimes, ${formatLongDate(date)}`
-            : 'All crimes on record'}
-        </h2>
+        <div className="card-head-row">
+          <h2>
+            {isPrediction && date
+              ? `Predicted crimes, ${formatLongDate(date)}`
+              : 'All crimes on record'}
+          </h2>
+          {hasRates && (
+            <div className="segmented segmented-small" role="group" aria-label="Map shows">
+              <button
+                type="button"
+                aria-pressed={metric === 'count'}
+                onClick={() => setMetric('count')}
+              >
+                Count
+              </button>
+              <button
+                type="button"
+                aria-pressed={metric === 'rate'}
+                onClick={() => setMetric('rate')}
+              >
+                Per 100k residents
+              </button>
+            </div>
+          )}
+        </div>
         <p className="card-sub">
-          {GRANULARITIES[granularity].label}. Click an area to focus the forecast and trend on it.
+          {GRANULARITIES[granularity].label}
+          {showRate
+            ? `, crimes per 100,000 residents ${isPrediction ? 'that day' : 'over the latest 12 months of data'} (2020 Census). Gray areas (parks, airports, cemeteries, Rikers Island) have no meaningful rate`
+            : ''}
+          . Click an area to focus the forecast and trend on it.
         </p>
       </div>
 
@@ -195,7 +255,7 @@ export function CrimeMap({
               // studioTotals is in the key too: tooltips are bound once at
               // mount, so they must be rebuilt when the studio data they
               // display arrives (it resolves after the map's own fetch).
-              key={`${dataUrl}|${selectedId}|${studioTotals?.target_date ?? 'no-studio'}`}
+              key={`${dataUrl}|${selectedId}|${metric}|${studioTotals?.target_date ?? 'no-studio'}`}
               data={data}
               style={style}
               onEachFeature={onEachFeature}
@@ -212,6 +272,11 @@ export function CrimeMap({
                     <th className="num">
                       {isPrediction ? 'Predicted crimes' : 'Crimes on record'}
                     </th>
+                    {hasRates && (
+                      <th className="num">
+                        Per 100k {isPrediction ? 'that day' : 'last 12 months'}
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -226,6 +291,11 @@ export function CrimeMap({
                         </button>
                       </td>
                       <td className="num">{format(p.crime_count)}</td>
+                      {hasRates && (
+                        <td className="num">
+                          {p.rate_per_100k == null ? '—' : formatRate(p.rate_per_100k)}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

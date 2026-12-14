@@ -2,7 +2,10 @@
 // keeps the browser's own timezone from shifting them by a day.
 const toDate = (iso: string) => new Date(`${iso.slice(0, 10)}T00:00:00Z`)
 
-const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' })
+const weekdayFmt = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short',
+  timeZone: 'UTC',
+})
 const shortFmt = new Intl.DateTimeFormat('en-US', {
   month: 'short',
   day: 'numeric',
@@ -42,6 +45,9 @@ const compactFmt = new Intl.NumberFormat('en-US', {
 })
 export const formatCompactCount = (n: number) => compactFmt.format(n)
 export const formatPredicted = (n: number) => n.toFixed(1)
+// Rates span 0.4 (a quiet area's daily forecast) to 20,000+ (yearly, Midtown).
+export const formatRate = (n: number) =>
+  n >= 100 ? formatCount(n) : n.toLocaleString('en-US', { maximumFractionDigits: 1 })
 
 export function addDays(iso: string, days: number): string {
   const d = toDate(iso)

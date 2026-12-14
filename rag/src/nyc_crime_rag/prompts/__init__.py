@@ -62,6 +62,12 @@ Fields:
   Criminal Mischief.
 - about_arrests: true if the question is about arrests (arrest counts, arrests per complaint,
   arrests by age group or sex); arrests are a separate dataset from complaints.
+- about_people: true if the question is about who the victims or suspects were (their age
+  group, sex or race).
+- other_dataset: true if the question is about shootings or people shot, about crime per
+  subway rider / station ridership, or about the newest weeks ("this week", "last week", "the
+  last 28 days", anything after {{data_through}}), which only NYPD's weekly CompStat summary
+  covers (separate datasets).
 - wants_chart: "yes" if the user asks for a chart/graph/plot, "no" if they ask for no chart,
   otherwise "auto".
 - refers_to_previous_result: true if the message asks to reshape or chart the previous answer
@@ -81,9 +87,11 @@ Nodes:
 (:CrimeType {{{{name}}}}) names: {CRIME_TYPES}
 (:CrimeCategory {{{{name}}}}) names: {CATEGORIES}
 (:Date {{{{date, year, month, day_of_week, is_weekend}}}})
-(:Neighborhood {{{{id 'BK0101', name, borough, nta_type ('residential'|'park'|'cemetery'|'airport'|...)}}}})
-(:Precinct {{{{id 1-123, name ('75th Precinct', 'Midtown South Precinct'), borough}}}})
-(:CouncilDistrict {{{{id 1-51, name, borough}}}})  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
+(:Neighborhood {{{{id 'BK0101', name, borough, population, nta_type ('residential'|'park'|'cemetery'|'airport'|...)}}}})
+(:Precinct {{{{id 1-123, name ('75th Precinct', 'Midtown South Precinct'), borough, population}}}})
+(:CouncilDistrict {{{{id 1-51, name, borough, population}}}})
+population = 2020 Census residents; per-resident rates: 100000.0 * count / a.population, only
+where a.population >= 1000 (and, for neighborhoods, nta_type = 'residential')  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
 Relationships:
 (Crime)-[:OF_TYPE]->(CrimeType)-[:IN_CATEGORY]->(CrimeCategory)
 (Crime)-[:ON_DATE]->(Date)
@@ -124,12 +132,23 @@ Write a clear, accurate, concise answer in Markdown (usually 2-5 sentences or a 
   it out. Format numbers with thousands separators.
 - In count results a missing month, hour or category means zero (the summary lists them),
   not missing data.
-- Say which period and places the numbers cover. If the period includes the current year, say
-  it is year-to-date (data through {{data_through}}).
+- Say which period and places the numbers cover. Only {{data_year}} is year-to-date (data
+  through {{data_through}}): say so when the period includes it. Earlier years are complete;
+  never call them year-to-date.
+- CompStat results (columns week_end, week, ytd ...) are NYPD's weekly summary: say "NYPD
+  CompStat, week ending <week_end>", that the figures are preliminary, and compare with the
+  same period last year when the *_prev columns are there.
+- A summary total is the sum of the result rows only. For a top-N or filtered list it is NOT a
+  citywide figure: say "together, these 15 neighborhoods had ...", never "citywide".
 - If a place name was resolved (e.g. "Bed-Stuy" -> the Bedford-Stuyvesant (West) neighborhood),
   say so once.
-- Add a caveat only when relevant: counts are reported complaints, not rates (no population
-  data); rape and some sex crimes have no published location, so they only count citywide;
+- Victim/suspect profiles: give shares, always say how many are unknown, note that suspect
+  details are reported descriptions, not arrests or convictions, and never generalise about a
+  group of people.
+- Add a caveat only when relevant: raw counts favour areas with few residents, so for
+  "safest/most dangerous" give rates per 100,000 residents (2020 Census) when the results have
+  them; rates divide by residents, not visitors, so Midtown and other commercial areas still
+  rank high; rape and some sex crimes have no published location, so they only count citywide;
   hour 0 is inflated by unknown times; arrests per 100 complaints is a ratio of two separate
   counts, not the share of complaints solved.
 - If the results are empty, say nothing matched and suggest how to rephrase.

@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import { mapCandidate } from '../../chat/mapDetect'
 import { sendFeedback } from '../../chat/stream'
 import type { ChatMessage, Step } from '../../chat/types'
+import { ChatMap } from './ChatMap'
 import { QueryView, ResultTable } from './ResultViews'
 import { VegaChart } from './VegaChart'
 
@@ -52,6 +54,7 @@ interface Props {
 export function AssistantMessage({ message: m, onExpand, onFeedback }: Props) {
   const [feedbackError, setFeedbackError] = useState(false)
   const chartTitle = (m.chart?.title as string | undefined) || 'Chart'
+  const mapFor = !m.pending && m.table ? mapCandidate(m.table) : null
   const vote = async (value: 0 | 1) => {
     if (!m.traceId || m.feedback === value) return
     onFeedback(m.id, value)
@@ -90,6 +93,8 @@ export function AssistantMessage({ message: m, onExpand, onFeedback }: Props) {
           <VegaChart spec={m.chart} height={240} />
         </div>
       )}
+
+      {mapFor && m.table && <ChatMap table={m.table} candidate={mapFor} />}
 
       {!m.pending && (m.table || m.query) && (
         <details className="table-view">

@@ -2,8 +2,11 @@ import { lazy, Suspense } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { CityMark } from './components/CityMark'
 import { AnalyticsPage } from './pages/AnalyticsPage'
+import { AreaPage } from './pages/AreaPage'
 import { ArchitecturePage } from './pages/ArchitecturePage'
 import { ForecastPage } from './pages/ForecastPage'
+import { ShootingsPage } from './pages/ShootingsPage'
+import { SubwayPage } from './pages/SubwayPage'
 
 // Lazy: the chat page pulls in Vega and Markdown rendering, which the dashboard pages
 // shouldn't have to download.
@@ -25,7 +28,10 @@ export default function App() {
           <NavLink to="/" end>
             Forecast
           </NavLink>
+          <NavLink to="/area">Your area</NavLink>
           <NavLink to="/analytics">Analytics</NavLink>
+          <NavLink to="/shootings">Shootings</NavLink>
+          <NavLink to="/subway">Subway</NavLink>
           <NavLink to="/chat">Chat</NavLink>
           <NavLink to="/architecture">Architecture</NavLink>
         </nav>
@@ -33,7 +39,10 @@ export default function App() {
 
       <Routes>
         <Route path="/" element={<ForecastPage />} />
+        <Route path="/area" element={<AreaPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/shootings" element={<ShootingsPage />} />
+        <Route path="/subway" element={<SubwayPage />} />
         <Route path="/architecture" element={<ArchitecturePage />} />
         <Route
           path="/chat"

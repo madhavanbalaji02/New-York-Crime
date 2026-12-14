@@ -5,9 +5,12 @@ file once a year), so on most days `ingest` finds nothing new and the run stops 
 `anything_new`. When a file changed:
 
     ensure_boundaries -> ingest -> anything_new -> silver -> quality -> gold -> load_postgres
+        -> demographics (victim/suspect profiles, aggregated by Socrata; demographics.py)
+        -> subway (crime per rider by station, with MTA ridership; subway.py)
         -> trigger gold_ml (per-crime-type forecasts)
         -> trigger predict_daily with retrain (total forecasts)
         -> trigger neo4j_sync (chat assistant's graph + knowledge corpus)
+    ensure_boundaries -> shootings (separate dataset with its own version check; shootings.py)
 
 Trigger it by hand with {"force": true} to rebuild everything from the current files.
 """
@@ -29,10 +32,31 @@ def ensure_boundaries(params) -> dict:
     from nyc_crime_scripts.config import settings
 
     storage.ensure_buckets(settings().minio_bucket, settings().lakehouse_bucket)
-    present = storage.get_json("boundaries/full/neighborhoods.geojson") is not None
+    current = storage.get_json("boundaries/full/neighborhoods.geojson")
+    # Files written before populations were added lack properties.population: refresh them.
+    present = current is not None and all(
+        "population" in f["properties"] for f in current["features"])
     if present and not params["force"]:
         return {"refreshed": False}
     return {"refreshed": True, **refresh_boundaries()}
+
+
+def demographics() -> dict:
+    from nyc_crime_scripts.demographics import refresh
+
+    return refresh()
+
+
+def subway() -> dict:
+    from nyc_crime_scripts.subway import refresh
+
+    return refresh()
+
+
+def shootings(params) -> dict:
+    from nyc_crime_scripts.shootings import refresh
+
+    return refresh(force=bool(params["force"]))
 
 
 def ingest(params) -> dict:
@@ -83,6 +107,12 @@ with DAG(
     quality = spark_job("quality", "silver/quality.py")
     gold = spark_job("gold", "gold/build_gold.py")
     load = spark_job("load_postgres", "load/load_postgres.py")
+    # After the load: it runs when the files changed, and reads the same published versions.
+    profiles = PythonOperator(task_id="demographics", python_callable=demographics)
+    stations = PythonOperator(task_id="subway", python_callable=subway)
+    # Its own branch: shootings have their own file and version, so the complaint gate
+    # doesn't apply.
+    shooting_task = PythonOperator(task_id="shootings", python_callable=shootings)
     downstream = [
         TriggerDagRunOperator(task_id="trigger_gold_ml", trigger_dag_id="nyc_crime_gold_ml"),
         TriggerDagRunOperator(task_id="trigger_predict_daily",
@@ -90,3 +120,5 @@ with DAG(
         TriggerDagRunOperator(task_id="trigger_neo4j_sync", trigger_dag_id="nyc_crime_neo4j_sync"),
     ]
     boundaries >> pull >> gate >> silver >> quality >> gold >> load >> downstream
+    load >> [profiles, stations]
+    boundaries >> shooting_task

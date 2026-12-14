@@ -29,6 +29,8 @@ from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql, cl
 from nyc_crime_rag.tools.neo4j_mcp import CypherError, GraphUnavailable, read_cypher
 
 log = logging.getLogger(__name__)
+# Neo4j's wording when a query outlasts the transaction time limit.
+_TIMED_OUT = re.compile(r"time ?out|timed out|terminated", re.IGNORECASE)
 
 Intent = Literal["data", "forecast", "definition", "greeting", "off_topic"]
 
@@ -41,6 +43,8 @@ class Plan(BaseModel):
     time_end: str | None = None
     crime_types: list[str] = Field(default_factory=list)
     about_arrests: bool = False
+    about_people: bool = False
+    other_dataset: bool = False  # shootings or subway ridership: Postgres only
     wants_chart: Literal["auto", "yes", "no"] = "auto"
     refers_to_previous_result: bool = False
     reason: str = ""
@@ -188,9 +192,11 @@ async def route_node(state: State) -> dict:
         route = "knowledge"
     elif intent == "forecast":
         route = "forecast"
-    elif plan.get("about_arrests") or _before_window(plan, ctx) or not ctx.get("graph_ok", True):
-        # Pre-window: the WHOLE question goes to SQL (design decision). Arrests are
-        # only in Postgres: the graph holds complaints, which carry no arrest flag in NYC.
+    elif (plan.get("about_arrests") or plan.get("about_people") or plan.get("other_dataset")
+          or _before_window(plan, ctx) or not ctx.get("graph_ok", True)):
+        # Pre-window: the WHOLE question goes to SQL (design decision). Arrests, shootings,
+        # subway ridership and victim / suspect profiles are only in Postgres: the graph holds complaints, which carry no
+        # arrest flag in NYC, and no demographics.
         route = "sql"
     else:
         route = "graph"
@@ -266,9 +272,16 @@ async def graph_analyst(state: State) -> dict:
             rows = await read_cypher(cypher)
         except InvalidQuery as exc:
             error = f"Rejected before running: {exc}"
+            log.warning("cypher attempt %d rejected: %s", attempt, exc)
             continue
         except CypherError as exc:
+            if _TIMED_OUT.search(str(exc)):
+                # A whole-city scan (a year of every crime) can outlast the graph's time limit;
+                # rewriting it won't help, and Postgres answers the same question in a second.
+                log.warning("cypher attempt %d timed out; falling back to SQL", attempt)
+                return {"fallback": True, **got}
             error = f"Neo4j error: {exc}"
+            log.warning("cypher attempt %d failed: %s", attempt, str(exc)[:300])
             continue
         except GraphUnavailable:
             log.warning("graph unavailable; falling back to SQL")
@@ -320,9 +333,11 @@ async def sql_analyst(state: State) -> dict:
             sql = check_sql(sql)
         except InvalidQuery as exc:
             error = str(exc)
+            log.warning("sql attempt %d rejected: %s", attempt, exc)
             continue
         error = await postgres.explain(sql)
         if error:
+            log.warning("sql attempt %d failed EXPLAIN: %s", attempt, error[:300])
             continue
         try:
             async with postgres.connection() as conn:
@@ -447,8 +462,9 @@ def _answer_input(state: State) -> str:
                      + json.dumps(rows[:shown], default=str))
         summary = summarize(state.get("columns", []), rows)
         if summary:
-            parts.append("Exact summary computed over ALL rows (use these for totals, averages, "
-                         "highest/lowest; never calculate them yourself):\n"
+            parts.append("Exact summary computed over ALL rows of this result, and only these "
+                         "rows (use it for totals, averages, highest/lowest; never calculate "
+                         "them yourself):\n"
                          + json.dumps(summary, default=str))
     elif state.get("outcome") in ("no_valid_query", "query_error"):
         parts.append(f"No valid result: {state.get('error')}. Apologise briefly and suggest a "
@@ -477,6 +493,7 @@ async def answer(state: State) -> dict:
                        "source": {"cypher": "graph", "sql": "sql", "forecast": "forecast"}
                        .get(state.get("language"), "")})
     system = prompts.ANSWER_SYSTEM.format(data_through=ctx["data_through"],
+                                          data_year=str(ctx["data_through"])[:4],
                                           wants_chart=plan.get("wants_chart", "auto"))
     buf, sent = "", 0
     marker = prompts.META_MARKER

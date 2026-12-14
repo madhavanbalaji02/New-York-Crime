@@ -1,9 +1,11 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nyc_crime_backend.db.async_session import get_async_db
-from nyc_crime_backend.schemas.analytics import AnalyticsResponse
-from nyc_crime_backend.services import analytics_service
+from nyc_crime_backend.schemas.analytics import AnalyticsResponse, DemographicsResponse
+from nyc_crime_backend.services import analytics_service, demographics_service
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -33,3 +35,20 @@ async def get_analytics(
     keeps this from breaking as the dataset grows past any hardcoded bound.
     """
     return await analytics_service.get_analytics(session, start_year, end_year, crime_type)
+
+
+Borough = Literal["Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island"]
+
+
+@router.get("/demographics", response_model=DemographicsResponse)
+async def get_demographics(
+    start_year: int = Query(default=2020, description="First year included, inclusive."),
+    end_year: int = Query(default=2100, description="Last year included, inclusive."),
+    crime_type: str | None = Query(default=None, description="A clean crime type name."),
+    borough: Borough | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_db),
+) -> DemographicsResponse:
+    """Who is affected: complaints by victim and suspect age group, sex and race."""
+    return await demographics_service.get_demographics(
+        session, start_year, end_year, crime_type, borough
+    )

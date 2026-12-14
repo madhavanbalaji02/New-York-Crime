@@ -17,6 +17,9 @@ PALETTE = ["#dc2626", "#f59e0b", "#16a34a", "#3b82f6", "#a855f7", "#ec4899", "#1
            "#f97316", "#84cc16", "#64748b"]  # red first: the dashboard's brand colour
 
 
+PERIODS = ("month", "hour", "year", "day_of_week")
+
+
 def _infer_type(rows: list[dict], field: str) -> str:
     values = [r.get(field) for r in rows if r.get(field) is not None]
     if not values:
@@ -41,7 +44,7 @@ def build_chart(encoding: dict | None, columns: list[str], rows: list[dict]) -> 
         return None
 
     x_type = encoding.get("x_type") if encoding.get("x_type") in TYPES else _infer_type(rows, x)
-    if x in ("month", "hour", "year", "day_of_week") and x_type == "quantitative":
+    if x in PERIODS and x_type == "quantitative":
         x_type = "ordinal"  # discrete periods read better as categories
     title = str(encoding.get("title") or "")[:120]
 
@@ -56,9 +59,13 @@ def build_chart(encoding: dict | None, columns: list[str], rows: list[dict]) -> 
             y_enc = {"aggregate": "count", "type": "quantitative", "title": "count"}
         else:
             y_enc = {"field": y, "type": "quantitative", "title": y.replace("_", " ")}
-        if x_type == "nominal" and mark == "bar" and not color:
-            x_enc["sort"] = "-y"  # rankings read largest first
-        if x in ("month", "hour", "year", "day_of_week") and x_type in ("ordinal", "nominal"):
+        # Rankings read largest first. The model sometimes calls a list of names "ordinal",
+        # which would keep them alphabetical; only real periods keep their own order.
+        named = all(isinstance(r.get(x), str) for r in rows)
+        if mark == "bar" and not color and x not in PERIODS and (
+                x_type == "nominal" or (x_type == "ordinal" and named)):
+            x_enc["sort"] = "-y"
+        if x in PERIODS and x_type in ("ordinal", "nominal"):
             x_enc["axis"] = {"labelAngle": 0}
         if x == "month" and x_type == "ordinal" and all(
                 isinstance(r.get("month"), int) and 1 <= r["month"] <= 12 for r in rows):

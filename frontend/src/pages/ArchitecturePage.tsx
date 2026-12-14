@@ -1,4 +1,4 @@
-import type { AssistantHealth, StatsSummary, Trend } from '../api'
+import type { AssistantHealth, QualityReport, StatsSummary, Trend } from '../api'
 import { endpoints } from '../api'
 import { CityMark } from '../components/CityMark'
 import { formatCompactCount, formatFullDate } from '../format'
@@ -26,8 +26,8 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'NYC Open Data',
-        text: 'The NYPD publishes every reported crime complaint since 2006, and every arrest, on the city’s open data portal, updated each quarter.',
-        tags: ['Socrata API'],
+        text: 'The NYPD publishes every reported crime complaint since 2006, every arrest and every shooting on the city’s open data portal, updated each quarter. The MTA publishes subway ridership, and the 2020 Census counts the residents of every block.',
+        tags: ['Socrata API', 'MTA', 'US Census'],
         live: 'records',
       },
     ],
@@ -37,7 +37,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'Nightly collection',
-        text: 'Every morning an automated schedule checks for a new NYPD release, downloads it, checks it for problems and keeps a copy of the raw files.',
+        text: 'Every morning an automated schedule checks for a new NYPD release, downloads it, checks it for problems (see Data health below) and keeps a copy of the raw files.',
         tags: ['Apache Airflow', 'MinIO'],
       },
       {
@@ -58,7 +58,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'Forecast models',
-        text: 'Machine-learning models learn from past patterns to predict how many crimes each area will see in the coming days, in total and by crime type.',
+        text: 'Machine-learning models learn from past patterns to predict how many crimes each area will see in the coming days, in total and by crime type, with a likely range measured on days the models never saw.',
         tags: ['LightGBM', 'MLflow'],
         live: 'forecast',
       },
@@ -79,7 +79,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'Data service',
-        text: 'Sends the website the numbers behind its maps, charts and forecasts.',
+        text: 'Sends the website the numbers behind its maps, charts and forecasts, and flags precincts where a crime has risen far above its usual level.',
         tags: ['FastAPI'],
       },
       {
@@ -95,7 +95,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'This website',
-        text: 'The Forecast, Analytics and Chat pages you use, with interactive maps and charts.',
+        text: 'The Forecast, Your area, Analytics, Shootings, Subway and Chat pages you use, with interactive maps and charts.',
         tags: ['React', 'Leaflet', 'Recharts', 'Vega-Lite'],
       },
     ],
@@ -122,8 +122,10 @@ const STACK: { group: string; items: [string, string][] }[] = [
     items: [
       ['Socrata API', 'The city’s data feed that the records come from.'],
       ['Apache Airflow', 'Runs every job in the right order on a daily schedule.'],
-      ['Data quality checks', 'Check each new release for missing or unusual values before it is used.'],
+      ['Data quality checks', 'Ten checks on each release (rows lost, duplicates, late reports, unnamed areas, weekly numbers arriving) before anything is forecast.'],
       ['Shapely', 'Works out which neighborhood and council district each crime’s location falls in.'],
+      ['SciPy', 'Matches each subway crime to its nearest station.'],
+      ['2020 Census blocks', 'Residents of every area, for crimes per 100,000 residents.'],
       ['Apache Spark', 'Processes millions of rows at once, split across several workers.'],
       ['Apache Iceberg', 'Stores the processed data as tables that keep their history.'],
       ['MinIO', 'Keeps the raw files, like a private cloud drive.'],
@@ -174,6 +176,9 @@ const STACK: { group: string; items: [string, string][] }[] = [
   },
 ]
 
+const QUALITY_LABEL: Record<string, string> = { pass: 'Pass', warn: 'Note', fail: 'Fail' }
+const QUALITY_GLYPH: Record<string, string> = { pass: '✓', warn: '!', fail: '✕' }
+
 const ASSISTANT_STATUS: Record<AssistantHealth['status'], string> = {
   ok: 'Online',
   degraded: 'Online, some parts slow',
@@ -184,6 +189,9 @@ export function ArchitecturePage() {
   const summary = useApi<StatsSummary>(endpoints.summary())
   const trend = useApi<Trend>(endpoints.trend('neighborhood', 7, null))
   const health = useApi<AssistantHealth>(endpoints.assistantHealth())
+  const quality = useApi<QualityReport>(endpoints.quality())
+  const checks = quality.data?.checks ?? []
+  const warnings = checks.filter((c) => c.status !== 'pass').length
 
   const records = summary.data ? formatCompactCount(summary.data.total_crimes) : null
   const dataThrough = summary.data?.date_range_end ? formatFullDate(summary.data.date_range_end.slice(0, 10)) : null
@@ -288,6 +296,35 @@ export function ArchitecturePage() {
             </li>
           ))}
         </ol>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>Data health</h2>
+          <p className="card-sub">
+            {quality.data?.run_at
+              ? `Checked ${formatFullDate(quality.data.run_at.slice(0, 10))}, before the forecasts were made. ${
+                  warnings ? `${warnings} of ${checks.length} need a note` : `All ${checks.length} checks pass`
+                }. A failed check stops that night’s forecast, so nothing is predicted from a broken load.`
+              : 'The pipeline checks each release before forecasting from it.'}
+          </p>
+        </div>
+        {checks.length > 0 && (
+          <ul className="quality-list">
+            {checks.map((c) => (
+              <li key={c.name} className={`quality-${c.status}`}>
+                <span className="quality-badge">
+                  <span aria-hidden="true">{QUALITY_GLYPH[c.status]}</span>
+                  {QUALITY_LABEL[c.status]}
+                </span>
+                <div>
+                  <h3>{c.label}</h3>
+                  <p>{c.detail}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="card">

@@ -59,7 +59,11 @@ body {
   margin: 0;
   background-color: var(--bg);
   /* The chat site's faint dot grid. */
-  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.035) 1px, transparent 0);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.035) 1px,
+    transparent 0
+  );
   background-size: 32px 32px;
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
@@ -331,6 +335,19 @@ select {
 
 .card-head {
   margin-bottom: 14px;
+}
+
+.card-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.segmented-small button {
+  padding: 4px 10px;
+  font-size: 12px;
 }
 
 .card h2 {
@@ -1101,13 +1118,23 @@ tr.is-selected td {
 }
 
 @keyframes dot-pulse {
-  from { opacity: 0.35; transform: scale(0.8); }
-  to { opacity: 1; transform: scale(1.1); }
+  from {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dot-pulse { animation: none; }
-  .chat-sidebar { transition: none !important; }
+  .dot-pulse {
+    animation: none;
+  }
+  .chat-sidebar {
+    transition: none !important;
+  }
 }
 
 .chart-card {
@@ -1242,7 +1269,12 @@ td.num {
   border-radius: 8px;
   background: #0a0a0d;
   color: var(--text-primary);
-  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font:
+    12.5px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
   white-space: pre-wrap;
 }
 
@@ -1386,7 +1418,9 @@ td.num {
     background: var(--card);
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 0.2s ease, visibility 0.2s;
+    transition:
+      transform 0.2s ease,
+      visibility 0.2s;
   }
 
   .with-panel .chat-sidebar.open {
@@ -1424,7 +1458,9 @@ td.num {
     background: var(--card);
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 0.2s ease, visibility 0.2s;
+    transition:
+      transform 0.2s ease,
+      visibility 0.2s;
   }
 
   .chat-sidebar.open {
@@ -1717,4 +1753,337 @@ td.num {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
+}
+
+/* Who is affected (DemographicsCard): horizontal share bars. One fill for every
+   real group; groups that are missing data use a recessive gray. */
+.role-columns {
+  gap: 28px;
+}
+
+.share-group h4 {
+  margin: 14px 0 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.share-bars {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.share-bars li {
+  display: grid;
+  grid-template-columns: minmax(110px, 38%) 1fr 52px;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.share-label {
+  color: var(--text-primary);
+}
+
+.share-track {
+  height: 10px;
+}
+
+.share-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 0 4px 4px 0;
+  background: var(--series-actual);
+}
+
+.share-bars li.is-missing .share-fill {
+  background: var(--text-muted);
+  opacity: 0.6;
+}
+
+.share-bars li.is-missing .share-label {
+  color: var(--text-muted);
+}
+
+.share-value {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.field-small select {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 13px;
+}
+
+@media (min-width: 961px) {
+  .role-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.cell-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* Your area (AreaPage) */
+.address-search {
+  position: relative;
+  max-width: 640px;
+  margin: 0 auto 20px;
+}
+
+.address-search input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 16px;
+}
+
+.address-search input:focus {
+  outline: 2px solid var(--red);
+  outline-offset: 1px;
+}
+
+.address-suggestions {
+  position: absolute;
+  z-index: 1000;
+  top: 50px;
+  right: 0;
+  left: 0;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--card-raised);
+  list-style: none;
+}
+
+.address-suggestions button {
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.address-suggestions button:hover,
+.address-suggestions button:focus-visible {
+  background: var(--red-tint);
+}
+
+.share-fill.is-focus {
+  background: var(--red);
+}
+
+.fact-list {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0 0;
+}
+
+.fact-list dt {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.fact-list dd {
+  margin: 2px 0 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.forecast-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.forecast-chips li {
+  display: grid;
+  gap: 2px;
+  min-width: 76px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.forecast-chips strong {
+  color: var(--green);
+  font-size: 16px;
+}
+
+/* Alerts: four mini columns per row, the same 90 days in past years (muted) then now (red). */
+.window-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 24px;
+  vertical-align: middle;
+}
+
+.window-bars span {
+  width: 9px;
+  border-radius: 3px 3px 0 0;
+  background: var(--text-muted);
+  opacity: 0.7;
+}
+
+.window-bars span.is-now {
+  background: var(--red);
+  opacity: 1;
+}
+
+.table-scroll.table-full {
+  max-height: none;
+}
+
+/* Forecast ranges: the shaded band on the trend chart and its key. */
+.band-key {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--series-predicted);
+  opacity: 0.35;
+}
+
+.forecast-range {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* Maps under chat answers: areas not in the result are outlined only. */
+.chat-map {
+  z-index: 0;
+  height: 380px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.leaflet-container path.area.area-muted,
+.leaflet-container path.area.area-muted:hover {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 0.6;
+}
+
+/* Data health: one row per check, a text badge (never color alone) and the finding. */
+.quality-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quality-list li {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 14px;
+  align-items: start;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.quality-list li:last-child {
+  border-bottom: none;
+}
+
+.quality-list h3 {
+  margin: 0 0 2px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.quality-list p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.quality-badge {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.quality-pass .quality-badge {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.quality-warn .quality-badge {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.quality-fail .quality-badge {
+  color: var(--error);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+/* Latest NYPD weekly numbers: count over its change against a year earlier. */
+.compstat-table th[scope='row'] {
+  font-weight: 400;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.compstat-value {
+  display: block;
+}
+
+.compstat-change {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.compstat-total th[scope='row'],
+.compstat-total .compstat-value {
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.compstat-total td,
+.compstat-total th {
+  border-top: 1px solid var(--border-strong);
+}
+
+.compstat-section th {
+  padding-top: 18px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-align: left;
 }

@@ -19,6 +19,7 @@ dependencies = [
     "skops==0.16.0",
     "holidays>=0.60",
     "mlflow-skinny==2.19.0",
+    "pypdf>=5",
 ]
 
 [dependency-groups]

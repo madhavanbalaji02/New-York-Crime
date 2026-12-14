@@ -142,3 +142,44 @@ async def test_get_map_geojson_uses_predictions_when_available(sqlite_session, m
 
     assert fc.features[0].properties["source"] == "prediction"
     assert fc.features[0].properties["crime_count"] == 9.0
+
+
+def test_rate_per_100k():
+    assert map_service.rate_per_100k(30, 150_000) == 20.0
+
+
+def test_rate_per_100k_is_none_for_tiny_or_unknown_population():
+    assert map_service.rate_per_100k(300, 12) is None  # a park
+    assert map_service.rate_per_100k(300, None) is None  # boundary file without census
+    assert map_service.rate_per_100k(0, 0) is None
+    assert map_service.rate_per_100k(300, 3_772, "Rikers Island") is None  # a jail
+    assert map_service.rate_per_100k(30, 150_000, "residential") == 20.0
+
+
+async def test_historical_geojson_carries_population_and_yearly_rate(sqlite_session, monkeypatch):
+    _patch_boundaries(
+        monkeypatch,
+        [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": []},
+                "properties": {"area_id": "14", "name": "Midtown South", "population": 50_000},
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": []},
+                "properties": {"area_id": "22", "name": "Central Park", "population": 129},
+            },
+        ],
+    )
+
+    fc = await get_crime_counts_geojson(sqlite_session, "precinct")
+
+    by_id = {f.properties["geography_id"]: f.properties for f in fc.features}
+    assert by_id["14"]["population"] == 50_000
+    assert by_id["14"]["rate_period"] == "year"
+    # Latest data is 2025-02-14, so only the 2024-03-20 larceny is in the last 12 months:
+    # 1 crime / 50,000 residents = 2 per 100k, not the all-time 2.
+    assert by_id["14"]["crime_count"] == 2
+    assert by_id["14"]["rate_per_100k"] == 2.0
+    assert by_id["22"]["rate_per_100k"] is None

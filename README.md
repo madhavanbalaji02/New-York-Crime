@@ -13,12 +13,24 @@ runs everything on one machine.
 ## What it does
 
 - **Forecast** (`/`): predicted daily crime counts per neighborhood, precinct or council
-  district, in total and by crime type, on a map and in trend charts.
-- **Analytics** (`/analytics`): weekday × hour heatmap, peak times, and complaints compared
-  with arrests by crime type, 2006 to today.
+  district, in total and by crime type, with an 80% likely range, on a map (counts or crimes
+  per 100,000 residents) and in trend charts. An *Unusual increases* card lists precinct and
+  crime pairs far above their usual level for the season (Poisson test against the same 90
+  days in the three years before). A *Latest NYPD weekly numbers* card shows the newest
+  CompStat week for the city or the selected precinct, which runs months past the complaint
+  records.
+- **Your area** (`/area`): type an address and see its neighborhood and precinct, crime per
+  resident against the city, monthly history, the coming week's forecast, nearby shootings
+  and the nearest subway station.
+- **Analytics** (`/analytics`): weekday × hour heatmap, peak times, complaints compared with
+  arrests by crime type, and who victims and suspects are (age, sex, race, as reported), 2006
+  to today.
+- **Shootings** (`/shootings`) and **Subway** (`/subway`): shooting incidents since 2006, and
+  crime per million riders at every subway station.
 - **Chat** (`/chat`): ask "How many robberies were there in Bed-Stuy in 2024?" and get an
-  answer, the data behind it, the query and a chart.
-- **Architecture** (`/architecture`): how the pieces fit together, for non-engineers.
+  answer, the data behind it, the query, a chart, and a map when the answer ranks areas.
+- **Architecture** (`/architecture`): how the pieces fit together, for non-engineers, and
+  the latest data-quality check results.
 
 ## How it works
 
@@ -66,7 +78,8 @@ NYPD data is shaped differently from Chicago's, and the design follows the data:
   forecasts.
 - **Hosting.** The Chicago project ran on an existing server (Vault, Cloudflare Tunnel,
   shared databases). Here `infra/docker-compose.yml` starts every service, bound to
-  localhost.
+  localhost. [deploy/README.md](deploy/README.md) puts it online for free (Oracle Cloud
+  Always Free, DuckDNS, Caddy HTTPS).
 
 ## Running it
 
@@ -100,7 +113,7 @@ docker compose up -d --build
 
 ### Load the data
 
-In Airflow, unpause the four `nyc_crime_*` DAGs and trigger **`nyc_crime_bronze_etl`**. The
+In Airflow, unpause the five `nyc_crime_*` DAGs and trigger **`nyc_crime_bronze_etl`**. The
 first run downloads ~10M complaints and ~6M arrests (allow one to two hours, more without a
 Socrata token), builds silver and gold with Spark, loads Postgres, then triggers:
 
@@ -111,7 +124,8 @@ Socrata token), builds silver and gold with Spark, loads Postgres, then triggers
 
 After that the website is fully populated. The ETL DAG runs every morning and only does work
 when NYPD has published something new; `predict_daily` runs nightly so the forecast always
-reaches a week past today.
+reaches a week past today. `nyc_crime_compstat_weekly` checks every morning for NYPD's new
+weekly CompStat PDFs and loads them into `compstat_weekly`.
 
 ### Develop without Docker
 
@@ -135,6 +149,15 @@ cd frontend && npm run lint && npm run build
 
 CI runs all of these plus `docker compose config` (`.github/workflows/ci.yml`).
 
+The chat assistant also has an accuracy suite: about 45 questions whose right answer is
+computed from the database at run time, scored on the numbers and names in the answer
+(`rag/src/nyc_crime_rag/evals/`). It asks the live chat service, so it spends Groq quota and
+is paced for the free tier:
+
+```bash
+docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run --pause 15
+```
+
 ## Backend API
 
 | Endpoint | Returns |
@@ -144,7 +167,14 @@ CI runs all of these plus `docker compose config` (`.github/workflows/ci.yml`).
 | `GET /api/map/{granularity}` | GeoJSON areas with crime counts or forecasts (`neighborhood`, `precinct`, `council_district`) |
 | `GET /api/trend/{granularity}` | Actual vs. predicted daily counts, citywide or one area |
 | `GET /api/analytics` | Heatmap, peak times, complaints vs arrests |
+| `GET /api/analytics/demographics` | Victim and suspect age, sex and race shares |
 | `GET /api/studio/{area_type}` | Per-crime-type forecasts per area |
+| `GET /api/alerts` | Unusual increases in the latest 90 days, per precinct and crime type |
+| `GET /api/shootings` | Shooting incidents, victims and murders by year, borough and area |
+| `GET /api/subway` | Subway crime per station and per million riders |
+| `GET /api/place/search`, `/api/place/profile` | Address lookup and the profile of the area around a point |
+| `GET /api/quality` | The latest data-quality check results |
+| `GET /api/compstat` | The newest NYPD CompStat week, citywide or for `?precinct=` |
 
 The chat service exposes `POST /rag-api/chat` (server-sent events), `POST /rag-api/feedback`
 and `GET /rag-api/health`.
@@ -155,8 +185,18 @@ All from [NYC Open Data](https://opendata.cityofnewyork.us/):
 
 - NYPD Complaint Data Historic (`qgea-i56i`) and Current Year To Date (`5uac-w243`)
 - NYPD Arrests Data Historic (`8h9b-rp9u`) and Year To Date (`uip8-fykc`)
+- NYPD Shooting Incident Data Historic (`833y-fsy8`) and Year To Date (`5ucz-vwe8`)
 - Police Precincts (`y76i-bdw7`), City Council Districts (`872g-cjhh`), 2020 Neighborhood
   Tabulation Areas (`9nt8-h7nd`)
 
-Counts are reported complaints, not all crime, and there is no population data, so the site
-shows counts rather than per-capita rates.
+Plus:
+
+- MTA Subway Hourly Ridership, monthly totals (`ak4z-sape`, data.ny.gov)
+- 2020 Census block populations (US Census Bureau TIGERweb), for rates per 100,000 residents
+- NYC GeoSearch (Planning Labs) for the address lookup
+- NYPD CompStat weekly reports (PDFs on nyc.gov, citywide, patrol borough and precinct),
+  read with pypdf; each report is rejected unless its seven major crimes sum to its total
+
+Counts are reported complaints, not all crime. Rates divide by residents, not visitors, so
+commercial areas such as Midtown still rank high; areas with almost no residents (parks,
+airports, Rikers Island) get no rate.

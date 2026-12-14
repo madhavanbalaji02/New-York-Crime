@@ -28,10 +28,11 @@ ENV_KEYS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB", "MLFLOW_TRA
 
 
 def backend_task(task_id: str, module: str, args: str = "", **kwargs) -> DockerOperator:
+    """Runs `python -m nyc_crime_backend.<module>` in the backend image."""
     return DockerOperator(
         task_id=task_id,
         image=BACKEND_IMAGE,
-        command=f"python -m nyc_crime_backend.ml.{module} {args}".strip(),
+        command=f"python -m nyc_crime_backend.{module} {args}".strip(),
         environment={k: os.environ[k] for k in ENV_KEYS if k in os.environ},
         network_mode=NETWORK,
         docker_url="unix://var/run/docker.sock",
@@ -66,10 +67,17 @@ with DAG(
     default_args={"retries": 1, "retry_delay": pendulum.duration(minutes=5)},
     tags=["nyc-crime", "ml"],
 ) as dag:
+    # Checks the loaded data first: a failed check (rows lost, duplicates, future dates) stops
+    # the run so nothing is forecast from a broken load. Warnings are stored and shown.
+    quality = backend_task("data_quality", "quality")
     branch = BranchPythonOperator(task_id="needs_training", python_callable=needs_training)
-    train = backend_task("train", "train")
+    train = backend_task("train", "ml.train")
     # Past-date predictions next to actuals for the trend chart, scored against reality.
-    backtest = backend_task("backtest", "backtest", "--days 730")
-    predict = backend_task("predict", "predict_daily", trigger_rule="none_failed_min_one_success")
-    branch >> [train, predict]
-    train >> backtest >> predict
+    backtest = backend_task("backtest", "ml.backtest", "--days 730")
+    # Replays the new champion's forecast over the days it never saw: the forecast ranges.
+    intervals = backend_task("intervals", "ml.intervals")
+    predict = backend_task(
+        "predict", "ml.predict_daily", trigger_rule="none_failed_min_one_success"
+    )
+    quality >> branch >> [train, predict]
+    train >> backtest >> intervals >> predict

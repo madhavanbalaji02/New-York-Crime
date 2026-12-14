@@ -12,6 +12,9 @@ export const FORECAST_DAYS_SHOWN = 7
 export interface ForecastDay {
   date: string
   count: number
+  // 80% likely range, when the pipeline has measured one.
+  low: number | null
+  high: number | null
   // The latest real day on the same weekday, for comparison. NYPD data is
   // published quarterly, so "the same day last week" has no data yet.
   comparison: { date: string; count: number } | null
@@ -42,6 +45,8 @@ export function forecastDays(trend: Trend | undefined, today: string): ForecastD
     .map((p) => ({
       date: p.date,
       count: p.count,
+      low: p.low ?? null,
+      high: p.high ?? null,
       comparison: latestSameWeekday(p.date, lastActual, actualByDate),
     }))
 }
