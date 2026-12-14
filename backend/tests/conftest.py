@@ -36,6 +36,7 @@ FIXTURE_ROWS = [
         "PRECINCT": 14,
         "COUNCIL_DISTRICT": 3,
         "NTA_CODE": "MN0502",
+        "BOROUGH": "Manhattan",
     },
     {
         "INCIDENT_DATE": datetime(2024, 3, 20),
@@ -43,6 +44,7 @@ FIXTURE_ROWS = [
         "PRECINCT": 14,
         "COUNCIL_DISTRICT": 3,
         "NTA_CODE": "MN0502",
+        "BOROUGH": "Manhattan",
     },
     {
         "INCIDENT_DATE": datetime(2023, 6, 1),
@@ -50,6 +52,7 @@ FIXTURE_ROWS = [
         "PRECINCT": 75,
         "COUNCIL_DISTRICT": 42,
         "NTA_CODE": "BK0503",
+        "BOROUGH": "Brooklyn",
     },
     {
         # location withheld (e.g. a sex crime): no area at all
@@ -58,6 +61,7 @@ FIXTURE_ROWS = [
         "PRECINCT": None,
         "COUNCIL_DISTRICT": None,
         "NTA_CODE": None,
+        "BOROUGH": None,
     },
 ]
 

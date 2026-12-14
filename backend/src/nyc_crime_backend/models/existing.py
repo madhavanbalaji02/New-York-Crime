@@ -23,6 +23,7 @@ crime_incidents = Table(
     Column("PRECINCT", Integer),
     Column("COUNCIL_DISTRICT", Integer),
     Column("NTA_CODE", Text),
+    Column("BOROUGH", Text),
     Column("YEAR", Integer),
 )
 

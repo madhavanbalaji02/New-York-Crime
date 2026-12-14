@@ -249,6 +249,47 @@ export interface Subway {
   stations: SubwayStation[]
 }
 
+export interface PlaceCandidate {
+  label: string
+  lat: number
+  lon: number
+  borough: string | null
+}
+
+export interface AreaRef {
+  id: string
+  name: string
+  population: number | null
+}
+
+export interface PlaceProfile {
+  lat: number
+  lon: number
+  borough: string | null
+  neighborhood: AreaRef | null
+  precinct: AreaRef | null
+  council_district: AreaRef | null
+  window_start: string
+  data_through: string
+  rates: { scope: string; complaints: number; population: number | null; per_100k: number | null }[]
+  top_types: {
+    crime_type: string
+    complaints: number
+    previous: number
+    change_pct: number | null
+  }[]
+  monthly: { month: string; complaints: number }[]
+  forecast: { date: string; predicted: number }[]
+  shootings_12m: number | null
+  nearest_station: {
+    name: string
+    distance_m: number
+    year: number
+    complaints: number
+    per_million_riders: number | null
+  } | null
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -278,6 +319,8 @@ export const endpoints = {
   }) => buildUrl('/api/shootings', params),
   subway: (params: { year?: number | null; borough?: string | null }) =>
     buildUrl('/api/subway', params),
+  placeSearch: (q: string) => buildUrl('/api/place/search', { q }),
+  placeProfile: (lat: number, lon: number) => buildUrl('/api/place/profile', { lat, lon }),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { CityMark } from './components/CityMark'
 import { AnalyticsPage } from './pages/AnalyticsPage'
+import { AreaPage } from './pages/AreaPage'
 import { ArchitecturePage } from './pages/ArchitecturePage'
 import { ForecastPage } from './pages/ForecastPage'
 import { ShootingsPage } from './pages/ShootingsPage'
@@ -27,6 +28,7 @@ export default function App() {
           <NavLink to="/" end>
             Forecast
           </NavLink>
+          <NavLink to="/area">Your area</NavLink>
           <NavLink to="/analytics">Analytics</NavLink>
           <NavLink to="/shootings">Shootings</NavLink>
           <NavLink to="/subway">Subway</NavLink>
@@ -37,6 +39,7 @@ export default function App() {
 
       <Routes>
         <Route path="/" element={<ForecastPage />} />
+        <Route path="/area" element={<AreaPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/shootings" element={<ShootingsPage />} />
         <Route path="/subway" element={<SubwayPage />} />
