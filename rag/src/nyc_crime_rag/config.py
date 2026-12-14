@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # Neo4j: ONLY through the read-only MCP server (the service holds no Neo4j credentials)
     neo4j_mcp_url: str = "http://neo4j-mcp:8000/mcp/"
 
+    # The backend API: address / building lookup (NYC GeoSearch) and point -> areas.
+    backend_url: str = "http://backend:8000"
+
     # Postgres, read-only role ai_agent (SELECT-only, statement_timeout=15s)
     pg_host: str = "postgres"
     pg_port: int = 5432

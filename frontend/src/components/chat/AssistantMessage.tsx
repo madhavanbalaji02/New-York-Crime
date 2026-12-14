@@ -28,6 +28,7 @@ const STEP_LABEL: Record<Step, string> = {
   searching_graph: 'Querying the crime graph…',
   querying_sql: 'Searching the historical records…',
   forecasting: 'Reading the forecasts…',
+  locating: 'Finding that place and the crime around it…',
   searching_knowledge: 'Looking that up…',
   writing: 'Writing the answer…',
 }

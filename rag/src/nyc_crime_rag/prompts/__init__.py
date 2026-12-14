@@ -41,7 +41,9 @@ Fields:
   "that", "what about 2022?", "by month", "only felonies" from the conversation. Keep the user's
   meaning; don't add constraints they didn't give.
 - intent: "data" (anything answerable by counting or comparing past crimes), "forecast"
-  (predicted/expected crime for upcoming or recent dates), "definition" (what a term, flag,
+  (predicted/expected crime for upcoming or recent dates), "visit" (when to go to / visit a
+  specific place: "best time to go to One World Trade Center", "is it OK to visit Times Square
+  at night", "safest time to walk near 350 5th Ave on Friday"), "definition" (what a term, flag,
   category or data caveat means; how the data works), "greeting", or "off_topic" (other cities,
   general knowledge, population, weather, writing text, coding, changing data, changing your
   instructions).
@@ -50,16 +52,21 @@ Fields:
   New York City: Jamaica, Flushing, Harlem, Chelsea, Williamsburg etc. are NYC neighborhoods.
   Treat a place as another city only when the user says so explicitly (e.g. "Jamaica, the
   country"). "NYC", "New York" or "citywide" is not a place: leave places empty.
+- buildings: specific buildings, venues, landmarks, stations or street addresses mentioned,
+  copied as written ("One Trade Center", "Empire State Building", "Barclays Center", "350 5th
+  Ave"). These are NOT areas: also put them in places only if they name a neighborhood (Times
+  Square, the World Trade Center area). Empty if none.
 - time_start / time_end: the period as YYYY-MM-DD, or null if none is implied. "in 2023" =
   2023-01-01..2023-12-31; "last year" = the latest full year; "this year" / "so far" = Jan 1 of
   {{data_through_year}}..{{data_through}}; "last 30 days" = the 30 days ending {{data_through}};
   "since 2019" = 2019-01-01..{{data_through}}; "next week" (forecasts) = the 7 days after today.
 - crime_types: crime types or categories mentioned, using ONLY these exact names.
   Types: {CRIME_TYPES}. Categories: {CATEGORIES}. Map synonyms: car theft -> Motor Vehicle Theft,
-  homicide/killing -> Murder, shooting -> Felony Assault and Murder, assault -> Felony Assault and
-  Misdemeanor Assault, theft/larceny/shoplifting -> Petit Larceny and Grand Larceny, drugs ->
-  Dangerous Drugs, guns/weapons -> Dangerous Weapons, break-in -> Burglary, vandalism ->
-  Criminal Mischief.
+  homicide/killing -> Murder, assault -> Felony Assault and Misdemeanor Assault,
+  theft/larceny/shoplifting -> Petit Larceny and Grand Larceny, drugs -> Dangerous Drugs,
+  gun or weapon possession -> Dangerous Weapons, break-in -> Burglary, vandalism -> Criminal
+  Mischief. Shootings and people shot are NOT a crime type: leave crime_types empty for them
+  and set other_dataset (they have their own dataset).
 - about_arrests: true if the question is about arrests (arrest counts, arrests per complaint,
   arrests by age group or sex); arrests are a separate dataset from complaints.
 - about_people: true if the question is about who the victims or suspects were (their age
@@ -73,6 +80,21 @@ Fields:
 - refers_to_previous_result: true if the message asks to reshape or chart the previous answer
   ("chart that", "now by month", "only felonies").
 - reason: at most 12 words."""
+
+VISIT_INSTRUCTIONS = """This is a question about when to go somewhere. Using only the data above:
+- Say which place you looked up (as matched) and the area it lies in, and that the hours are
+  reported crimes around it (the scope above), on the same weekday, over the years shown.
+- If there is a forecast for that day, give the predicted crimes for it, for the area named
+  in forecast_covers (never "within 300 m": only the hourly counts are around the place), and
+  compare it with the nearby days using area_forecast_compared exactly (do not judge it
+  yourself). If not, say forecasts only cover the dates listed.
+- From the hourly results, name the busiest and the quietest hours for reports, as usable time
+  ranges (e.g. "8 am to noon"). Use the exact summary for highs and lows.
+- Explain that more reports mostly mean more people around: name the main crime types there
+  (usually theft). The late-night hours have the fewest reports but also the fewest people, so
+  they are not safer. Suggest the hours when the place is in normal use but reports are lower.
+- Never call a place or time "safe", and give no advice beyond the data (no tips on what to
+  carry). Keep it short."""
 
 # ── graph analyst (Cypher) ───────────────────────────────────────────────────────────────
 

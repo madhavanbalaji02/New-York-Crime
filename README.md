@@ -29,6 +29,9 @@ runs everything on one machine.
   crime per million riders at every subway station.
 - **Chat** (`/chat`): ask "How many robberies were there in Bed-Stuy in 2024?" and get an
   answer, the data behind it, the query, a chart, and a map when the answer ranks areas.
+  Buildings and addresses work too ("best time to go to One World Trade Center on Tuesday"):
+  NYC's GeoSearch places them in their neighborhood and precinct, and the chat shows reported
+  crime within 300 m by hour for that weekday, with the area's forecast for the day.
 - **Architecture** (`/architecture`): how the pieces fit together, for non-engineers, and
   the latest data-quality check results.
 

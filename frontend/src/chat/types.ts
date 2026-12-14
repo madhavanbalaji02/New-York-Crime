@@ -20,6 +20,7 @@ export type Step =
   | 'searching_graph'
   | 'querying_sql'
   | 'forecasting'
+  | 'locating'
   | 'searching_knowledge'
   | 'writing'
 
