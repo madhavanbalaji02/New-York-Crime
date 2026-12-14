@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
+import { PageHeader } from '../shell/PageHeader'
 import { useSearchParams } from 'react-router-dom'
 import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { PlaceCandidate, PlaceProfile } from '../api'
 import { endpoints } from '../api'
-import { CityMark } from '../components/CityMark'
 import { StatusMessage } from '../components/StatusMessage'
 import {
   formatCount,
@@ -97,17 +97,12 @@ export function AreaPage() {
 
   return (
     <main className="page">
-      <section className="hero">
-        <h1>
-          <CityMark className="hero-star" />
-          <span className="hero-red">Your</span>
-          <span className="hero-white">Area</span>
-        </h1>
+      <PageHeader eyebrow="Your area" title="Crime around your block.">
         <p>
           Type a New York City address to see its neighborhood&rsquo;s crime over the last year,
           compared with its borough and the city.
         </p>
-      </section>
+      </PageHeader>
 
       <div className="address-search">
         <input

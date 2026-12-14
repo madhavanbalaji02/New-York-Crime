@@ -73,7 +73,7 @@ export function ArrestByCrimeTypeChart({ rows }: { rows: ArrestByCrimeType[] }) 
             axisLine={false}
             width={52}
           />
-          <Tooltip content={ChartTooltip} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+          <Tooltip content={ChartTooltip} cursor={{ fill: 'var(--inset)' }} />
           {SERIES.map((s) => (
             <Bar key={s.key} dataKey={s.key} fill={s.color} isAnimationActive={false} />
           ))}

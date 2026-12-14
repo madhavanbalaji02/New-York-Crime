@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CityMark } from '../components/CityMark'
+import { PageHeader } from '../shell/PageHeader'
 import { AssistantMessage } from '../components/chat/AssistantMessage'
 import { ChartPanel } from '../components/chat/ChartPanel'
 import { ChatSidebar } from '../components/chat/ChatSidebar'
@@ -239,12 +239,7 @@ export function ChatPage() {
         </div>
 
         {empty && (
-          <section className="hero">
-            <h1>
-              <CityMark className="hero-star" />
-              <span className="hero-red">Crime</span>
-              <span className="hero-white">Chat</span>
-            </h1>
+          <PageHeader eyebrow="Crime chat" title="Ask the data anything.">
             <p>
               Ask about reported crime in New York City since <strong>2006</strong>, or about the forecasts. Each
               answer shows the data and query behind it.
@@ -256,7 +251,7 @@ export function ChatPage() {
                 </button>
               ))}
             </div>
-          </section>
+          </PageHeader>
         )}
 
         <div className="chat-log" aria-live="polite">

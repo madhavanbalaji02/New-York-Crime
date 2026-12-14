@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react'
+import { PageHeader } from '../shell/PageHeader'
 import type { AreaCollection, Granularity, StudioSnapshot, Trend } from '../api'
 import { endpoints, GRANULARITIES } from '../api'
 import { AlertsCard } from '../components/AlertsCard'
 import { CompstatCard } from '../components/CompstatCard'
 import type { SelectedArea } from '../components/CrimeMap'
-import { CityMark } from '../components/CityMark'
 import { CrimeMap } from '../components/CrimeMap'
 import { CrimeTypeTable } from '../components/CrimeTypeTable'
 import { ForecastStrip } from '../components/ForecastStrip'
@@ -60,12 +60,7 @@ export function ForecastPage() {
 
   return (
     <main className="page">
-      <section className="hero">
-        <h1>
-          <CityMark className="hero-star" />
-          <span className="hero-red">Crime</span>
-          <span className="hero-white">Forecast</span>
-        </h1>
+      <PageHeader eyebrow="Crime forecast" title="The week ahead, citywide.">
         <p>
           NYPD complaint data, published quarterly. Days between the latest data and today are
           forecast too
@@ -77,7 +72,7 @@ export function ForecastPage() {
           )}
           .
         </p>
-      </section>
+      </PageHeader>
 
       <div className="filters">
         <div className="segmented" role="group" aria-label="Area level">

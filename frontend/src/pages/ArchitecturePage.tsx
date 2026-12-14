@@ -1,6 +1,6 @@
 import type { AssistantHealth, QualityReport, StatsSummary, Trend } from '../api'
+import { PageHeader } from '../shell/PageHeader'
 import { endpoints } from '../api'
-import { CityMark } from '../components/CityMark'
 import { formatCompactCount, formatFullDate } from '../format'
 import { useApi } from '../useApi'
 
@@ -221,14 +221,9 @@ export function ArchitecturePage() {
 
   return (
     <main className="page">
-      <section className="hero">
-        <h1>
-          <CityMark className="hero-star" />
-          <span className="hero-red">Project</span>
-          <span className="hero-white">Architecture</span>
-        </h1>
+      <PageHeader eyebrow="Architecture" title="From open data to this page.">
         <p>How crime records travel from the city’s data portal to this website, and the tools used along the way.</p>
-      </section>
+      </PageHeader>
 
       <div className="stat-tiles arch-facts">
         <div className="stat-tile">

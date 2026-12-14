@@ -19,13 +19,14 @@ import {
   formatRate,
 } from '../format'
 import { StatusMessage } from './StatusMessage'
+import { cssVar, useTheme } from '../shell/theme'
 
 type Metric = 'count' | 'rate'
 
 // Fill for areas with no meaningful rate (too few residents): a neutral gray,
 // distinct from the ramp's palest red, so they read as "no rate" rather than
 // "low crime".
-const NO_RATE_FILL = '#3f3f46'
+const noRateFill = () => cssVar('--no-rate')
 
 export interface SelectedArea {
   id: string
@@ -134,6 +135,7 @@ export function CrimeMap({
   onSelect,
   studioTotals,
 }: Props) {
+  const { theme } = useTheme()
   const [metric, setMetric] = useState<Metric>('count')
   const features = useMemo(() => data?.features ?? [], [data])
   const hasRates = features.some((f) => f.properties.rate_per_100k != null)
@@ -177,7 +179,7 @@ export function CrimeMap({
     const p = feature.properties
     return {
       className: `area${p.geography_id === selectedId ? ' is-selected' : ''}`,
-      fillColor: valueOf(p) == null ? NO_RATE_FILL : colorFor(valueOf(p) as number),
+      fillColor: valueOf(p) == null ? noRateFill() : colorFor(valueOf(p) as number),
       fillOpacity: 0.85,
     }
   }
@@ -255,7 +257,7 @@ export function CrimeMap({
               // studioTotals is in the key too: tooltips are bound once at
               // mount, so they must be rebuilt when the studio data they
               // display arrives (it resolves after the map's own fetch).
-              key={`${dataUrl}|${selectedId}|${metric}|${studioTotals?.target_date ?? 'no-studio'}`}
+              key={`${dataUrl}|${selectedId}|${metric}|${studioTotals?.target_date ?? 'no-studio'}|${theme}`}
               data={data}
               style={style}
               onEachFeature={onEachFeature}
