@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react'
+import { SKYLINE, type SkylineLayer } from './skyline'
 
-// Light-mode backdrop from madhavanbalaji.com: a fixed sky that moves from a pale
-// afternoon to a soft sunset as you scroll. Scroll progress (0 at the top, 1 at the
-// bottom) is written to --p on the sky only, so each frame restyles just this subtree.
-// Hidden in dark mode by CSS.
+// Light-mode backdrop: the sky from madhavanbalaji.com, which moves from a pale afternoon
+// to a soft sunset as you scroll, over the New York skyline (skyline.ts). The skyline's
+// three layers slide sideways at different speeds as you scroll, like passing the city on
+// a train, warm with the sunset, and their windows light up at dusk. Scroll progress
+// (0 at the top, 1 at the bottom) is written to --p on the sky only, so each frame
+// restyles just this subtree. Hidden in dark mode by CSS.
 export function Sky() {
   const skyRef = useRef<HTMLDivElement>(null)
 
@@ -41,8 +44,30 @@ export function Sky() {
       <div className="sky-layer sky-dawn" />
       <div className="sky-layer sky-golden" />
       <div className="sky-layer sky-sunset" />
-      <div className="sky-clouds sky-clouds-day" />
-      <div className="sky-clouds sky-clouds-dusk" />
+      <div className="skyline" aria-hidden="true">
+        <Layer name="far" layer={SKYLINE.far} />
+        <Layer name="mid" layer={SKYLINE.mid} />
+        <Layer name="near" layer={SKYLINE.near} />
+      </div>
+    </div>
+  )
+}
+
+// One skyline layer. Its width comes from its height and aspect ratio (CSS), and it
+// slides from its left end at the top of the page to its right end at the bottom.
+function Layer({ name, layer }: { name: string; layer: SkylineLayer }) {
+  return (
+    <div
+      className={`skyline-layer skyline-${name}`}
+      style={{ ['--ar' as string]: layer.width / layer.height }}
+    >
+      <svg viewBox={`0 0 ${layer.width} ${layer.height}`} preserveAspectRatio="xMinYMax slice">
+        <path className="skyline-buildings" d={layer.buildings} />
+        {layer.cables && <path className="skyline-cables" d={layer.cables} />}
+        {layer.windows.map((d, i) =>
+          d ? <path key={i} className={`skyline-windows skyline-windows-${i}`} d={d} /> : null,
+        )}
+      </svg>
     </div>
   )
 }

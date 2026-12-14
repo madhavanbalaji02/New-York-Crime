@@ -354,58 +354,106 @@ button:not(:disabled):active,
   opacity: clamp(0, calc((var(--p, 0) - 0.5) * 2.2), 1);
 }
 
-/* Clouds sit on a strip three screens tall and rise more slowly than the page */
-.sky-clouds {
+/* The skyline (shell/skyline.ts): three layers, each slid from its left end at the top of
+   the page to its right end at the bottom, so the nearer (wider) layers pass faster.
+   The buildings warm with the sunset and their windows light up at dusk. */
+.skyline {
   position: absolute;
-  left: -10%;
-  width: 120%;
-  top: 0;
-  height: 300vh;
-  transform: translate3d(0, calc(var(--p, 0) * -200vh), 0);
-  will-change: transform, opacity;
+  inset: 0;
+  overflow: hidden;
 }
 
-.sky-clouds-day {
-  opacity: calc(1 - var(--p, 0) * 0.85);
-  background:
-    radial-gradient(ellipse 30% 90px at 22% 6%, rgba(255, 255, 255, 0.85), transparent 70%),
-    radial-gradient(
-      ellipse 38% 120px at 74% 12%,
-      rgba(255, 255, 255, 0.8),
-      rgba(255, 255, 255, 0.3) 50%,
-      transparent 72%
-    ),
-    radial-gradient(ellipse 26% 70px at 48% 21%, rgba(255, 255, 255, 0.7), transparent 70%),
-    radial-gradient(ellipse 36% 110px at 16% 32%, rgba(255, 255, 255, 0.75), transparent 70%),
-    radial-gradient(ellipse 32% 100px at 82% 42%, rgba(255, 255, 255, 0.7), transparent 70%),
-    radial-gradient(ellipse 40% 120px at 36% 55%, rgba(255, 255, 255, 0.65), transparent 70%);
+.skyline::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 22%;
+  background: linear-gradient(to top, rgba(255, 255, 255, 0.4), transparent);
 }
 
-.sky-clouds-dusk {
-  opacity: clamp(0, calc(var(--p, 0) * 1.6 - 0.2), 1);
-  background:
-    radial-gradient(ellipse 34% 100px at 70% 40%, rgba(255, 226, 238, 0.8), transparent 70%),
-    radial-gradient(
-      ellipse 40% 120px at 22% 50%,
-      rgba(255, 228, 232, 0.8),
-      rgba(255, 226, 222, 0.3) 50%,
-      transparent 72%
-    ),
-    radial-gradient(ellipse 30% 90px at 80% 61%, rgba(255, 232, 206, 0.85), transparent 70%),
-    radial-gradient(
-      ellipse 44% 130px at 34% 71%,
-      rgba(255, 226, 200, 0.8),
-      rgba(255, 232, 210, 0.3) 50%,
-      transparent 72%
-    ),
-    radial-gradient(ellipse 36% 110px at 74% 82%, rgba(255, 218, 206, 0.85), transparent 70%),
-    radial-gradient(ellipse 42% 120px at 26% 92%, rgba(255, 212, 204, 0.8), transparent 70%);
+.skyline-layer {
+  --w: max(100vw + 120px, calc(var(--h) * var(--ar)));
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--w);
+  height: var(--h);
+  transform: translate3d(calc(var(--p, 0) * (100vw - var(--w))), 0, 0);
+  will-change: transform;
 }
 
-@media (max-width: 768px) {
-  .sky-clouds {
-    height: 150vh;
-    transform: translate3d(0, calc(var(--p, 0) * -50vh), 0);
+.skyline-layer svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  animation: skyline-rise 1.6s var(--ease-out) both;
+}
+
+.skyline-far {
+  --h: clamp(150px, min(32vh, 48vw), 300px);
+  opacity: 0.8;
+}
+
+.skyline-mid {
+  --h: clamp(200px, min(42vh, 62vw), 380px);
+}
+
+.skyline-mid svg {
+  animation-delay: 0.12s;
+}
+
+.skyline-near {
+  --h: clamp(80px, min(15vh, 24vw), 150px);
+}
+
+.skyline-near svg {
+  animation-delay: 0.24s;
+}
+
+@keyframes skyline-rise {
+  from {
+    opacity: 0;
+    translate: 0 18%;
+  }
+}
+
+.skyline-far .skyline-buildings {
+  fill: color-mix(in oklab, #c3d4ea, #f1d0c9 calc(var(--p, 0) * 100%));
+}
+
+.skyline-mid .skyline-buildings {
+  fill: color-mix(in oklab, #b4c7df, #dfb6b3 calc(var(--p, 0) * 100%));
+}
+
+.skyline-cables {
+  fill: none;
+  stroke: color-mix(in oklab, #b4c7df, #dfb6b3 calc(var(--p, 0) * 100%));
+  stroke-width: 2;
+}
+
+.skyline-near .skyline-buildings {
+  fill: color-mix(in oklab, #9cb0cb, #c29ba4 calc(var(--p, 0) * 100%));
+}
+
+.skyline-windows {
+  fill: #ffd47e;
+  opacity: clamp(0, calc((var(--p, 0) - 0.42) * 2.4), 0.95);
+  animation: twinkle 4.3s ease-in-out infinite;
+}
+
+.skyline-windows-1 {
+  animation-duration: 6.1s;
+  animation-delay: -2s;
+}
+
+.skyline-windows-2 {
+  animation-duration: 8.3s;
+  animation-delay: -5s;
+}
+
+@keyframes twinkle {
+  50% {
+    fill-opacity: 0.45;
   }
 }
 
@@ -2507,7 +2555,8 @@ tr.is-selected:hover td {
 .chat-privacy {
   margin-top: -6px;
   margin-bottom: var(--tabbar-space);
-  color: var(--text-muted);
+  /* secondary, not muted: it can sit over the skyline */
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.5;
   text-align: center;
@@ -3273,7 +3322,7 @@ tr.is-selected:hover td {
     transition-duration: 0.01ms !important;
   }
 
-  .sky-clouds {
+  .skyline-layer {
     transform: none;
   }
 
