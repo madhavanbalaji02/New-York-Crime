@@ -122,7 +122,7 @@ const STACK: { group: string; items: [string, string][] }[] = [
     items: [
       ['Socrata API', 'The city’s data feed that the records come from.'],
       ['Apache Airflow', 'Runs every job in the right order on a daily schedule.'],
-      ['Data quality checks', 'Nine checks on each release (rows lost, duplicates, late reports, unnamed areas) before anything is forecast.'],
+      ['Data quality checks', 'Ten checks on each release (rows lost, duplicates, late reports, unnamed areas, weekly numbers arriving) before anything is forecast.'],
       ['Shapely', 'Works out which neighborhood and council district each crime’s location falls in.'],
       ['SciPy', 'Matches each subway crime to its nearest station.'],
       ['2020 Census blocks', 'Residents of every area, for crimes per 100,000 residents.'],

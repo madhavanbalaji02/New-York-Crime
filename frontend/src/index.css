@@ -2049,3 +2049,41 @@ td.num {
   color: var(--error);
   border-color: rgba(248, 113, 113, 0.45);
 }
+
+/* Latest NYPD weekly numbers: count over its change against a year earlier. */
+.compstat-table th[scope='row'] {
+  font-weight: 400;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.compstat-value {
+  display: block;
+}
+
+.compstat-change {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.compstat-total th[scope='row'],
+.compstat-total .compstat-value {
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.compstat-total td,
+.compstat-total th {
+  border-top: 1px solid var(--border-strong);
+}
+
+.compstat-section th {
+  padding-top: 18px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-align: left;
+}

@@ -9,6 +9,7 @@ from nyc_crime_backend.core.config import get_settings
 from nyc_crime_backend.routers import (
     alerts,
     analytics,
+    compstat,
     health,
     place,
     quality,
@@ -52,3 +53,4 @@ app.include_router(subway.router)
 app.include_router(place.router)
 app.include_router(alerts.router)
 app.include_router(quality.router)
+app.include_router(compstat.router)

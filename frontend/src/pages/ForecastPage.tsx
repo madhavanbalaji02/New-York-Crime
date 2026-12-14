@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import type { AreaCollection, Granularity, StudioSnapshot, Trend } from '../api'
 import { endpoints, GRANULARITIES } from '../api'
 import { AlertsCard } from '../components/AlertsCard'
+import { CompstatCard } from '../components/CompstatCard'
 import type { SelectedArea } from '../components/CrimeMap'
 import { CityMark } from '../components/CityMark'
 import { CrimeMap } from '../components/CrimeMap'
@@ -160,6 +161,8 @@ export function ForecastPage() {
         selectedDate={mapDate}
         onSelect={setChosenDate}
       />
+
+      <CompstatCard granularity={granularity} area={area} dataThrough={lastUpdated} />
 
       <TrendChart
         data={trend.data}

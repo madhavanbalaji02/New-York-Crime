@@ -15,7 +15,8 @@ USER airflow
 # apache-airflow is pinned in the same install so pip cannot up/downgrade it. The Spark provider
 # pulls in pyspark-client, which writes into the same pyspark/ package: it must match pyspark exactly.
 # skops: MLflow 3 saves scikit-learn-API models (the studio's LightGBM) in skops format, and
-# mlflow-skinny doesn't bring it; same version as the backend's lockfile.
+# mlflow-skinny doesn't bring it; same version as the backend's lockfile. pypdf reads NYPD's
+# weekly CompStat PDFs (nyc_crime_scripts/compstat.py).
 RUN pip install --no-cache-dir \
       "apache-airflow==${AIRFLOW_VERSION}" \
       apache-airflow-providers-apache-spark \
@@ -23,7 +24,8 @@ RUN pip install --no-cache-dir \
       pyspark==4.1.4 pyspark-client==4.1.4 \
       "pyiceberg[pyarrow,sql-postgres]==0.12.0" \
       pandas numpy pyarrow shapely requests boto3 "psycopg[binary]" neo4j \
-      "lightgbm[scikit-learn]" holidays mlflow-skinny==3.18.1 skops==0.16.0
+      "lightgbm[scikit-learn]" holidays mlflow-skinny==3.18.1 skops==0.16.0 \
+      "pypdf>=5"
 
 # Iceberg runtime, its AWS bundle (S3FileIO for MinIO) and the Postgres JDBC driver, dropped
 # into PySpark's own jars folder so they are on every driver and executor classpath.

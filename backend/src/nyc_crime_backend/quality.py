@@ -268,6 +268,29 @@ def forecast_ready(conn: Connection, today: date) -> Check:
     )
 
 
+COMPSTAT_WARN_DAYS = 14
+
+
+def compstat_fresh(conn: Connection, today: date) -> Check:
+    """NYPD's weekly CompStat numbers (the newest figures on the site) keep arriving."""
+    label = "Weekly NYPD numbers arriving"
+    if conn.execute(text("SELECT to_regclass('compstat_weekly')")).scalar() is None:
+        return Check("compstat", label, "warn", None, "Not loaded yet: run the CompStat DAG.")
+    (last,) = _one(conn, "SELECT max(week_end) FROM compstat_weekly WHERE area_type = 'city'")
+    if last is None:
+        return Check("compstat", label, "warn", None, "Not loaded yet: run the CompStat DAG.")
+    age = (today - last).days
+    status = "warn" if age > COMPSTAT_WARN_DAYS else "pass"
+    return Check(
+        "compstat",
+        label,
+        status,
+        age,
+        f"CompStat week ending {last:%b %-d, %Y}, {age} days ago"
+        + (". NYPD publishes weekly: check the CompStat DAG." if status == "warn" else "."),
+    )
+
+
 CHECKS: list[Callable[[Connection, date], Check]] = [
     rows_loaded,
     freshness,
@@ -277,6 +300,7 @@ CHECKS: list[Callable[[Connection, date], Check]] = [
     future_dates,
     lookups,
     companion_freshness,
+    compstat_fresh,
     forecast_ready,
 ]
 

@@ -71,3 +71,27 @@ async def test_report_returns_only_the_latest_run(sqlite_session):
 async def test_report_before_any_run(sqlite_session):
     report = await latest_report(sqlite_session)
     assert report.run_at is None and report.checks == []
+
+
+class _Conn:
+    """Answers to_regclass with `exists`; _one is patched separately."""
+
+    def __init__(self, exists):
+        self.exists = exists
+
+    def execute(self, *args, **kwargs):
+        exists = self.exists
+
+        class R:
+            def scalar(self):
+                return "compstat_weekly" if exists else None
+
+        return R()
+
+
+def test_compstat_freshness(monkeypatch):
+    assert q.compstat_fresh(_Conn(False), TODAY).status == "warn"  # fresh install: no table
+    monkeypatch.setattr(q, "_one", _fake_one((date(2026, 12, 6),)))
+    assert q.compstat_fresh(_Conn(True), TODAY).status == "pass"
+    monkeypatch.setattr(q, "_one", _fake_one((date(2026, 11, 1),)))
+    assert q.compstat_fresh(_Conn(True), TODAY).status == "warn"

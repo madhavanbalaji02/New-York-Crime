@@ -337,6 +337,31 @@ export interface QualityReport {
   checks: QualityCheck[]
 }
 
+export interface CompstatRow {
+  category: string
+  is_major: boolean
+  week: number | null
+  week_prev: number | null
+  d28: number | null
+  d28_prev: number | null
+  ytd: number | null
+  ytd_prev: number | null
+  chg_2yr: number | null
+}
+
+export interface Compstat {
+  report: {
+    area_type: 'city' | 'precinct'
+    area_id: string
+    area_name: string
+    week_start: string
+    week_end: string
+    year: number
+    rows: CompstatRow[]
+    source_url: string
+  } | null
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -370,6 +395,7 @@ export const endpoints = {
   placeProfile: (lat: number, lon: number) => buildUrl('/api/place/profile', { lat, lon }),
   alerts: (scope: AlertScope) => buildUrl('/api/alerts', { scope }),
   quality: () => buildUrl('/api/quality'),
+  compstat: (precinct: number | null) => buildUrl('/api/compstat', { precinct }),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

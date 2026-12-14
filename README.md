@@ -16,7 +16,9 @@ runs everything on one machine.
   district, in total and by crime type, with an 80% likely range, on a map (counts or crimes
   per 100,000 residents) and in trend charts. An *Unusual increases* card lists precinct and
   crime pairs far above their usual level for the season (Poisson test against the same 90
-  days in the three years before).
+  days in the three years before). A *Latest NYPD weekly numbers* card shows the newest
+  CompStat week for the city or the selected precinct, which runs months past the complaint
+  records.
 - **Your area** (`/area`): type an address and see its neighborhood and precinct, crime per
   resident against the city, monthly history, the coming week's forecast, nearby shootings
   and the nearest subway station.
@@ -111,7 +113,7 @@ docker compose up -d --build
 
 ### Load the data
 
-In Airflow, unpause the four `nyc_crime_*` DAGs and trigger **`nyc_crime_bronze_etl`**. The
+In Airflow, unpause the five `nyc_crime_*` DAGs and trigger **`nyc_crime_bronze_etl`**. The
 first run downloads ~10M complaints and ~6M arrests (allow one to two hours, more without a
 Socrata token), builds silver and gold with Spark, loads Postgres, then triggers:
 
@@ -122,7 +124,8 @@ Socrata token), builds silver and gold with Spark, loads Postgres, then triggers
 
 After that the website is fully populated. The ETL DAG runs every morning and only does work
 when NYPD has published something new; `predict_daily` runs nightly so the forecast always
-reaches a week past today.
+reaches a week past today. `nyc_crime_compstat_weekly` checks every morning for NYPD's new
+weekly CompStat PDFs and loads them into `compstat_weekly`.
 
 ### Develop without Docker
 
@@ -171,6 +174,7 @@ docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run --pause 15
 | `GET /api/subway` | Subway crime per station and per million riders |
 | `GET /api/place/search`, `/api/place/profile` | Address lookup and the profile of the area around a point |
 | `GET /api/quality` | The latest data-quality check results |
+| `GET /api/compstat` | The newest NYPD CompStat week, citywide or for `?precinct=` |
 
 The chat service exposes `POST /rag-api/chat` (server-sent events), `POST /rag-api/feedback`
 and `GET /rag-api/health`.
@@ -190,6 +194,8 @@ Plus:
 - MTA Subway Hourly Ridership, monthly totals (`ak4z-sape`, data.ny.gov)
 - 2020 Census block populations (US Census Bureau TIGERweb), for rates per 100,000 residents
 - NYC GeoSearch (Planning Labs) for the address lookup
+- NYPD CompStat weekly reports (PDFs on nyc.gov, citywide, patrol borough and precinct),
+  read with pypdf; each report is rejected unless its seven major crimes sum to its total
 
 Counts are reported complaints, not all crime. Rates divide by residents, not visitors, so
 commercial areas such as Midtown still rank high; areas with almost no residents (parks,
