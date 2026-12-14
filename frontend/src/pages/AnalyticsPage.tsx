@@ -1,8 +1,8 @@
 import { useState } from 'react'
+import { PageHeader } from '../shell/PageHeader'
 import type { AnalyticsResponse } from '../api'
 import { endpoints } from '../api'
 import { ArrestAnalyticsCard } from '../components/ArrestAnalyticsCard'
-import { CityMark } from '../components/CityMark'
 import { DemographicsCard } from '../components/DemographicsCard'
 import { TemporalPatternsCard } from '../components/TemporalPatternsCard'
 import { useApi } from '../useApi'
@@ -31,17 +31,12 @@ export function AnalyticsPage() {
 
   return (
     <main className="page">
-      <section className="hero">
-        <h1>
-          <CityMark className="hero-star" />
-          <span className="hero-red">Crime</span>
-          <span className="hero-white">Analytics</span>
-        </h1>
+      <PageHeader eyebrow="Crime analytics" title="When, where and who.">
         <p>
           When crime happens across the week, how arrests compare with reported crime, and who it
           affects.
         </p>
-      </section>
+      </PageHeader>
 
       <div className="filters">
         <label className="field">

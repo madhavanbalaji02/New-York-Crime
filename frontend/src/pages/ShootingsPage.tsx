@@ -1,13 +1,14 @@
 import { useState } from 'react'
+import { PageHeader } from '../shell/PageHeader'
 import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { CircleMarker, MapContainer, TileLayer, Tooltip as MapTooltip } from 'react-leaflet'
 import type { Shootings, ShootingYear } from '../api'
 import { endpoints } from '../api'
-import { CityMark } from '../components/CityMark'
 import { StatusMessage } from '../components/StatusMessage'
 import { formatCount, formatFullDate, formatHour, formatLongDate, formatRate } from '../format'
 import { useApi } from '../useApi'
+import { cssVar, useTheme } from '../shell/theme'
 
 const FIRST_YEAR = 2006
 const LAST_YEAR = new Date().getUTCFullYear()
@@ -22,9 +23,12 @@ const ATTRIBUTION =
 // The fatal kind is the brand red (--red); the other the neutral "actual"
 // series ink (--series-actual). Literal hex: Leaflet writes these into SVG
 // attributes, where CSS variables don't resolve.
-const FATAL = '#dc2626'
-const NON_FATAL = '#e4e4e7'
-const DOT_RING = '#0e0e12' // --card: a surface ring between overlapping dots
+// Dot colors come from the theme's tokens (read at render, after useTheme)
+const dotColors = () => ({
+  FATAL: cssVar('--red'),
+  NON_FATAL: cssVar('--dot-neutral'),
+  DOT_RING: cssVar('--card-solid'), // a surface ring between overlapping dots
+})
 
 function YearTooltip({ active, payload }: TooltipContentProps) {
   if (!active || !payload?.length) return null
@@ -63,6 +67,8 @@ function HourTooltip({ active, payload }: TooltipContentProps) {
 }
 
 export function ShootingsPage() {
+  useTheme()
+  const { FATAL, NON_FATAL, DOT_RING } = dotColors()
   const [startYear, setStartYear] = useState(2016)
   const [endYear, setEndYear] = useState(LAST_YEAR)
   const [borough, setBorough] = useState('')
@@ -88,12 +94,7 @@ export function ShootingsPage() {
 
   return (
     <main className="page">
-      <section className="hero">
-        <h1>
-          <CityMark className="hero-star" />
-          <span className="hero-red">Shooting</span>
-          <span className="hero-white">Incidents</span>
-        </h1>
+      <PageHeader eyebrow="Shooting incidents" title="Every shooting since 2006.">
         <p>
           Every NYPD-recorded shooting incident since 2006, from its own dataset
           {data?.data_through && (
@@ -104,7 +105,7 @@ export function ShootingsPage() {
           )}
           . Victim and death counts are published through 2024.
         </p>
-      </section>
+      </PageHeader>
 
       <div className="filters">
         <label className="field">

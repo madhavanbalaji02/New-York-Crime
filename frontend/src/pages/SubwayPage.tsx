@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
+import { PageHeader } from '../shell/PageHeader'
 import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { CircleMarker, MapContainer, TileLayer, Tooltip as MapTooltip } from 'react-leaflet'
 import type { Subway, SubwayStation, SubwayYear } from '../api'
 import { endpoints } from '../api'
 import { colorScale } from '../colorScale'
-import { CityMark } from '../components/CityMark'
 import { StatusMessage } from '../components/StatusMessage'
 import { formatCompactCount, formatCount, formatRate } from '../format'
 import { useApi } from '../useApi'
+import { cssVar, useTheme } from '../shell/theme'
 
 const BOROUGHS = ['Manhattan', 'Bronx', 'Brooklyn', 'Queens']
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
@@ -17,8 +18,6 @@ const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
 // Literal hex (Leaflet writes SVG attributes, where CSS variables don't resolve).
-const NO_RATE = '#52525b' // stations under the ridership floor: no rate, recessive gray
-const DOT_RING = '#0e0e12' // --card
 
 type SortKey = 'rate' | 'complaints'
 
@@ -47,6 +46,11 @@ function YearTooltip({ active, payload }: TooltipContentProps) {
 const radius = (n: number, max: number) => 3 + 11 * Math.sqrt(n / Math.max(max, 1))
 
 export function SubwayPage() {
+  useTheme()
+  // Stations under the ridership floor have no rate: a recessive gray. The ring is the
+  // card surface, a gap between overlapping dots.
+  const NO_RATE = cssVar('--no-rate')
+  const DOT_RING = cssVar('--card-solid')
   const [year, setYear] = useState<number | null>(null)
   const [borough, setBorough] = useState('')
   const [sort, setSort] = useState<SortKey>('rate')
@@ -75,17 +79,12 @@ export function SubwayPage() {
 
   return (
     <main className="page">
-      <section className="hero">
-        <h1>
-          <CityMark className="hero-star" />
-          <span className="hero-red">Subway</span>
-          <span className="hero-white">Crime</span>
-        </h1>
+      <PageHeader eyebrow="Subway crime" title="Crime per million riders.">
         <p>
           Crime reported in the subway per million riders, by station: NYPD complaints matched to
           the nearest station, MTA ridership from turnstile and OMNY counts.
         </p>
-      </section>
+      </PageHeader>
 
       <div className="filters">
         <label className="field">

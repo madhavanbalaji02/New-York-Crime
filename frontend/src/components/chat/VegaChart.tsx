@@ -1,30 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChartSpec } from '../../chat/types'
+import { cssVar, useTheme } from '../../shell/theme'
 
 // Renders a Vega-Lite spec built by the chat service (it is assembled from real query rows
 // in code, never written by the LLM). vega-embed is imported lazily: it is large, and only
 // the chat page needs it.
 
-// Dark theme matching index.css tokens (--text-secondary, --grid, --axis, Roboto).
-const THEME = {
+// Vega's theme, read from the index.css tokens of the current light or dark theme.
+const themeConfig = () => ({
   background: 'transparent',
-  font: 'Roboto, system-ui, sans-serif',
+  font: cssVar('--font-body') || 'system-ui, sans-serif',
   view: { stroke: 'transparent' },
-  title: { color: '#ffffff', fontSize: 14, fontWeight: 500, anchor: 'start', offset: 12 },
+  title: { color: cssVar('--text-strong'), fontSize: 14, fontWeight: 600, anchor: 'start', offset: 12 },
   axis: {
-    labelColor: '#9ca3af',
-    titleColor: '#9ca3af',
-    gridColor: 'rgba(255, 255, 255, 0.06)',
-    domainColor: 'rgba(255, 255, 255, 0.16)',
-    tickColor: 'rgba(255, 255, 255, 0.16)',
+    labelColor: cssVar('--text-muted'),
+    titleColor: cssVar('--text-secondary'),
+    gridColor: cssVar('--grid'),
+    domainColor: cssVar('--axis'),
+    tickColor: cssVar('--axis'),
     labelFontSize: 12,
     titleFontSize: 12,
     titleFontWeight: 500,
   },
-  legend: { labelColor: '#e8e8ec', titleColor: '#9ca3af', labelFontSize: 12 },
-  bar: { cornerRadiusEnd: 3 },
+  legend: { labelColor: cssVar('--text-primary'), titleColor: cssVar('--text-secondary'), labelFontSize: 12 },
+  bar: { cornerRadiusEnd: 4 },
   line: { strokeWidth: 2 },
-}
+})
+
+// The chat service's palette starts with the old brand red; swap in this theme's accent.
+const SERVICE_RED = /#dc2626/gi
 
 interface Props {
   spec: ChartSpec
@@ -36,6 +40,7 @@ interface Props {
 export function VegaChart({ spec, height, actions = false }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
+  const { theme } = useTheme()
 
   useEffect(() => {
     let finalize: (() => void) | undefined
@@ -46,11 +51,12 @@ export function VegaChart({ spec, height, actions = false }: Props) {
         // The card / panel header already shows the title; don't draw it twice.
         const { title: _title, ...rest } = spec
         void _title
-        const full = { ...rest, ...(height ? { height } : {}), config: THEME }
+        const themed = JSON.parse(JSON.stringify(rest).replace(SERVICE_RED, cssVar('--red')))
+        const full = { ...themed, ...(height ? { height } : {}), config: themeConfig() }
         return embed(ref.current, full as never, {
           renderer: 'svg',
           actions: actions ? { export: true, source: false, compiled: false, editor: false } : false,
-          tooltip: { theme: 'dark' },
+          tooltip: { theme: theme === 'dark' ? 'dark' : 'light' },
         }).then((result) => {
           finalize = () => result.finalize()
         })
@@ -60,7 +66,7 @@ export function VegaChart({ spec, height, actions = false }: Props) {
       cancelled = true
       finalize?.()
     }
-  }, [spec, height, actions])
+  }, [spec, height, actions, theme])
 
   if (error) return <p className="status status-error">Chart could not be drawn: {error}</p>
   return <div ref={ref} className="vega-chart" />
