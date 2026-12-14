@@ -15,6 +15,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 import groq
@@ -30,6 +31,10 @@ _DEFAULT_BUSY_S = 60.0
 
 # model name -> time.monotonic() when it may be tried again
 _busy_until: dict[str, float] = {}
+
+# The models that answered calls in the current chat turn; the API sets a fresh list per turn so
+# the trace and the reply can say whether the fallback model wrote any of it.
+models_used: ContextVar[list[str] | None] = ContextVar("models_used", default=None)
 
 
 class RateLimited(Exception):
@@ -89,6 +94,9 @@ async def _with_models(call: Callable[[str], Awaitable[Any]]) -> Any:
             try:
                 result = await call(name)
                 _busy_until.pop(name, None)
+                used = models_used.get()
+                if used is not None and name not in used:
+                    used.append(name)
                 return result
             except groq.RateLimitError as exc:
                 last = exc

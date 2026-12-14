@@ -72,3 +72,19 @@ def test_busy_message_wording():
     assert "about 2 hours" in llm.busy_message(7000)
     assert "about 50 minutes" in llm.busy_message(3000)
     assert "about 3 hours" in llm.busy_message(11000)
+
+
+def test_models_used_records_the_model_that_answered():
+    async def call(name):
+        if name == "big":
+            raise _limit("864")
+        return name
+
+    async def turn():
+        used: list[str] = []
+        llm.models_used.set(used)
+        await llm._with_models(call)
+        await llm._with_models(call)
+        return used
+
+    assert asyncio.run(turn()) == ["small"]
