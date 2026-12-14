@@ -24,7 +24,7 @@ async def test_get_trend_forwards_query_params(client, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["last_actual_date"] == "2026-09-14"
-    assert body["predicted"] == [{"date": "2026-09-15", "count": 11.4}]
+    assert body["predicted"] == [{"date": "2026-09-15", "count": 11.4, "low": None, "high": None}]
 
 
 async def test_get_trend_rejects_too_short_window(client, monkeypatch):

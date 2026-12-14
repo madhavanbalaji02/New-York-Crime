@@ -15,9 +15,10 @@ from datetime import datetime, time, timedelta
 from sqlalchemy import Date, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nyc_crime_backend.db.models import Prediction
+from nyc_crime_backend.db.models import ForecastInterval, Prediction
 from nyc_crime_backend.models.existing import crime_incidents
-from nyc_crime_backend.schemas.trend import TrendPoint, TrendResponse
+from nyc_crime_backend.schemas.trend import ForecastRange, TrendPoint, TrendResponse
+from nyc_crime_backend.services.forecast_range import area_range, city_range
 from nyc_crime_backend.services.map_service import GRANULARITY_CONFIG, area_filter
 
 
@@ -59,9 +60,16 @@ async def get_trend(
     counts_by_day = {_as_date(row.day): row.count for row in await session.execute(actual_stmt)}
     window = (start + timedelta(days=offset) for offset in range(days))
     actual = [TrendPoint(date=d, count=counts_by_day.get(d, 0)) for d in window]
-    predicted = [
-        TrendPoint(date=row.date, count=row.count) for row in await session.execute(predicted_stmt)
-    ]
+    scope = "city" if geography_id is None else "area"
+    spread = await session.get(ForecastInterval, (granularity, scope))
+    to_range = city_range if scope == "city" else area_range
+
+    predicted = []
+    for row in await session.execute(predicted_stmt):
+        point = TrendPoint(date=row.date, count=row.count)
+        if spread is not None and _as_date(row.date) > last_actual_date:
+            point.low, point.high = to_range(row.count, spread.q_low, spread.q_high)
+        predicted.append(point)
 
     return TrendResponse(
         granularity=granularity,
@@ -69,6 +77,15 @@ async def get_trend(
         last_actual_date=last_actual_date,
         actual=actual,
         predicted=predicted,
+        forecast_range=(
+            ForecastRange(
+                coverage=spread.coverage,
+                horizon_days=spread.horizon_days,
+                origin_date=spread.origin_date,
+            )
+            if spread is not None
+            else None
+        ),
     )
 
 

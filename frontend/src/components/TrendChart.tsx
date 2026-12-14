@@ -1,8 +1,9 @@
 import type { TooltipContentProps } from 'recharts'
 import {
+  Area,
   CartesianGrid,
+  ComposedChart,
   Line,
-  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -23,6 +24,8 @@ interface Row {
   date: string
   actual?: number
   predicted?: number
+  // [low, high]: the 80% likely range, forecast days only.
+  range?: [number, number]
 }
 
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
@@ -31,7 +34,9 @@ function mergeSeries(trend: Trend): Row[] {
   const rows = new Map<string, Row>()
   for (const p of trend.actual) rows.set(p.date, { date: p.date, actual: p.count })
   for (const p of trend.predicted) {
-    rows.set(p.date, { ...(rows.get(p.date) ?? { date: p.date }), predicted: p.count })
+    const row: Row = { ...(rows.get(p.date) ?? { date: p.date }), predicted: p.count }
+    if (p.low != null && p.high != null) row.range = [p.low, p.high]
+    rows.set(p.date, row)
   }
   return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
@@ -52,6 +57,7 @@ function makeTooltip(lastActual: string | null) {
     const value = (key: string) => payload.find((entry) => entry.dataKey === key)?.value
     const actual = value('actual')
     const predicted = value('predicted')
+    const range = payload[0]?.payload?.range as [number, number] | undefined
     const isForecast = lastActual !== null && date > lastActual
     return (
       <div className="chart-tooltip">
@@ -68,6 +74,15 @@ function makeTooltip(lastActual: string | null) {
             <span className="line-key" style={{ background: 'var(--series-predicted)' }} />
             <strong>{formatPredicted(Number(predicted))}</strong>
             <span>{isForecast ? 'Forecast' : 'Predicted'}</span>
+          </div>
+        )}
+        {range && (
+          <div className="chart-tooltip-row">
+            <span className="band-key" />
+            <strong>
+              {formatCount(range[0])}–{formatCount(range[1])}
+            </strong>
+            <span>Likely range (80%)</span>
           </div>
         )}
       </div>
@@ -95,6 +110,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
   const rows = data ? mergeSeries(data) : []
   const lastActual = data?.last_actual_date ?? null
   const miss = averageMiss(rows)
+  const range = data?.forecast_range ?? null
   // Long ranges need the year on the axis; short ones read better as day + month.
   const tickFormat = rows.length > 180 ? formatMonthYear : formatShortDate
 
@@ -128,6 +144,8 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
           current model; dots are forecasts past the last day of real data, through the next 7 days.
           {miss &&
             ` Average daily miss over this range: ${formatPredicted(miss.crimes)} crimes (${miss.percent.toFixed(1)}%).`}
+          {range &&
+            ` The shaded band is the likely range: replaying this forecast from ${formatShortDate(range.origin_date)} over ${range.horizon_days} days the model never saw, ${Math.round(range.coverage * 100)}% of real days landed inside it.`}
         </p>
       </div>
 
@@ -148,9 +166,15 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
               <span className="dot-key" style={{ background: 'var(--series-predicted)' }} />
               Forecast
             </span>
+            {range && (
+              <span className="legend-item">
+                <span className="band-key" />
+                Likely range (80%)
+              </span>
+            )}
           </div>
           <ResponsiveContainer width="100%" height={340}>
-            <LineChart data={rows} margin={{ top: 16, right: 16, bottom: 0, left: 0 }}>
+            <ComposedChart data={rows} margin={{ top: 16, right: 16, bottom: 0, left: 0 }}>
               <CartesianGrid vertical={false} stroke="var(--grid)" />
               <XAxis
                 dataKey="date"
@@ -194,6 +218,15 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                   }}
                 />
               )}
+              <Area
+                dataKey="range"
+                name="Likely range"
+                stroke="none"
+                fill="var(--series-predicted)"
+                fillOpacity={0.18}
+                activeDot={false}
+                isAnimationActive={false}
+              />
               <Line
                 dataKey="actual"
                 name="Actual"
@@ -216,7 +249,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                 }}
                 isAnimationActive={false}
               />
-            </LineChart>
+            </ComposedChart>
           </ResponsiveContainer>
 
           <details className="table-view">
@@ -228,6 +261,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                     <th>Date</th>
                     <th className="num">Actual</th>
                     <th className="num">Predicted</th>
+                    <th className="num">Likely range</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -239,6 +273,9 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                       </td>
                       <td className="num">
                         {r.predicted === undefined ? '—' : formatPredicted(r.predicted)}
+                      </td>
+                      <td className="num">
+                        {r.range ? `${formatCount(r.range[0])}–${formatCount(r.range[1])}` : '—'}
                       </td>
                     </tr>
                   ))}

@@ -70,6 +70,8 @@ with DAG(
     train = backend_task("train", "train")
     # Past-date predictions next to actuals for the trend chart, scored against reality.
     backtest = backend_task("backtest", "backtest", "--days 730")
+    # Replays the new champion's forecast over the days it never saw: the forecast ranges.
+    intervals = backend_task("intervals", "intervals")
     predict = backend_task("predict", "predict_daily", trigger_rule="none_failed_min_one_success")
     branch >> [train, predict]
-    train >> backtest >> predict
+    train >> backtest >> intervals >> predict

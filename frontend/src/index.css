@@ -1958,3 +1958,18 @@ td.num {
 .table-scroll.table-full {
   max-height: none;
 }
+
+/* Forecast ranges: the shaded band on the trend chart and its key. */
+.band-key {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--series-predicted);
+  opacity: 0.35;
+}
+
+.forecast-range {
+  color: var(--text-muted);
+  font-size: 12px;
+}

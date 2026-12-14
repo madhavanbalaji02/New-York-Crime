@@ -28,3 +28,26 @@ class Prediction(Base):
     predicted_count: Mapped[float] = mapped_column(Float)
     model_name: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ForecastInterval(Base):
+    """How far real days landed from the forecast, measured by nyc_crime_backend.ml.intervals.
+    Created by alembic/versions/0002_forecast_intervals.py.
+
+    scope 'city': q_low/q_high are quantiles of actual / forecast for the city total.
+    scope 'area': quantiles of (actual - forecast) / sqrt(forecast), pooled over every area of
+    the granularity: one area's day is close to Poisson, so its spread scales with sqrt(count).
+    """
+
+    __tablename__ = "forecast_intervals"
+
+    granularity: Mapped[str] = mapped_column(String(20), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(10), primary_key=True)
+    q_low: Mapped[float] = mapped_column(Float)
+    q_high: Mapped[float] = mapped_column(Float)
+    coverage: Mapped[float] = mapped_column(Float)
+    n: Mapped[int]
+    origin_date: Mapped[date]
+    horizon_days: Mapped[int]
+    model_name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -45,6 +45,15 @@ export type AreaCollection = FeatureCollection<Geometry, AreaProperties>
 export interface TrendPoint {
   date: string
   count: number
+  // 80% likely range, on forecast days past the real data.
+  low?: number | null
+  high?: number | null
+}
+
+export interface ForecastRange {
+  coverage: number
+  horizon_days: number
+  origin_date: string
 }
 
 export interface Trend {
@@ -53,6 +62,7 @@ export interface Trend {
   last_actual_date: string | null
   actual: TrendPoint[]
   predicted: TrendPoint[]
+  forecast_range?: ForecastRange | null
 }
 
 export interface StudioItem {
