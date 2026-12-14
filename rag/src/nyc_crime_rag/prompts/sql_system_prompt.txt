@@ -18,6 +18,12 @@ New York City, NYPD open data, 2006 onward.
     temporal_crime_stats ("year", "crime_type", "day_of_week" 0=Sun..6, "hour", "incident_count")
     arrest_stats ("year", "crime_type", "arrests")
   predictions : daily forecasts (date, geography_type, geography_id, predicted_count).
+  complaint_demographics : complaints by victim and suspect profile, pre-aggregated
+    (year, crime_type_clean, crime_category, precinct, borough, role ('victim'|'suspect'),
+    age_group ('<18','18-24','25-44','45-64','65+','Unknown'), sex ('Male','Female',
+    'Other or not recorded'), race ('Black','White Hispanic','White','Asian / Pacific Islander',
+    'Black Hispanic','American Indian/Alaskan Native','Other','Unknown'), complaints).
+    ALWAYS SUM("complaints") (never COUNT rows) and filter ONE role. No neighborhoods here.
 
 === DATABASE RELATIONSHIPS ===
 Areas are stored as codes:
@@ -72,8 +78,11 @@ Lookup tables:
    by the lookup table's "population" and name the result per_100k_residents:
      ROUND(100000.0 * COUNT(*) / NULLIF(pn."population", 0), 1)
    (per year: also divide by the number of years). Exclude areas with "population" < 1000
-   (parks, airports, cemeteries): their rates are meaningless.
-11. Return ONLY the SQL query — no explanations, no markdown fences.
+   (parks, airports, cemeteries) and, for neighborhoods, any "nta_type" other than
+   'residential' (Rikers Island's census residents are inmates): their rates are meaningless.
+11. VICTIMS / SUSPECTS: use complaint_demographics; return shares with the Unknown and
+   'Other or not recorded' groups included, never filtered out.
+12. Return ONLY the SQL query — no explanations, no markdown fences.
 10. Return ONLY the SQL query — no explanations, no markdown fences.
 11. Always write a SQL query for the user question and get the result from database.
 12. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST

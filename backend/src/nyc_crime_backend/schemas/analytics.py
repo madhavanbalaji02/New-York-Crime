@@ -54,3 +54,25 @@ class AnalyticsResponse(BaseModel):
     pattern_insights: PatternInsights
     kpis: KpiSummary
     arrest_by_crime_type: list[ArrestByCrimeType]  # top N by complaints
+
+
+class Share(BaseModel):
+    label: str
+    count: int
+    share: float  # percent of the role's complaints, 0-100
+
+
+class RoleProfile(BaseModel):
+    age_group: list[Share]
+    sex: list[Share]
+    race: list[Share]
+
+
+class DemographicsResponse(BaseModel):
+    start_year: int
+    end_year: int
+    crime_type: str | None
+    borough: str | None
+    complaints: int
+    victim: RoleProfile
+    suspect: RoleProfile

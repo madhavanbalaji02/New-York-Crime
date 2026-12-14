@@ -62,6 +62,8 @@ Fields:
   Criminal Mischief.
 - about_arrests: true if the question is about arrests (arrest counts, arrests per complaint,
   arrests by age group or sex); arrests are a separate dataset from complaints.
+- about_people: true if the question is about who the victims or suspects were (their age
+  group, sex or race).
 - wants_chart: "yes" if the user asks for a chart/graph/plot, "no" if they ask for no chart,
   otherwise "auto".
 - refers_to_previous_result: true if the message asks to reshape or chart the previous answer
@@ -85,7 +87,7 @@ Nodes:
 (:Precinct {{{{id 1-123, name ('75th Precinct', 'Midtown South Precinct'), borough, population}}}})
 (:CouncilDistrict {{{{id 1-51, name, borough, population}}}})
 population = 2020 Census residents; per-resident rates: 100000.0 * count / a.population, only
-where a.population >= 1000  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
+where a.population >= 1000 (and, for neighborhoods, nta_type = 'residential')  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
 Relationships:
 (Crime)-[:OF_TYPE]->(CrimeType)-[:IN_CATEGORY]->(CrimeCategory)
 (Crime)-[:ON_DATE]->(Date)
@@ -130,6 +132,9 @@ Write a clear, accurate, concise answer in Markdown (usually 2-5 sentences or a 
   it is year-to-date (data through {{data_through}}).
 - If a place name was resolved (e.g. "Bed-Stuy" -> the Bedford-Stuyvesant (West) neighborhood),
   say so once.
+- Victim/suspect profiles: give shares, always say how many are unknown, note that suspect
+  details are reported descriptions, not arrests or convictions, and never generalise about a
+  group of people.
 - Add a caveat only when relevant: raw counts favour areas with few residents, so for
   "safest/most dangerous" give rates per 100,000 residents (2020 Census) when the results have
   them; rates divide by residents, not visitors, so Midtown and other commercial areas still

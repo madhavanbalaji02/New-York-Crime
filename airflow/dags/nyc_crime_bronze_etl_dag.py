@@ -5,6 +5,7 @@ file once a year), so on most days `ingest` finds nothing new and the run stops 
 `anything_new`. When a file changed:
 
     ensure_boundaries -> ingest -> anything_new -> silver -> quality -> gold -> load_postgres
+        -> demographics (victim/suspect profiles, aggregated by Socrata; demographics.py)
         -> trigger gold_ml (per-crime-type forecasts)
         -> trigger predict_daily with retrain (total forecasts)
         -> trigger neo4j_sync (chat assistant's graph + knowledge corpus)
@@ -36,6 +37,12 @@ def ensure_boundaries(params) -> dict:
     if present and not params["force"]:
         return {"refreshed": False}
     return {"refreshed": True, **refresh_boundaries()}
+
+
+def demographics() -> dict:
+    from nyc_crime_scripts.demographics import refresh
+
+    return refresh()
 
 
 def ingest(params) -> dict:
@@ -86,6 +93,8 @@ with DAG(
     quality = spark_job("quality", "silver/quality.py")
     gold = spark_job("gold", "gold/build_gold.py")
     load = spark_job("load_postgres", "load/load_postgres.py")
+    # After the load: it runs when the files changed, and reads the same published versions.
+    profiles = PythonOperator(task_id="demographics", python_callable=demographics)
     downstream = [
         TriggerDagRunOperator(task_id="trigger_gold_ml", trigger_dag_id="nyc_crime_gold_ml"),
         TriggerDagRunOperator(task_id="trigger_predict_daily",
@@ -93,3 +102,4 @@ with DAG(
         TriggerDagRunOperator(task_id="trigger_neo4j_sync", trigger_dag_id="nyc_crime_neo4j_sync"),
     ]
     boundaries >> pull >> gate >> silver >> quality >> gold >> load >> downstream
+    load >> profiles

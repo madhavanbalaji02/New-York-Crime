@@ -163,6 +163,28 @@ function buildUrl(path: string, params: Record<string, string | number | null | 
   return `${BASE_URL}${path}${qs ? `?${qs}` : ''}`
 }
 
+export interface Share {
+  label: string
+  count: number
+  share: number // percent of the role's complaints
+}
+
+export interface RoleProfile {
+  age_group: Share[]
+  sex: Share[]
+  race: Share[]
+}
+
+export interface Demographics {
+  start_year: number
+  end_year: number
+  crime_type: string | null
+  borough: string | null
+  complaints: number
+  victim: RoleProfile
+  suspect: RoleProfile
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -178,6 +200,12 @@ export const endpoints = {
   ) => buildUrl(`/api/studio/${areaType}`, params),
   analytics: (params: { start_year: number; end_year: number; crime_type?: string | null }) =>
     buildUrl('/api/analytics', params),
+  demographics: (params: {
+    start_year: number
+    end_year: number
+    crime_type?: string | null
+    borough?: string | null
+  }) => buildUrl('/api/analytics/demographics', params),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

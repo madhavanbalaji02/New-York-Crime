@@ -152,6 +152,8 @@ def test_rate_per_100k_is_none_for_tiny_or_unknown_population():
     assert map_service.rate_per_100k(300, 12) is None  # a park
     assert map_service.rate_per_100k(300, None) is None  # boundary file without census
     assert map_service.rate_per_100k(0, 0) is None
+    assert map_service.rate_per_100k(300, 3_772, "Rikers Island") is None  # a jail
+    assert map_service.rate_per_100k(30, 150_000, "residential") == 20.0
 
 
 async def test_historical_geojson_carries_population_and_yearly_rate(sqlite_session, monkeypatch):

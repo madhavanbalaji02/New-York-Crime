@@ -3,6 +3,7 @@ import type { AnalyticsResponse } from '../api'
 import { endpoints } from '../api'
 import { ArrestAnalyticsCard } from '../components/ArrestAnalyticsCard'
 import { CityMark } from '../components/CityMark'
+import { DemographicsCard } from '../components/DemographicsCard'
 import { TemporalPatternsCard } from '../components/TemporalPatternsCard'
 import { useApi } from '../useApi'
 
@@ -36,7 +37,10 @@ export function AnalyticsPage() {
           <span className="hero-red">Crime</span>
           <span className="hero-white">Analytics</span>
         </h1>
-        <p>When crime happens across the week, and how arrests compare with reported crime.</p>
+        <p>
+          When crime happens across the week, how arrests compare with reported crime, and who it
+          affects.
+        </p>
       </section>
 
       <div className="filters">
@@ -82,6 +86,7 @@ export function AnalyticsPage() {
         loading={analytics.loading}
         error={analytics.error}
       />
+      <DemographicsCard startYear={startYear} endYear={endYear} crimeType={crimeType || null} />
     </main>
   )
 }

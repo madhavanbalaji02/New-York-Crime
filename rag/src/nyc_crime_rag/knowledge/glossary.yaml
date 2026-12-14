@@ -176,7 +176,8 @@
     fairer than raw counts for "safest" or "most dangerous" comparisons, with one caveat:
     they divide by residents, not by the people present, so busy commercial and tourist areas
     such as Midtown, where few people live but millions pass through, still rank very high.
-    Parks, airports and cemeteries, with under 1,000 residents, have no meaningful rate.
+    Parks, airports and cemeteries, with under 1,000 residents, have no meaningful rate, and
+    neither does Rikers Island, whose census residents are jail inmates.
 
 - id: forecasts
   title: Crime forecasts
@@ -187,3 +188,14 @@
     the NYPD publishes quarterly). The other predicts counts per crime type for each area, with
     a likely range. Forecasts are estimates learned from past patterns, not certainties, and
     individual small-area days are noisy.
+
+- id: victims_and_suspects
+  title: Victim and suspect profiles
+  text: >-
+    Each complaint records the victim's and the suspect's age group, sex and race, as reported
+    to the NYPD (table complaint_demographics, by year, crime type, precinct and borough).
+    Suspect details are descriptions given by victims and witnesses, not arrests or
+    convictions, and are often missing: about half of suspect ages and a third of victim
+    details are unknown. "Other or not recorded" covers complaints whose victim is a business
+    or the State rather than a person. Answers about who is affected should give shares with
+    the unknown share stated, and should not draw conclusions about groups of people.

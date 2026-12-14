@@ -50,6 +50,24 @@ arrest_stats = Table(
     Column("arrests", Integer),
 )
 
+# Complaints by victim and suspect age group / sex / race, per year, crime type and precinct.
+# Written by the pipeline (airflow/nyc_crime_scripts/demographics.py) from Socrata's
+# server-side aggregates; about 2M rows.
+complaint_demographics = Table(
+    "complaint_demographics",
+    existing_metadata,
+    Column("year", Integer),
+    Column("crime_type_clean", Text),
+    Column("crime_category", Text),
+    Column("precinct", Integer),
+    Column("borough", Text),
+    Column("role", Text),  # victim | suspect
+    Column("age_group", Text),
+    Column("sex", Text),
+    Column("race", Text),
+    Column("complaints", Integer),
+)
+
 precinct_names = Table(
     "precinct_names",
     existing_metadata,

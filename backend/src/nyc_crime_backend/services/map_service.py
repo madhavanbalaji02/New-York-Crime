@@ -22,7 +22,8 @@ per day for a forecast, and for the historical view per year over the LATEST 12 
 created and redrawn (the 116th opened in 2023; late reports leave it stray records back to
 2006), and the 2020 population describes today's city better than 2006's.
 Areas with fewer than MIN_RATE_POPULATION residents (parks, airports, cemeteries) get no rate:
-a park with a dozen residents would otherwise top the city.
+a park with a dozen residents would otherwise top the city. Non-residential neighborhoods get
+none either, whatever their census count: Rikers Island's 3,772 "residents" are inmates.
 """
 
 from dataclasses import dataclass
@@ -46,10 +47,12 @@ BOUNDARY_ID_FIELD = "area_id"
 MIN_RATE_POPULATION = 1_000  # same threshold as airflow/nyc_crime_scripts/population.py
 
 
-def rate_per_100k(count: float, population: Any) -> float | None:
+def rate_per_100k(count: float, population: Any, nta_type: str | None = None) -> float | None:
     """Crimes per 100,000 residents, or None when the area has too few residents for a rate
-    to mean anything."""
+    to mean anything, or isn't a residential neighborhood (nta_type: neighborhoods only)."""
     if not isinstance(population, int | float) or population < MIN_RATE_POPULATION:
+        return None
+    if nta_type is not None and nta_type != "residential":
         return None
     return round(count / population * 100_000, 2)
 
@@ -130,6 +133,7 @@ def _build_feature_collection(
                     "rate_per_100k": rate_per_100k(
                         count if yearly_counts is None else yearly_counts.get(geo_id, 0),
                         population,
+                        props.get("nta_type"),
                     ),
                     "rate_period": "day" if yearly_counts is None else "year",
                     "source": source,

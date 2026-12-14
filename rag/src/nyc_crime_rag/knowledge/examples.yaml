@@ -17,7 +17,8 @@
 #   the NYPD publishes quarterly.
 # - Neighbours: -[:ADJACENT_TO]- (undirected).
 # - Rates: areas carry population (2020 Census). Per-resident rates divide by it and skip areas
-#   under 1,000 residents (parks, airports, cemeteries); raw counts are never called rates.
+#   under 1,000 residents and non-residential neighborhoods (parks, airports, Rikers Island);
+#   raw counts are never called rates.
 # - Return named columns; ORDER BY and LIMIT for rankings.
 
 - id: count_area_year
@@ -323,14 +324,15 @@
 - id: safest_areas_per_capita
   question: Which neighborhoods had the lowest crime rate per resident in 2024?
   cypher: |
-    MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(n:Neighborhood)
+    MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(n:Neighborhood {nta_type: 'residential'})
     WHERE c.year = 2024 AND n.population >= 1000
     WITH n, count(c) AS crimes
     RETURN n.name AS neighborhood, n.borough AS borough, n.population AS residents, crimes,
            round(100000.0 * crimes / n.population, 1) AS per_100k_residents
     ORDER BY per_100k_residents ASC
     LIMIT 10
-  notes: Rates per 100,000 residents (2020 Census). Areas under 1,000 residents are excluded.
+  notes: Rates per 100,000 residents (2020 Census). Only residential neighborhoods with at least
+    1,000 residents (Rikers Island's census residents are inmates).
 
 - id: precinct_rate_per_capita
   question: What was the crime rate per 100,000 residents in each Brooklyn precinct in 2024?

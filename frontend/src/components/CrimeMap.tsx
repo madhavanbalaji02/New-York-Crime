@@ -238,7 +238,7 @@ export function CrimeMap({
         <p className="card-sub">
           {GRANULARITIES[granularity].label}
           {showRate
-            ? `, crimes per 100,000 residents ${isPrediction ? 'that day' : 'over the latest 12 months of data'} (2020 Census). Gray areas have too few residents for a rate`
+            ? `, crimes per 100,000 residents ${isPrediction ? 'that day' : 'over the latest 12 months of data'} (2020 Census). Gray areas (parks, airports, cemeteries, Rikers Island) have no meaningful rate`
             : ''}
           . Click an area to focus the forecast and trend on it.
         </p>
