@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from nyc_crime_backend.core import errors
 from nyc_crime_backend.core.config import get_settings
 from nyc_crime_backend.routers import (
+    alerts,
     analytics,
     health,
     place,
@@ -48,3 +49,4 @@ app.include_router(trend.router)
 app.include_router(shootings.router)
 app.include_router(subway.router)
 app.include_router(place.router)
+app.include_router(alerts.router)

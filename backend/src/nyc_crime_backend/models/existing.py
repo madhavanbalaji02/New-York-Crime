@@ -20,6 +20,7 @@ crime_incidents = Table(
     Column("CMPLNT_NUM", Text),
     Column("INCIDENT_DATE", TIMESTAMP),
     Column("CRIME_TYPE_CLEAN", Text),
+    Column("CRIME_CATEGORY", Text),
     Column("PRECINCT", Integer),
     Column("COUNCIL_DISTRICT", Integer),
     Column("NTA_CODE", Text),

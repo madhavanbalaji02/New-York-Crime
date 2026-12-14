@@ -290,6 +290,30 @@ export interface PlaceProfile {
   } | null
 }
 
+export type AlertScope = 'reported' | 'all'
+
+export interface Alert {
+  precinct: number
+  precinct_name: string
+  borough: string | null
+  crime_type: string
+  observed: number
+  expected: number
+  ratio: number | null
+  p_value: number
+  history: number[]
+}
+
+export interface Alerts {
+  window_start: string
+  window_end: string
+  baseline_years: number
+  scope: AlertScope
+  tested: number
+  skipped_precincts: number[]
+  alerts: Alert[]
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -321,6 +345,7 @@ export const endpoints = {
     buildUrl('/api/subway', params),
   placeSearch: (q: string) => buildUrl('/api/place/search', { q }),
   placeProfile: (lat: number, lon: number) => buildUrl('/api/place/profile', { lat, lon }),
+  alerts: (scope: AlertScope) => buildUrl('/api/alerts', { scope }),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

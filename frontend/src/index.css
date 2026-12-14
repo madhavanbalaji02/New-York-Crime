@@ -59,7 +59,11 @@ body {
   margin: 0;
   background-color: var(--bg);
   /* The chat site's faint dot grid. */
-  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.035) 1px, transparent 0);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.035) 1px,
+    transparent 0
+  );
   background-size: 32px 32px;
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
@@ -1114,13 +1118,23 @@ tr.is-selected td {
 }
 
 @keyframes dot-pulse {
-  from { opacity: 0.35; transform: scale(0.8); }
-  to { opacity: 1; transform: scale(1.1); }
+  from {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dot-pulse { animation: none; }
-  .chat-sidebar { transition: none !important; }
+  .dot-pulse {
+    animation: none;
+  }
+  .chat-sidebar {
+    transition: none !important;
+  }
 }
 
 .chart-card {
@@ -1255,7 +1269,12 @@ td.num {
   border-radius: 8px;
   background: #0a0a0d;
   color: var(--text-primary);
-  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font:
+    12.5px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
   white-space: pre-wrap;
 }
 
@@ -1399,7 +1418,9 @@ td.num {
     background: var(--card);
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 0.2s ease, visibility 0.2s;
+    transition:
+      transform 0.2s ease,
+      visibility 0.2s;
   }
 
   .with-panel .chat-sidebar.open {
@@ -1437,7 +1458,9 @@ td.num {
     background: var(--card);
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 0.2s ease, visibility 0.2s;
+    transition:
+      transform 0.2s ease,
+      visibility 0.2s;
   }
 
   .chat-sidebar.open {
@@ -1909,4 +1932,29 @@ td.num {
 .forecast-chips strong {
   color: var(--green);
   font-size: 16px;
+}
+
+/* Alerts: four mini columns per row, the same 90 days in past years (muted) then now (red). */
+.window-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 24px;
+  vertical-align: middle;
+}
+
+.window-bars span {
+  width: 9px;
+  border-radius: 3px 3px 0 0;
+  background: var(--text-muted);
+  opacity: 0.7;
+}
+
+.window-bars span.is-now {
+  background: var(--red);
+  opacity: 1;
+}
+
+.table-scroll.table-full {
+  max-height: none;
 }

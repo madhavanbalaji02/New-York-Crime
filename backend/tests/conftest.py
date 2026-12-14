@@ -33,6 +33,7 @@ FIXTURE_ROWS = [
     {
         "INCIDENT_DATE": datetime(2024, 1, 5),
         "CRIME_TYPE_CLEAN": "Petit Larceny",
+        "CRIME_CATEGORY": "Property",
         "PRECINCT": 14,
         "COUNCIL_DISTRICT": 3,
         "NTA_CODE": "MN0502",
@@ -41,6 +42,7 @@ FIXTURE_ROWS = [
     {
         "INCIDENT_DATE": datetime(2024, 3, 20),
         "CRIME_TYPE_CLEAN": "Petit Larceny",
+        "CRIME_CATEGORY": "Property",
         "PRECINCT": 14,
         "COUNCIL_DISTRICT": 3,
         "NTA_CODE": "MN0502",
@@ -49,6 +51,7 @@ FIXTURE_ROWS = [
     {
         "INCIDENT_DATE": datetime(2023, 6, 1),
         "CRIME_TYPE_CLEAN": "Robbery",
+        "CRIME_CATEGORY": "Violent",
         "PRECINCT": 75,
         "COUNCIL_DISTRICT": 42,
         "NTA_CODE": "BK0503",
@@ -58,6 +61,7 @@ FIXTURE_ROWS = [
         # location withheld (e.g. a sex crime): no area at all
         "INCIDENT_DATE": datetime(2025, 2, 14),
         "CRIME_TYPE_CLEAN": None,
+        "CRIME_CATEGORY": None,
         "PRECINCT": None,
         "COUNCIL_DISTRICT": None,
         "NTA_CODE": None,
