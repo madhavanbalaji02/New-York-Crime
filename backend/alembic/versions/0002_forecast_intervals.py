@@ -18,8 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute(
-        """
+    op.execute("""
         CREATE TABLE IF NOT EXISTS forecast_intervals (
             granularity  varchar(20) NOT NULL,
             scope        varchar(10) NOT NULL CHECK (scope IN ('city', 'area')),
@@ -33,8 +32,7 @@ def upgrade() -> None:
             created_at   timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (granularity, scope)
         )
-        """
-    )
+        """)
 
 
 def downgrade() -> None:

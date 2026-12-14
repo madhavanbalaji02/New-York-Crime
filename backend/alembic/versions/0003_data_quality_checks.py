@@ -19,8 +19,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute(
-        """
+    op.execute("""
         CREATE TABLE IF NOT EXISTS data_quality_checks (
             id      serial PRIMARY KEY,
             run_at  timestamptz NOT NULL,
@@ -30,8 +29,7 @@ def upgrade() -> None:
             value   double precision,
             detail  text NOT NULL
         )
-        """
-    )
+        """)
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_dq_name_run ON data_quality_checks (name, run_at DESC)"
     )

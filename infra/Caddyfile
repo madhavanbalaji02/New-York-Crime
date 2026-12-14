@@ -1,0 +1,17 @@
+# Public entry point (infra/docker-compose.prod.yml). HTTPS is automatic for SITE_DOMAIN.
+
+{$SITE_DOMAIN} {
+	encode zstd gzip
+	# nginx in the frontend container serves the site and proxies /api and /rag-api. Caddy
+	# passes the visitor's address in X-Forwarded-For, which nginx uses for the chat limit.
+	reverse_proxy frontend:80 {
+		# Chat answers stream (server-sent events): pass each token on at once.
+		flush_interval -1
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

@@ -99,8 +99,7 @@ def main() -> None:
             )
             with engine.begin() as conn:
                 conn.execute(
-                    text(
-                        """
+                    text("""
                         INSERT INTO forecast_intervals (granularity, scope, q_low, q_high,
                             coverage, n, origin_date, horizon_days, model_name, created_at)
                         VALUES (:g, :s, :lo, :hi, :cov, :n, :origin, :h, :m, now())
@@ -109,8 +108,7 @@ def main() -> None:
                             n = EXCLUDED.n, origin_date = EXCLUDED.origin_date,
                             horizon_days = EXCLUDED.horizon_days,
                             model_name = EXCLUDED.model_name, created_at = now()
-                        """
-                    ),
+                        """),
                     {
                         "g": granularity,
                         "s": scope,

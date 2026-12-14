@@ -233,9 +233,11 @@ def companion_freshness(conn: Connection, today: date) -> Check:
         "Arrests and shootings up to date",
         "warn" if late else "pass",
         max((v for v in lags.values() if v is not None), default=None),
-        ("Behind the complaints: " + ", ".join(late) + ".")
-        if late
-        else f"Arrests through {arrests:%b %-d}, shootings through {shootings:%b %-d}.",
+        (
+            ("Behind the complaints: " + ", ".join(late) + ".")
+            if late
+            else f"Arrests through {arrests:%b %-d}, shootings through {shootings:%b %-d}."
+        ),
     )
 
 
@@ -258,9 +260,11 @@ def forecast_ready(conn: Connection, today: date) -> Check:
         "Forecast covers the next week",
         "warn" if short else "pass",
         min(days.values(), default=0),
-        f"Missing days for: {', '.join(short)} (the predict step fills them next)."
-        if short
-        else f"All three area types have the next {FORECAST_DAYS} days.",
+        (
+            f"Missing days for: {', '.join(short)} (the predict step fills them next)."
+            if short
+            else f"All three area types have the next {FORECAST_DAYS} days."
+        ),
     )
 
 
