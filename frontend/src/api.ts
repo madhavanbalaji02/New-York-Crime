@@ -185,6 +185,42 @@ export interface Demographics {
   suspect: RoleProfile
 }
 
+export interface ShootingYear {
+  year: number
+  incidents: number
+  victims: number | null
+  murders: number | null
+}
+
+export interface ShootingArea {
+  nta_code: string
+  name: string
+  borough: string | null
+  population: number | null
+  incidents: number
+  per_100k: number | null
+}
+
+export interface ShootingPoint {
+  lat: number
+  lon: number
+  date: string
+  murders: number | null
+}
+
+export interface Shootings {
+  start_year: number
+  end_year: number
+  borough: string | null
+  data_through: string | null
+  incidents: number
+  by_year: ShootingYear[]
+  by_hour: number[]
+  top_areas: ShootingArea[]
+  points_year: number
+  points: ShootingPoint[]
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -206,6 +242,12 @@ export const endpoints = {
     crime_type?: string | null
     borough?: string | null
   }) => buildUrl('/api/analytics/demographics', params),
+  shootings: (params: {
+    start_year: number
+    end_year: number
+    borough?: string | null
+    points_year?: number | null
+  }) => buildUrl('/api/shootings', params),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

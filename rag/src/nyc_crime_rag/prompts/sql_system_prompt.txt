@@ -24,6 +24,10 @@ New York City, NYPD open data, 2006 onward.
     'Other or not recorded'), race ('Black','White Hispanic','White','Asian / Pacific Islander',
     'Black Hispanic','American Indian/Alaskan Native','Other','Unknown'), complaints).
     ALWAYS SUM("complaints") (never COUNT rows) and filter ONE role. No neighborhoods here.
+  shooting_incidents : one row per shooting INCIDENT (a separate NYPD dataset, 2006 onward)
+    (incident_key, occur_date, year, hour, borough, precinct, nta_code, council_district,
+    location_type, inside ('INSIDE'|'OUTSIDE'), victims, murders). victims / murders (people
+    killed) are known through 2024 and NULL after: say so instead of reporting 0.
 
 === DATABASE RELATIONSHIPS ===
 Areas are stored as codes:
@@ -80,9 +84,11 @@ Lookup tables:
    (per year: also divide by the number of years). Exclude areas with "population" < 1000
    (parks, airports, cemeteries) and, for neighborhoods, any "nta_type" other than
    'residential' (Rikers Island's census residents are inmates): their rates are meaningless.
-11. VICTIMS / SUSPECTS: use complaint_demographics; return shares with the Unknown and
+11. SHOOTINGS: for shootings use shooting_incidents (COUNT(*) = incidents, SUM(victims) =
+   people shot), not crime_incidents. Join neighborhood_names on nta_code for names.
+12. VICTIMS / SUSPECTS: use complaint_demographics; return shares with the Unknown and
    'Other or not recorded' groups included, never filtered out.
-12. Return ONLY the SQL query — no explanations, no markdown fences.
+13. Return ONLY the SQL query — no explanations, no markdown fences.
 10. Return ONLY the SQL query — no explanations, no markdown fences.
 11. Always write a SQL query for the user question and get the result from database.
 12. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST

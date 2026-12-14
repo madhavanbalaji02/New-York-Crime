@@ -76,3 +76,39 @@ class DemographicsResponse(BaseModel):
     complaints: int
     victim: RoleProfile
     suspect: RoleProfile
+
+
+class ShootingYear(BaseModel):
+    year: int
+    incidents: int
+    victims: int | None  # None after 2024: the current NYPD file has no victim details
+    murders: int | None
+
+
+class ShootingArea(BaseModel):
+    nta_code: str
+    name: str
+    borough: str | None
+    population: int | None
+    incidents: int
+    per_100k: float | None  # incidents per 100,000 residents per year, over the years shown
+
+
+class ShootingPoint(BaseModel):
+    lat: float
+    lon: float
+    date: str
+    murders: int | None
+
+
+class ShootingsResponse(BaseModel):
+    start_year: int
+    end_year: int
+    borough: str | None
+    data_through: str | None  # latest incident date in the file (the current year is partial)
+    incidents: int
+    by_year: list[ShootingYear]
+    by_hour: list[int]  # 24 incident counts, 0 = midnight hour
+    top_areas: list[ShootingArea]
+    points_year: int
+    points: list[ShootingPoint]

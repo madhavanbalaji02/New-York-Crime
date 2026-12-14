@@ -10,7 +10,7 @@ the model" and could propose dropping them. Keeping this on its own MetaData mak
 impossible: Alembic never sees these tables at all. The API only ever SELECTs from them.
 """
 
-from sqlalchemy import TIMESTAMP, Column, Integer, MetaData, Table, Text
+from sqlalchemy import TIMESTAMP, Column, Date, Float, Integer, MetaData, Table, Text
 
 existing_metadata = MetaData()
 
@@ -68,6 +68,27 @@ complaint_demographics = Table(
     Column("complaints", Integer),
 )
 
+# Shooting incidents (a separate NYPD dataset), one row per incident; written by the pipeline
+# (airflow/nyc_crime_scripts/shootings.py). victims / murders are NULL after 2024.
+shooting_incidents = Table(
+    "shooting_incidents",
+    existing_metadata,
+    Column("incident_key", Text),
+    Column("occur_date", Date),
+    Column("year", Integer),
+    Column("hour", Integer),
+    Column("borough", Text),
+    Column("precinct", Integer),
+    Column("nta_code", Text),
+    Column("council_district", Integer),
+    Column("location_type", Text),
+    Column("inside", Text),
+    Column("victims", Integer),
+    Column("murders", Integer),
+    Column("latitude", Float),
+    Column("longitude", Float),
+)
+
 precinct_names = Table(
     "precinct_names",
     existing_metadata,
@@ -91,4 +112,5 @@ neighborhood_names = Table(
     Column("nta_name", Text),
     Column("borough", Text),
     Column("nta_type", Text),
+    Column("population", Integer),  # 2020 Census (airflow/nyc_crime_scripts/population.py)
 )

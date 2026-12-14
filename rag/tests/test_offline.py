@@ -179,9 +179,10 @@ async def test_arrest_questions_route_to_sql():
     assert out["route"] == "sql"
     out = await agent.route_node({"plan": {**plan, "about_arrests": False}, "context": CTX})
     assert out["route"] == "graph"
-    people = {**plan, "about_arrests": False, "about_people": True}
-    out = await agent.route_node({"plan": people, "context": CTX})
-    assert out["route"] == "sql"
+    for flag in ("about_people", "about_shootings"):
+        out = await agent.route_node({"plan": {**plan, "about_arrests": False, flag: True},
+                                      "context": CTX})
+        assert out["route"] == "sql", flag
 
 
 # ── exact summary (the LLM once summed a 12-month series to 735 instead of 638) ──

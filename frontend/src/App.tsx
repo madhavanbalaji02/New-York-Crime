@@ -4,6 +4,7 @@ import { CityMark } from './components/CityMark'
 import { AnalyticsPage } from './pages/AnalyticsPage'
 import { ArchitecturePage } from './pages/ArchitecturePage'
 import { ForecastPage } from './pages/ForecastPage'
+import { ShootingsPage } from './pages/ShootingsPage'
 
 // Lazy: the chat page pulls in Vega and Markdown rendering, which the dashboard pages
 // shouldn't have to download.
@@ -26,6 +27,7 @@ export default function App() {
             Forecast
           </NavLink>
           <NavLink to="/analytics">Analytics</NavLink>
+          <NavLink to="/shootings">Shootings</NavLink>
           <NavLink to="/chat">Chat</NavLink>
           <NavLink to="/architecture">Architecture</NavLink>
         </nav>
@@ -34,6 +36,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<ForecastPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/shootings" element={<ShootingsPage />} />
         <Route path="/architecture" element={<ArchitecturePage />} />
         <Route
           path="/chat"

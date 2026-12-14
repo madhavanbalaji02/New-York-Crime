@@ -199,3 +199,12 @@
     details are unknown. "Other or not recorded" covers complaints whose victim is a business
     or the State rather than a person. Answers about who is affected should give shares with
     the unknown share stated, and should not draw conclusions about groups of people.
+
+- id: shootings
+  title: Shooting incidents
+  text: >-
+    Shootings come from a separate NYPD dataset of shooting incidents (2006 onward), not from
+    the complaint records. Each row is an incident; one incident can have several victims. The
+    number of victims and of people killed is published through 2024 only (the current file
+    has no victim details). Shootings peaked in 2020-2021 at about 1,550 incidents a year and
+    have fallen since.

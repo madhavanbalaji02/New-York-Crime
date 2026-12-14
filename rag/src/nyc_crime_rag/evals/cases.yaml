@@ -245,6 +245,20 @@
     WHERE year = 2023 AND crime_type_clean = 'Felony Assault' AND role = 'victim'
       AND sex = 'Female'
 
+# ── Shootings ──────────────────────────────────────────────────────────────────────
+- id: shootings_2024
+  category: shootings
+  turns: ["How many shooting incidents were there in NYC in 2024?"]
+  check: number
+  truth_sql: SELECT count(*) FROM shooting_incidents WHERE year = 2024
+
+- id: shooting_victims_bronx_2023
+  category: shootings
+  turns: ["How many people were shot in the Bronx in 2023?"]
+  check: number
+  truth_sql: |
+    SELECT sum(victims) FROM shooting_incidents WHERE year = 2023 AND borough = 'Bronx'
+
 # ── Trends ─────────────────────────────────────────────────────────────────────────────
 - id: robbery_change_2023_2024
   category: trends
