@@ -245,19 +245,29 @@
     WHERE year = 2023 AND crime_type_clean = 'Felony Assault' AND role = 'victim'
       AND sex = 'Female'
 
-# ── Shootings ──────────────────────────────────────────────────────────────────────
+# ── Shootings and subway ──────────────────────────────────────────────────────────────
 - id: shootings_2024
-  category: shootings
+  category: shootings-subway
   turns: ["How many shooting incidents were there in NYC in 2024?"]
   check: number
   truth_sql: SELECT count(*) FROM shooting_incidents WHERE year = 2024
 
 - id: shooting_victims_bronx_2023
-  category: shootings
+  category: shootings-subway
   turns: ["How many people were shot in the Bronx in 2023?"]
   check: number
   truth_sql: |
     SELECT sum(victims) FROM shooting_incidents WHERE year = 2023 AND borough = 'Bronx'
+
+- id: subway_riders_2025
+  category: shootings-subway
+  turns: ["How many subway crimes were there per million riders across the system in 2025?"]
+  check: number
+  abs_tol: 0.3
+  text_only: true
+  truth_sql: |
+    SELECT round(1e6 * sum(complaints) / sum(ridership), 1) FROM subway_station_stats
+    WHERE year = 2025
 
 # ── Trends ─────────────────────────────────────────────────────────────────────────────
 - id: robbery_change_2023_2024

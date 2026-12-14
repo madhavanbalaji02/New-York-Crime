@@ -28,6 +28,11 @@ New York City, NYPD open data, 2006 onward.
     (incident_key, occur_date, year, hour, borough, precinct, nta_code, council_district,
     location_type, inside ('INSIDE'|'OUTSIDE'), victims, murders). victims / murders (people
     killed) are known through 2024 and NULL after: say so instead of reporting 0.
+  subway_station_stats : subway crime per rider, one row per station complex and year, 2018 on
+    (year, station_complex_id, station_complex (e.g. 'Times Sq-42 St/Port Authority Bus
+    Terminal (1,2,3,7,A,C,E,N,Q,R,W,S)'), borough, months, ridership, complaints, felonies,
+    per_million_riders). Match station names with ILIKE '%name%'. For "most dangerous station"
+    rank per_million_riders among stations with ridership >= 1000000.
 
 === DATABASE RELATIONSHIPS ===
 Areas are stored as codes:

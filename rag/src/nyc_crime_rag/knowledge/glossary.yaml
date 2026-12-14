@@ -208,3 +208,13 @@
     number of victims and of people killed is published through 2024 only (the current file
     has no victim details). Shootings peaked in 2020-2021 at about 1,550 incidents a year and
     have fallen since.
+
+- id: subway_crime
+  title: Subway crime per rider
+  text: >-
+    Complaints whose premises is the subway are matched to the nearest station complex and
+    divided by the MTA's ridership for that station (2018 onward). The current year stops at the
+    latest NYPD month, so both counts cover the same months. End-of-line stations such as
+    Coney Island-Stillwell Av and Broadway Junction rank high partly because people are taken
+    off trains there. Subway complaints nearly doubled in 2024; complaint counts rise with
+    enforcement as well as with crime.

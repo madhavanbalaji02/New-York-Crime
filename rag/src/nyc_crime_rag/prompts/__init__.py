@@ -64,8 +64,8 @@ Fields:
   arrests by age group or sex); arrests are a separate dataset from complaints.
 - about_people: true if the question is about who the victims or suspects were (their age
   group, sex or race).
-- about_shootings: true if the question is about shootings or people shot (a separate
-  dataset of shooting incidents).
+- other_dataset: true if the question is about shootings or people shot, or about crime per
+  subway rider / station ridership (separate datasets).
 - wants_chart: "yes" if the user asks for a chart/graph/plot, "no" if they ask for no chart,
   otherwise "auto".
 - refers_to_previous_result: true if the message asks to reshape or chart the previous answer

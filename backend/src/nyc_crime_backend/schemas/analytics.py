@@ -112,3 +112,31 @@ class ShootingsResponse(BaseModel):
     top_areas: list[ShootingArea]
     points_year: int
     points: list[ShootingPoint]
+
+
+class SubwayYear(BaseModel):
+    year: int
+    months: int  # months counted (fewer than 12 for the current year)
+    ridership: int
+    complaints: int
+    per_million_riders: float | None
+
+
+class SubwayStation(BaseModel):
+    station_complex_id: str
+    name: str
+    borough: str | None
+    lat: float
+    lon: float
+    ridership: int
+    complaints: int
+    felonies: int
+    per_million_riders: float | None  # None below the ridership floor
+
+
+class SubwayResponse(BaseModel):
+    year: int
+    years: list[int]
+    min_ridership: int
+    by_year: list[SubwayYear]
+    stations: list[SubwayStation]

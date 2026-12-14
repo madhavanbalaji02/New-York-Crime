@@ -221,6 +221,34 @@ export interface Shootings {
   points: ShootingPoint[]
 }
 
+export interface SubwayYear {
+  year: number
+  months: number
+  ridership: number
+  complaints: number
+  per_million_riders: number | null
+}
+
+export interface SubwayStation {
+  station_complex_id: string
+  name: string
+  borough: string | null
+  lat: number
+  lon: number
+  ridership: number
+  complaints: number
+  felonies: number
+  per_million_riders: number | null
+}
+
+export interface Subway {
+  year: number
+  years: number[]
+  min_ridership: number
+  by_year: SubwayYear[]
+  stations: SubwayStation[]
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -248,6 +276,8 @@ export const endpoints = {
     borough?: string | null
     points_year?: number | null
   }) => buildUrl('/api/shootings', params),
+  subway: (params: { year?: number | null; borough?: string | null }) =>
+    buildUrl('/api/subway', params),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

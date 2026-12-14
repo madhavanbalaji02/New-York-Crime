@@ -179,7 +179,7 @@ async def test_arrest_questions_route_to_sql():
     assert out["route"] == "sql"
     out = await agent.route_node({"plan": {**plan, "about_arrests": False}, "context": CTX})
     assert out["route"] == "graph"
-    for flag in ("about_people", "about_shootings"):
+    for flag in ("about_people", "other_dataset"):
         out = await agent.route_node({"plan": {**plan, "about_arrests": False, flag: True},
                                       "context": CTX})
         assert out["route"] == "sql", flag

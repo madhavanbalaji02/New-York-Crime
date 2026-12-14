@@ -42,7 +42,7 @@ class Plan(BaseModel):
     crime_types: list[str] = Field(default_factory=list)
     about_arrests: bool = False
     about_people: bool = False
-    about_shootings: bool = False
+    other_dataset: bool = False  # shootings or subway ridership: Postgres only
     wants_chart: Literal["auto", "yes", "no"] = "auto"
     refers_to_previous_result: bool = False
     reason: str = ""
@@ -190,10 +190,10 @@ async def route_node(state: State) -> dict:
         route = "knowledge"
     elif intent == "forecast":
         route = "forecast"
-    elif (plan.get("about_arrests") or plan.get("about_people") or plan.get("about_shootings")
+    elif (plan.get("about_arrests") or plan.get("about_people") or plan.get("other_dataset")
           or _before_window(plan, ctx) or not ctx.get("graph_ok", True)):
-        # Pre-window: the WHOLE question goes to SQL (design decision). Arrests, shootings and
-        # victim / suspect profiles are only in Postgres: the graph holds complaints, which carry no
+        # Pre-window: the WHOLE question goes to SQL (design decision). Arrests, shootings,
+        # subway ridership and victim / suspect profiles are only in Postgres: the graph holds complaints, which carry no
         # arrest flag in NYC, and no demographics.
         route = "sql"
     else:

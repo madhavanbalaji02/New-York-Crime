@@ -89,6 +89,23 @@ shooting_incidents = Table(
     Column("longitude", Float),
 )
 
+# Crime per subway rider by station complex and year (airflow/nyc_crime_scripts/subway.py).
+subway_station_stats = Table(
+    "subway_station_stats",
+    existing_metadata,
+    Column("year", Integer),
+    Column("station_complex_id", Text),
+    Column("station_complex", Text),
+    Column("borough", Text),
+    Column("latitude", Float),
+    Column("longitude", Float),
+    Column("months", Integer),
+    Column("ridership", Integer),
+    Column("complaints", Integer),
+    Column("felonies", Integer),
+    Column("per_million_riders", Float),
+)
+
 precinct_names = Table(
     "precinct_names",
     existing_metadata,
