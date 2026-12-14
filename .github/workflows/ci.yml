@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.17"
+      - run: uv sync --locked --dev
+      - run: uv run ruff check .
+      - run: uv run black --check .
+      - run: uv run pytest -q
+
+  airflow:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: airflow
+    env:
+      JARS: /tmp/jars
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.17"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: uv sync --locked --dev
+      - run: uv run ruff check .
+      # The Spark tests run Iceberg against a SQLite JDBC catalog in a temp folder.
+      - name: Spark test jars
+        run: |
+          mkdir -p "$JARS"
+          M=https://repo1.maven.org/maven2
+          curl -fsSL -o "$JARS/iceberg.jar" "$M/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.12.0/iceberg-spark-runtime-4.1_2.13-1.12.0.jar"
+          curl -fsSL -o "$JARS/sqlite.jar" "$M/org/xerial/sqlite-jdbc/3.55.0.0/sqlite-jdbc-3.55.0.0.jar"
+      - run: uv run pytest -q
+        env:
+          NYC_TEST_SPARK_JARS: /tmp/jars/iceberg.jar,/tmp/jars/sqlite.jar
+
+  rag:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rag
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.17"
+      - run: uv sync --locked --dev
+      - run: uv run ruff check src tests
+      - run: uv run pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker compose config
+        working-directory: infra
+        run: cp .env.example .env && docker compose config --quiet

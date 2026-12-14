@@ -1,0 +1,340 @@
+# Verified example question -> Cypher pairs for the graph analyst agent.
+#
+# The agent retrieves the few most similar examples (vector search on `question`) and shows
+# them to the LLM as patterns. Every entry is executed against the live graph by
+# `python -m nyc_crime_rag.knowledge.build --verify-examples`; an entry that errors or
+# (unless `allow_empty: true`) returns no rows fails the build.
+#
+# Conventions these examples teach (keep them consistent):
+# - Names are exact and case-sensitive: Neighborhood names as stored ("Midtown-Times Square",
+#   "Bedford-Stuyvesant (West)"), Precinct names ("75th Precinct", "Midtown South Precinct");
+#   CrimeType names are Title Case ("Petit Larceny"). Neighborhood ids are NTA codes
+#   ('BK0101'); Precinct and CouncilDistrict ids are integers: (:Precinct {id: 75}).
+# - Boroughs: (area)-[:IN_BOROUGH]->(:Borough {name: 'Brooklyn'}) for neighborhoods,
+#   precincts and council districts.
+# - Year filters use c.year; date ranges use c.date / Date nodes with date('YYYY-MM-DD').
+# - "Recent"/"last N days" is relative to the LATEST DATA DATE (max Date node), not today:
+#   the NYPD publishes quarterly.
+# - Neighbours: -[:ADJACENT_TO]- (undirected).
+# - Counts only, no population data: never present counts as per-capita rates.
+# - Return named columns; ORDER BY and LIMIT for rankings.
+
+- id: count_area_year
+  question: How many crimes were reported in Midtown-Times Square in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(:Neighborhood {name: 'Midtown-Times Square'})
+    WHERE c.year = 2024
+    RETURN count(c) AS crimes
+
+- id: count_type_area_year
+  question: How many robberies were there in Bushwick (West) in 2024?
+  cypher: |
+    MATCH (:Neighborhood {name: 'Bushwick (West)'})<-[:IN_NEIGHBORHOOD]-(c:Crime)
+          -[:OF_TYPE]->(:CrimeType {name: 'Robbery'})
+    WHERE c.year = 2024
+    RETURN count(c) AS robberies
+
+- id: top_areas_for_type
+  question: Which five neighborhoods had the most felony assaults in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Felony Assault'})
+    WHERE c.year = 2024
+    MATCH (c)-[:IN_NEIGHBORHOOD]->(n:Neighborhood)
+    RETURN n.name AS neighborhood, n.borough AS borough, count(c) AS felony_assaults
+    ORDER BY felony_assaults DESC
+    LIMIT 5
+
+- id: monthly_trend_type
+  question: Show the monthly trend of motor vehicle thefts across New York City in 2024.
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Motor Vehicle Theft'})
+    WHERE c.year = 2024
+    RETURN c.month AS month, count(c) AS thefts
+    ORDER BY month
+
+- id: borough_totals_year
+  question: How many crimes were reported in each borough in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_PRECINCT]->(:Precinct)-[:IN_BOROUGH]->(b:Borough)
+    WHERE c.year = 2024
+    RETURN b.name AS borough, count(c) AS crimes
+    ORDER BY crimes DESC
+  notes: Each precinct lies in exactly one borough, so going through the precinct counts every
+    located complaint once.
+
+- id: borough_type_trend
+  question: How has grand larceny in Manhattan changed by year since 2021?
+  cypher: |
+    MATCH (:Borough {name: 'Manhattan'})<-[:IN_BOROUGH]-(:Precinct)<-[:IN_PRECINCT]-(c:Crime)
+          -[:OF_TYPE]->(:CrimeType {name: 'Grand Larceny'})
+    WHERE c.year >= 2021
+    RETURN c.year AS year, count(c) AS grand_larcenies
+    ORDER BY year
+  notes: The current year is year-to-date only; say so when comparing it with full years.
+
+- id: compare_two_areas_category_by_year
+  question: Compare violent crime in Harlem (South) and Harlem (North) by year since 2022.
+  cypher: |
+    MATCH (n:Neighborhood) WHERE n.name IN ['Harlem (South)', 'Harlem (North)']
+    MATCH (n)<-[:IN_NEIGHBORHOOD]-(c:Crime)
+          -[:OF_TYPE]->(:CrimeType)-[:IN_CATEGORY]->(:CrimeCategory {name: 'Violent'})
+    WHERE c.year >= 2022
+    RETURN n.name AS neighborhood, c.year AS year, count(c) AS violent_crimes
+    ORDER BY year, neighborhood
+  notes: The current year is year-to-date only; say so when comparing it with full years.
+
+- id: year_over_year_area
+  question: How much did crime in the 75th precinct change from 2023 to 2024?
+  cypher: |
+    MATCH (:Precinct {id: 75})<-[:IN_PRECINCT]-(c:Crime)
+    WHERE c.year IN [2023, 2024]
+    WITH count(CASE WHEN c.year = 2023 THEN 1 END) AS y2023,
+         count(CASE WHEN c.year = 2024 THEN 1 END) AS y2024
+    RETURN y2023, y2024, round(100.0 * (y2024 - y2023) / y2023, 1) AS pct_change
+
+- id: neighbours_with_counts
+  question: Which neighborhoods border Greenpoint, and how many crimes did each have in 2024?
+  cypher: |
+    MATCH (:Neighborhood {name: 'Greenpoint'})-[:ADJACENT_TO]-(n:Neighborhood)
+    MATCH (n)<-[:IN_NEIGHBORHOOD]-(c:Crime)
+    WHERE c.year = 2024
+    RETURN n.name AS neighbouring_area, count(c) AS crimes
+    ORDER BY crimes DESC
+
+- id: area_vs_neighbours_type
+  question: Did Jamaica have more burglaries than its neighbouring neighborhoods in 2024?
+  cypher: |
+    MATCH (home:Neighborhood {name: 'Jamaica'})
+    MATCH (a:Neighborhood) WHERE a = home OR (a)-[:ADJACENT_TO]-(home)
+    OPTIONAL MATCH (a)<-[:IN_NEIGHBORHOOD]-(c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Burglary'})
+    WHERE c.year = 2024
+    RETURN a.name AS neighborhood, a = home AS is_jamaica, count(c) AS burglaries
+    ORDER BY burglaries DESC
+
+- id: felony_share_by_borough
+  question: What share of complaints were felonies in each borough in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_PRECINCT]->(:Precinct)-[:IN_BOROUGH]->(b:Borough)
+    WHERE c.year = 2024
+    WITH b.name AS borough, count(c) AS complaints,
+         count(CASE WHEN c.law_category = 'Felony' THEN 1 END) AS felonies
+    RETURN borough, complaints, felonies, round(100.0 * felonies / complaints, 1) AS felony_pct
+    ORDER BY felony_pct DESC
+
+- id: law_category_breakdown_area
+  question: Break down crime in the 14th precinct by felony, misdemeanor and violation in 2024.
+  cypher: |
+    MATCH (:Precinct {id: 14})<-[:IN_PRECINCT]-(c:Crime)
+    WHERE c.year = 2024
+    RETURN c.law_category AS level, count(c) AS complaints
+    ORDER BY complaints DESC
+
+- id: hour_of_day_area_type
+  question: At what hours do robberies happen in Midtown-Times Square?
+  cypher: |
+    MATCH (:Neighborhood {name: 'Midtown-Times Square'})<-[:IN_NEIGHBORHOOD]-(c:Crime)
+          -[:OF_TYPE]->(:CrimeType {name: 'Robbery'})
+    RETURN c.hour AS hour, count(c) AS robberies
+    ORDER BY hour
+  notes: Complaints with an unknown time tend to be recorded at 00:00, which inflates hour 0.
+
+- id: day_of_week_type
+  question: Which day of the week has the most felony assaults citywide in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Felony Assault'})
+    WHERE c.year = 2024
+    RETURN c.day_of_week AS day, count(c) AS felony_assaults
+    ORDER BY felony_assaults DESC
+
+- id: premises_area_type
+  question: Where do petit larcenies happen in the Midtown South precinct?
+  cypher: |
+    MATCH (:Precinct {name: 'Midtown South Precinct'})<-[:IN_PRECINCT]-(c:Crime)
+          -[:OF_TYPE]->(:CrimeType {name: 'Petit Larceny'})
+    WHERE c.year = 2024
+    RETURN c.premises AS premises, count(c) AS petit_larcenies
+    ORDER BY petit_larcenies DESC
+    LIMIT 10
+  notes: Premises values are stored in upper case ('STREET', 'CHAIN STORE').
+
+- id: subway_crime_by_borough
+  question: How many crimes happened in the subway in each borough in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_PRECINCT]->(:Precinct)-[:IN_BOROUGH]->(b:Borough)
+    WHERE c.year = 2024 AND c.premises = 'TRANSIT - NYC SUBWAY'
+    RETURN b.name AS borough, count(c) AS subway_crimes
+    ORDER BY subway_crimes DESC
+
+- id: housing_jurisdiction_precincts
+  question: Which precincts had the most crimes in public housing in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_PRECINCT]->(p:Precinct)
+    WHERE c.year = 2024 AND c.jurisdiction = 'N.Y. HOUSING POLICE'
+    RETURN p.name AS precinct, p.borough AS borough, count(c) AS housing_crimes
+    ORDER BY housing_crimes DESC
+    LIMIT 10
+
+- id: top_precincts_type
+  question: Which precincts had the most shootings or weapons crimes in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Dangerous Weapons'})
+    WHERE c.year = 2024
+    MATCH (c)-[:IN_PRECINCT]->(p:Precinct)
+    RETURN p.name AS precinct, p.borough AS borough, count(c) AS weapons_crimes
+    ORDER BY weapons_crimes DESC
+    LIMIT 10
+  notes: The complaint data has no shooting flag; weapons possession complaints are the closest
+    crime type. Shootings that injure someone are mostly Felony Assault or Murder.
+
+- id: neighborhoods_in_precinct
+  question: Which neighborhoods does the 75th precinct cover?
+  cypher: |
+    MATCH (:Precinct {id: 75})<-[:IN_PRECINCT]-(c:Crime)-[:IN_NEIGHBORHOOD]->(n:Neighborhood)
+    WHERE c.year = 2024
+    RETURN n.name AS neighborhood, count(c) AS crimes_2024
+    ORDER BY crimes_2024 DESC
+  notes: Precincts and neighborhoods do not nest; this shows where the precinct's complaints
+    fell.
+
+- id: recent_window_by_category
+  question: How many crimes of each category were reported in the last 30 days?
+  cypher: |
+    MATCH (d:Date) WITH max(d.date) AS latest
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType)-[:IN_CATEGORY]->(cat:CrimeCategory)
+    WHERE c.date > latest - duration({days: 30})
+    RETURN cat.name AS category, count(c) AS crimes
+    ORDER BY crimes DESC
+  notes: '"Recent" is relative to the latest data date: the NYPD publishes quarterly.'
+
+- id: top_types_area_year
+  question: What were the most common crimes in Bedford-Stuyvesant (West) in 2024?
+  cypher: |
+    MATCH (:Neighborhood {name: 'Bedford-Stuyvesant (West)'})<-[:IN_NEIGHBORHOOD]-(c:Crime)
+          -[:OF_TYPE]->(t:CrimeType)
+    WHERE c.year = 2024
+    RETURN t.name AS crime_type, count(c) AS crimes
+    ORDER BY crimes DESC
+    LIMIT 10
+
+- id: weekend_vs_weekday
+  question: Are there more crimes on weekends than weekdays in the East Village?
+  cypher: |
+    MATCH (:Neighborhood {name: 'East Village'})<-[:IN_NEIGHBORHOOD]-(c:Crime)-[:ON_DATE]->(d:Date)
+    WHERE c.year = 2024
+    WITH d.is_weekend AS weekend, count(c) AS crimes, count(DISTINCT d) AS days
+    RETURN CASE WHEN weekend THEN 'weekend' ELSE 'weekday' END AS day_type, crimes, days,
+           round(1.0 * crimes / days, 1) AS crimes_per_day
+
+- id: category_change_two_years
+  question: Which crime categories rose the most citywide between 2023 and 2024?
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType)-[:IN_CATEGORY]->(cat:CrimeCategory)
+    WHERE c.year IN [2023, 2024]
+    WITH cat.name AS category,
+         count(CASE WHEN c.year = 2023 THEN 1 END) AS y2023,
+         count(CASE WHEN c.year = 2024 THEN 1 END) AS y2024
+    RETURN category, y2023, y2024, y2024 - y2023 AS change
+    ORDER BY change DESC
+
+- id: council_district_types
+  question: What are the top crime types in council district 33 in 2024?
+  cypher: |
+    MATCH (:CouncilDistrict {id: 33})<-[:IN_COUNCIL_DISTRICT]-(c:Crime)-[:OF_TYPE]->(t:CrimeType)
+    WHERE c.year = 2024
+    RETURN t.name AS crime_type, count(c) AS crimes
+    ORDER BY crimes DESC
+    LIMIT 10
+
+- id: council_district_monthly
+  question: Show monthly crime in council district 3 in 2024.
+  cypher: |
+    MATCH (:CouncilDistrict {id: 3})<-[:IN_COUNCIL_DISTRICT]-(c:Crime)
+    WHERE c.year = 2024
+    RETURN c.month AS month, count(c) AS crimes
+    ORDER BY month
+
+- id: biggest_increase_by_area
+  question: Which neighborhoods had the biggest increase in crime from 2023 to 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(n:Neighborhood)
+    WHERE c.year IN [2023, 2024]
+    WITH n.name AS neighborhood, n.borough AS borough,
+         count(CASE WHEN c.year = 2023 THEN 1 END) AS y2023,
+         count(CASE WHEN c.year = 2024 THEN 1 END) AS y2024
+    RETURN neighborhood, borough, y2023, y2024, y2024 - y2023 AS change
+    ORDER BY change DESC
+    LIMIT 10
+
+- id: daily_recent
+  question: Show daily crime counts citywide for the last two weeks of data.
+  cypher: |
+    MATCH (d:Date) WITH max(d.date) AS latest
+    MATCH (c:Crime)
+    WHERE c.date > latest - duration({days: 14})
+    RETURN c.date AS date, count(c) AS crimes
+    ORDER BY date
+
+- id: type_in_neighbours
+  question: How many car thefts were there in neighborhoods next to Canarsie in 2024?
+  cypher: |
+    MATCH (:Neighborhood {name: 'Canarsie'})-[:ADJACENT_TO]-(n:Neighborhood)
+    MATCH (n)<-[:IN_NEIGHBORHOOD]-(c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Motor Vehicle Theft'})
+    WHERE c.year = 2024
+    RETURN n.name AS neighborhood, count(c) AS car_thefts
+    ORDER BY car_thefts DESC
+
+- id: descriptions_of_type
+  question: What kinds of grand larceny are most common?
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Grand Larceny'})
+    WHERE c.year = 2024
+    RETURN c.description AS description, count(c) AS crimes
+    ORDER BY crimes DESC
+    LIMIT 10
+
+- id: types_in_category
+  question: Which crime types count as violent crime?
+  cypher: |
+    MATCH (t:CrimeType)-[:IN_CATEGORY]->(:CrimeCategory {name: 'Violent'})
+    RETURN t.name AS crime_type
+    ORDER BY crime_type
+
+- id: attempted_vs_completed
+  question: How many robberies in 2024 were attempted rather than completed?
+  cypher: |
+    MATCH (c:Crime)-[:OF_TYPE]->(:CrimeType {name: 'Robbery'})
+    WHERE c.year = 2024
+    RETURN CASE WHEN c.completed THEN 'completed' ELSE 'attempted' END AS outcome,
+           count(c) AS robberies
+    ORDER BY robberies DESC
+
+- id: fewest_crimes_areas
+  question: Which residential neighborhoods had the fewest crimes in 2024?
+  cypher: |
+    MATCH (c:Crime)-[:IN_NEIGHBORHOOD]->(n:Neighborhood {nta_type: 'residential'})
+    WHERE c.year = 2024
+    RETURN n.name AS neighborhood, n.borough AS borough, count(c) AS crimes
+    ORDER BY crimes ASC
+    LIMIT 10
+  notes: Counts, not rates; small neighborhoods have fewer crimes. Parks, cemeteries and
+    airports are excluded by nta_type.
+
+- id: year_to_date_comparison
+  question: Is crime up or down this year compared with the same period last year?
+  cypher: |
+    MATCH (d:Date) WITH max(d.date) AS latest
+    WITH latest, date({year: latest.year, month: 1, day: 1}) AS ytd_start,
+         date({year: latest.year - 1, month: 1, day: 1}) AS prev_start,
+         latest - duration({years: 1}) AS prev_end
+    // One range per subquery: each uses the Crime(date) index. A single MATCH with
+    // `range OR range` scans every Crime and runs out of transaction memory.
+    CALL (ytd_start, latest) {
+      MATCH (c:Crime) WHERE c.date >= ytd_start AND c.date <= latest
+      RETURN count(c) AS this_year
+    }
+    CALL (prev_start, prev_end) {
+      MATCH (c:Crime) WHERE c.date >= prev_start AND c.date <= prev_end
+      RETURN count(c) AS last_year
+    }
+    RETURN latest AS data_through, this_year, last_year,
+           round(100.0 * (this_year - last_year) / last_year, 1) AS pct_change

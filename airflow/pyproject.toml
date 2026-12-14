@@ -1,0 +1,39 @@
+[project]
+name = "nyc-crime-pipeline"
+version = "0.1.0"
+description = "NYC crime data pipeline: NYC Open Data -> Iceberg (Spark) -> Postgres / Neo4j, plus the per-crime-type forecasts."
+requires-python = ">=3.12,<3.13"
+# The runtime image (airflow/Dockerfile) installs these on top of Airflow; keep the two in step.
+dependencies = [
+    "pyspark==4.1.4",
+    "pyiceberg[pyarrow,sql-postgres]==0.12.0",
+    "pandas>=2.2",
+    "numpy>=2.0",
+    "pyarrow>=18",
+    "shapely>=2.1",
+    "requests>=2.32",
+    "boto3>=1.35",
+    "psycopg[binary]>=3.2",
+    "neo4j>=5.26",
+    "lightgbm[scikit-learn]>=4.5",
+    "skops==0.16.0",
+    "holidays>=0.60",
+    "mlflow-skinny==2.19.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "pyiceberg[sql-sqlite]==0.12.0"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,346 @@
+# The whole NYC crime stack on one machine:
+#
+#   storage     postgres (PostGIS + pgvector), minio, neo4j
+#   pipeline    airflow (api-server, scheduler, dag-processor, triggerer), spark master + worker
+#   ML          mlflow
+#   serving     backend (FastAPI), rag (chat assistant), neo4j-mcp (read-only), embeddings (TEI)
+#   website     frontend (nginx: the React app + /api + /rag-api) on http://localhost:8080
+#
+#   cp .env.example .env     # fill in the CHANGE_ME values
+#   docker compose up -d --build
+#
+# Then open Airflow (http://localhost:8088), trigger nyc_crime_bronze_etl, and wait: the first
+# run downloads ~16M NYPD rows and builds everything downstream. See the README.
+
+name: nyc-crime
+
+x-pipeline-env: &pipeline-env
+  # infra/.env plus what only the Airflow/Spark containers need.
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${PG_USER}:${PG_PASSWORD}@postgres:5432/airflow
+  AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+  AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+  AIRFLOW__CORE__DEFAULT_TIMEZONE: America/New_York
+  # Local use only: every visitor is an admin, no login. The UI port is bound to 127.0.0.1.
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+  AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077, "extra": {"deploy-mode": "client"}}'
+  SPARK_MASTER: spark://spark-master:7077
+  # Spark runs in client mode: the driver lives in the scheduler container (where
+  # LocalExecutor runs tasks) and executors call back to it by this hostname.
+  SPARK_DRIVER_HOST: airflow-scheduler
+  # DockerOperator tasks (backend ML, knowledge build) join the stack's network.
+  DOCKER_NETWORK: nyc-crime-net
+  BACKEND_IMAGE: nyc-crime-backend:latest
+  RAG_IMAGE: nyc-crime-rag:latest
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+  AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY}
+  AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY}
+  EMBEDDINGS_URL: http://embeddings:80
+
+x-airflow: &airflow
+  build:
+    context: ../airflow
+  image: nyc-crime-airflow:latest
+  env_file: .env
+  environment:
+    <<: *pipeline-env
+  volumes:
+    - ../airflow:/opt/airflow/project
+    - airflow-logs:/opt/airflow/logs
+  networks: [nyc-crime-net]
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  # ── storage ──────────────────────────────────────────────────────────────────────────
+  postgres:
+    build: ./postgres
+    image: nyc-crime-postgres:latest
+    container_name: nyc_crime_postgres
+    environment:
+      POSTGRES_USER: ${PG_USER}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: postgres
+      AGENT_PG_PASSWORD: ${AGENT_PG_PASSWORD}
+      CHAT_CHECKPOINTER_PASSWORD: ${CHAT_CHECKPOINTER_PASSWORD}
+    command: >-
+      postgres -c shared_buffers=512MB -c work_mem=32MB -c maintenance_work_mem=512MB
+      -c max_connections=200
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: nyc_crime_minio
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+    volumes:
+      - minio-data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"   # console
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5.26.35-community
+    container_name: nyc_crime_neo4j
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER}/${NEO4J_PASSWORD}
+      NEO4J_server_memory_heap_initial__size: 1g
+      NEO4J_server_memory_heap_max__size: 1g
+      NEO4J_server_memory_pagecache_size: 1g
+      NEO4J_db_transaction_timeout: 10m
+    volumes:
+      - neo4j-data:/data
+    ports:
+      - "127.0.0.1:7474:7474"   # browser
+      - "127.0.0.1:7687:7687"
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+  # ── pipeline ─────────────────────────────────────────────────────────────────────────
+  airflow-init:
+    <<: *airflow
+    container_name: nyc_crime_airflow_init
+    command: bash -c "airflow db migrate"
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow
+    container_name: nyc_crime_airflow_apiserver
+    command: api-server
+    ports:
+      - "127.0.0.1:8088:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow
+    container_name: nyc_crime_airflow_scheduler
+    hostname: airflow-scheduler
+    command: scheduler
+    # LocalExecutor runs the tasks here: the Spark driver, the Socrata download and the
+    # DockerOperator tasks, which need the Docker socket (group 0 can open it on Docker
+    # Desktop; on Linux add the host's docker group id instead).
+    group_add: ["0"]
+    volumes:
+      - ../airflow:/opt/airflow/project
+      - airflow-logs:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow
+    container_name: nyc_crime_airflow_dag_processor
+    command: dag-processor
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow
+    container_name: nyc_crime_airflow_triggerer
+    command: triggerer
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Same image as Airflow, so executors run the driver's exact Python and PySpark.
+  spark-master:
+    image: nyc-crime-airflow:latest
+    container_name: nyc_crime_spark_master
+    hostname: spark-master
+    command: bash -c "spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080"
+    ports:
+      - "127.0.0.1:8081:8080"   # Spark UI
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  spark-worker:
+    image: nyc-crime-airflow:latest
+    container_name: nyc_crime_spark_worker
+    hostname: spark-worker
+    command: >-
+      bash -c "spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+      --cores ${SPARK_WORKER_CORES:-2} --memory ${SPARK_WORKER_MEMORY:-4g} --webui-port 8081"
+    env_file: .env
+    environment:
+      # The spatial join (mapInPandas) imports nyc_crime_scripts on the executors.
+      PYTHONPATH: /opt/airflow/project
+    volumes:
+      - ../airflow:/opt/airflow/project:ro
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      - spark-master
+
+  # ── ML ───────────────────────────────────────────────────────────────────────────────
+  mlflow:
+    build: ../backend/mlflow
+    image: nyc-crime-mlflow:latest
+    container_name: nyc_crime_mlflow
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: ${PG_USER}
+      PG_PASSWORD: ${PG_PASSWORD}
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY}
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  # ── serving ──────────────────────────────────────────────────────────────────────────
+  backend:
+    build: ../backend
+    # A fixed tag: the predict_daily DAG runs this image with DockerOperator.
+    image: nyc-crime-backend:latest
+    container_name: nyc_crime_backend
+    command: sh -c "alembic upgrade head && uvicorn nyc_crime_backend.main:app --host 0.0.0.0 --port 8000"
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: ${PG_USER}
+      PG_PASSWORD: ${PG_PASSWORD}
+      PG_DB: ${PG_DB}
+      NYC_ANALYTICS_DB: ${NYC_ANALYTICS_DB}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_BUCKET: ${MINIO_BUCKET}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      FORECAST_DAYS_AHEAD: ${FORECAST_DAYS_AHEAD}
+      CORS_ORIGINS: http://localhost:5173,http://localhost:8080
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  neo4j-mcp:
+    build: ./neo4j-mcp
+    image: nyc-crime-neo4j-mcp:latest
+    container_name: nyc_crime_neo4j_mcp
+    environment:
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USERNAME: ${NEO4J_USER}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      NEO4J_DATABASE: neo4j
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      neo4j:
+        condition: service_healthy
+
+  # Local embeddings for the chat assistant's knowledge base (BAAI/bge-base-en-v1.5 at the
+  # revision rag/knowledge/build.py pins; the build refuses any other).
+  embeddings:
+    image: ${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.9}
+    container_name: nyc_crime_embeddings
+    command: >-
+      --model-id BAAI/bge-base-en-v1.5 --revision a5beb1e3e68b9ab74eb54cfd186867f64f240e1a
+      --max-client-batch-size 32
+    volumes:
+      - embeddings-cache:/data
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+
+  rag:
+    build: ../rag
+    # A fixed tag: the neo4j_sync DAG runs this image to build the knowledge corpus.
+    image: nyc-crime-rag:latest
+    container_name: nyc_crime_rag
+    # No Neo4j credentials here: the chat service reaches Neo4j only through neo4j-mcp.
+    environment:
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      NEO4J_MCP_URL: http://neo4j-mcp:8000/mcp/
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_CRIME_DB: ${PG_DB}
+      PG_ANALYTICS_DB: ${NYC_ANALYTICS_DB}
+      AGENT_PG_USER: ${AGENT_PG_USER}
+      AGENT_PG_PASSWORD: ${AGENT_PG_PASSWORD}
+      CHECKPOINT_POSTGRES_URI: postgresql://chat_checkpointer:${CHAT_CHECKPOINTER_PASSWORD}@postgres:5432/nyc_crime_chat
+      EMBEDDINGS_URL: http://embeddings:80
+      GRAPH_WINDOW_YEARS: ${GRAPH_WINDOW_YEARS:-5}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      LANGFUSE_TRACING_ENVIRONMENT: local
+    ports:
+      - "127.0.0.1:9540:8000"   # for `npm run dev` (frontend/vite.config.ts)
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j-mcp:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/rag-api/health', timeout=10).status == 200 else 1)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
+  # ── website ──────────────────────────────────────────────────────────────────────────
+  frontend:
+    build: ../frontend
+    image: nyc-crime-frontend:latest
+    container_name: nyc_crime_frontend
+    ports:
+      - "127.0.0.1:8080:80"
+    networks: [nyc-crime-net]
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+networks:
+  nyc-crime-net:
+    name: nyc-crime-net
+
+volumes:
+  postgres-data:
+  minio-data:
+  neo4j-data:
+  airflow-logs:
+  embeddings-cache:

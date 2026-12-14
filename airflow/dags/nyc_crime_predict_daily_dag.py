@@ -1,0 +1,75 @@
+"""Total daily crime forecasts per area (backend ml/), written to the `predictions` table.
+
+Runs nightly at 23:00 New York time: "today" moves every day even when the data doesn't, and
+the forecast always has to reach forecast_days_ahead days past it. Runs inside the backend
+image (DockerOperator), so the model code that serves predictions is exactly the code that
+trains them.
+
+    [retrain?] -> train -> predict           (train when triggered with {"retrain": true},
+             \\-> predict                      e.g. by the ETL DAG after new data, or when no
+                                               champion model exists yet)
+"""
+
+from __future__ import annotations
+
+import os
+
+import pendulum
+from airflow.providers.docker.operators.docker import DockerOperator
+from airflow.providers.standard.operators.python import BranchPythonOperator
+from airflow.sdk import DAG, Param
+
+BACKEND_IMAGE = os.environ.get("BACKEND_IMAGE", "nyc-crime-backend:latest")
+NETWORK = os.environ.get("DOCKER_NETWORK", "nyc-crime-net")
+# Passed through from the Airflow container's own environment (infra/.env).
+ENV_KEYS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB", "MLFLOW_TRACKING_URI",
+            "FORECAST_DAYS_AHEAD", "MLFLOW_S3_ENDPOINT_URL", "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY")
+
+
+def backend_task(task_id: str, module: str, args: str = "", **kwargs) -> DockerOperator:
+    return DockerOperator(
+        task_id=task_id,
+        image=BACKEND_IMAGE,
+        command=f"python -m nyc_crime_backend.ml.{module} {args}".strip(),
+        environment={k: os.environ[k] for k in ENV_KEYS if k in os.environ},
+        network_mode=NETWORK,
+        docker_url="unix://var/run/docker.sock",
+        auto_remove="success",
+        mount_tmp_dir=False,  # Docker Desktop cannot bind-mount the Airflow container's /tmp
+        **kwargs,
+    )
+
+
+def needs_training(params) -> str:
+    if params.get("retrain"):
+        return "train"
+    from mlflow.exceptions import MlflowException
+    from mlflow.tracking import MlflowClient
+
+    try:
+        MlflowClient(os.environ.get("MLFLOW_TRACKING_URI")).get_model_version_by_alias(
+            "crime_count_precinct", "champion")
+        return "predict"
+    except MlflowException:
+        return "train"
+
+
+with DAG(
+    dag_id="nyc_crime_predict_daily",
+    description="LightGBM total-crime forecasts per area -> predictions",
+    schedule="0 23 * * *",
+    start_date=pendulum.datetime(2026, 12, 1, tz="America/New_York"),
+    catchup=False,
+    max_active_runs=1,
+    params={"retrain": Param(False, type="boolean", description="Retrain before predicting")},
+    default_args={"retries": 1, "retry_delay": pendulum.duration(minutes=5)},
+    tags=["nyc-crime", "ml"],
+) as dag:
+    branch = BranchPythonOperator(task_id="needs_training", python_callable=needs_training)
+    train = backend_task("train", "train")
+    # Past-date predictions next to actuals for the trend chart, scored against reality.
+    backtest = backend_task("backtest", "backtest", "--days 730")
+    predict = backend_task("predict", "predict_daily", trigger_rule="none_failed_min_one_success")
+    branch >> [train, predict]
+    train >> backtest >> predict

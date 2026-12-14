@@ -1,0 +1,4 @@
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <!-- NYC Crime skyline mark (same path as src/components/CityMark.tsx) -->
+  <path d="M10 96V60H22V44H30V60H36V30H44V20H47V14H49V20H52V30H60V52H68V38H78V66H90V96Z" fill="#dc2626"/>
+</svg>

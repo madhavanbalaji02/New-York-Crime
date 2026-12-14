@@ -1,0 +1,303 @@
+[
+ {
+  "q": "how much crime is there around Times Square",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:MN0502"
+  ],
+  "place": "Times Square"
+ },
+ {
+  "q": "is bed-stuy a dangerous neighborhood",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:BK0301",
+   "neighborhood:BK0302"
+  ],
+  "place": "bed-stuy"
+ },
+ {
+  "q": "Greenpoint robberies",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:BK0101"
+  ],
+  "place": "Greenpoint"
+ },
+ {
+  "q": "crime near Columbia University",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:MN0901"
+  ],
+  "place": "Columbia University"
+ },
+ {
+  "q": "Wall Street safety",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:MN0101"
+  ],
+  "place": "Wall Street"
+ },
+ {
+  "q": "DUMBO break-ins",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:BK0202"
+  ],
+  "place": "DUMBO"
+ },
+ {
+  "q": "what's crime like in Astoria",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:QN0101",
+   "neighborhood:QN0102",
+   "neighborhood:QN0103",
+   "neighborhood:QN0104"
+  ],
+  "place": "Astoria"
+ },
+ {
+  "q": "Hell's Kitchen thefts",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:MN0402"
+  ],
+  "place": "Hell's Kitchen"
+ },
+ {
+  "q": "crime in the 75th precinct",
+  "label": "AreaProfile",
+  "expect": [
+   "precinct:75"
+  ],
+  "place": "75th precinct"
+ },
+ {
+  "q": "Midtown South precinct",
+  "label": "AreaProfile",
+  "expect": [
+   "precinct:14",
+   "neighborhood:MN0501"
+  ],
+  "place": "Midtown South"
+ },
+ {
+  "q": "council district 33 crime",
+  "label": "AreaProfile",
+  "expect": [
+   "council_district:33"
+  ],
+  "place": "council district 33"
+ },
+ {
+  "q": "Mott Haven shootings",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:BX0101"
+  ],
+  "place": "Mott Haven"
+ },
+ {
+  "q": "why are there so many crimes at midnight",
+  "label": "GlossaryEntry",
+  "expect": [
+   "midnight_artifact"
+  ]
+ },
+ {
+  "q": "what is the difference between petit and grand larceny",
+  "label": "GlossaryEntry",
+  "expect": [
+   "larceny"
+  ]
+ },
+ {
+  "q": "how up to date is your data",
+  "label": "GlossaryEntry",
+  "expect": [
+   "data_lag"
+  ]
+ },
+ {
+  "q": "do you have numbers from 2008",
+  "label": "GlossaryEntry",
+  "expect": [
+   "graph_window"
+  ]
+ },
+ {
+  "q": "what does felony misdemeanor violation mean",
+  "label": "GlossaryEntry",
+  "expect": [
+   "law_category"
+  ]
+ },
+ {
+  "q": "what is a precinct",
+  "label": "GlossaryEntry",
+  "expect": [
+   "precincts"
+  ]
+ },
+ {
+  "q": "are these convictions or just reports",
+  "label": "GlossaryEntry",
+  "expect": [
+   "data_source",
+   "reported_not_actual"
+  ]
+ },
+ {
+  "q": "why is the first day of every month so high",
+  "label": "GlossaryEntry",
+  "expect": [
+   "first_of_month_artifact"
+  ]
+ },
+ {
+  "q": "which neighborhood is the safest per person",
+  "label": "GlossaryEntry",
+  "expect": [
+   "counts_not_rates"
+  ]
+ },
+ {
+  "q": "can you predict crime next week",
+  "label": "GlossaryEntry",
+  "expect": [
+   "forecasts"
+  ]
+ },
+ {
+  "q": "what counts as a property crime",
+  "label": "GlossaryEntry",
+  "expect": [
+   "crime_categories"
+  ]
+ },
+ {
+  "q": "what percentage of crimes lead to an arrest",
+  "label": "GlossaryEntry",
+  "expect": [
+   "arrests_vs_complaints"
+  ]
+ },
+ {
+  "q": "why can't I find rapes in my neighborhood",
+  "label": "GlossaryEntry",
+  "expect": [
+   "withheld_locations"
+  ]
+ },
+ {
+  "q": "how many robberies were there in Flatbush in 2023",
+  "label": "ExampleQuery",
+  "expect": [
+   "count_type_area_year"
+  ]
+ },
+ {
+  "q": "burglary trend by month for 2025",
+  "label": "ExampleQuery",
+  "expect": [
+   "monthly_trend_type"
+  ]
+ },
+ {
+  "q": "busiest day of the week for assaults",
+  "label": "ExampleQuery",
+  "expect": [
+   "day_of_week_type"
+  ]
+ },
+ {
+  "q": "which neighborhoods are next to Park Slope and how do they compare",
+  "label": "ExampleQuery",
+  "expect": [
+   "neighbours_with_counts",
+   "area_vs_neighbours_type"
+  ]
+ },
+ {
+  "q": "crime so far this year compared to last year",
+  "label": "ExampleQuery",
+  "expect": [
+   "year_to_date_comparison"
+  ]
+ },
+ {
+  "q": "how much crime happens on the subway",
+  "label": "ExampleQuery",
+  "expect": [
+   "subway_crime_by_borough"
+  ]
+ },
+ {
+  "q": "crime totals by borough",
+  "label": "ExampleQuery",
+  "expect": [
+   "borough_totals_year"
+  ]
+ },
+ {
+  "q": "where did crime go up the most",
+  "label": "ExampleQuery",
+  "expect": [
+   "biggest_increase_by_area"
+  ]
+ },
+ {
+  "q": "what kinds of places do thefts happen in Midtown",
+  "label": "ExampleQuery",
+  "expect": [
+   "premises_area_type"
+  ]
+ },
+ {
+  "q": "how many felonies vs misdemeanors in my precinct",
+  "label": "ExampleQuery",
+  "expect": [
+   "law_category_breakdown_area"
+  ]
+ },
+ {
+  "q": "crime in willamsburg",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:BK0102"
+  ],
+  "place": "willamsburg",
+  "lookup_only": true
+ },
+ {
+  "q": "how safe is Bushwik",
+  "label": "AreaProfile",
+  "expect": [
+   "neighborhood:BK0401",
+   "neighborhood:BK0402"
+  ],
+  "place": "Bushwik",
+  "lookup_only": true
+ },
+ {
+  "q": "thefts in the bronx",
+  "label": "AreaProfile",
+  "expect": [
+   "borough:Bronx"
+  ],
+  "place": "the bronx",
+  "lookup_only": true
+ },
+ {
+  "q": "pct 40 robberies",
+  "label": "AreaProfile",
+  "expect": [
+   "precinct:40"
+  ],
+  "place": "pct 40",
+  "lookup_only": true
+ }
+]

@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { CityMark } from '../components/CityMark'
+import { AssistantMessage } from '../components/chat/AssistantMessage'
+import { ChartPanel } from '../components/chat/ChartPanel'
+import { ChatSidebar } from '../components/chat/ChatSidebar'
+import type { ChatSummary } from '../chat/storage'
+import {
+  deleteChat,
+  getCurrentChatId,
+  getUserId,
+  isChatStorageKey,
+  listChats,
+  loadChat,
+  newId,
+  saveChat,
+  setCurrentChatId,
+  startNewChat,
+} from '../chat/storage'
+import { ChatHttpError, streamChat } from '../chat/stream'
+import type { ChartSpec, ChatMessage, DoneEvent, QueryInfo, Step, TableData } from '../chat/types'
+
+// The /chat page: a streamed conversation with the crime-data assistant (rag/ service), with
+// past chats in a sidebar. The server keeps each chat's context; this page keeps the
+// transcripts in the browser for 24 h after their last message (see chat/storage.ts).
+
+const MAX_CHARS = 1000
+const EXAMPLES = [
+  'How many robberies were there in Bed-Stuy in 2024?',
+  'Show the monthly trend of felony assaults in 2025',
+  "What's the crime forecast for the 75th precinct next week?",
+]
+const EXPIRY_CHECK_MS = 60_000
+
+export function ChatPage() {
+  const [chatId, setChatId] = useState<string>(() => getCurrentChatId())
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadChat(chatId))
+  const [chats, setChats] = useState<ChatSummary[]>(() => listChats())
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [panel, setPanel] = useState<ChatMessage | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const listEndRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Persist the transcript between answers (not on every streamed token).
+  useEffect(() => {
+    if (busy) return
+    saveChat(chatId, messages)
+    setChats(listChats())
+  }, [chatId, messages, busy])
+
+  // Drop expired chats while the page is open, and follow changes made in other tabs.
+  useEffect(() => {
+    const refresh = () => setChats(listChats())
+    const timer = window.setInterval(refresh, EXPIRY_CHECK_MS)
+    const onStorage = (e: StorageEvent) => isChatStorageKey(e.key) && refresh()
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setDrawerOpen(false)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [drawerOpen])
+
+  // Follow the conversation as it grows.
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages])
+
+  const patch = useCallback((id: string, update: (m: ChatMessage) => ChatMessage) => {
+    setMessages((prev) => prev.map((m) => (m.id === id ? update(m) : m)))
+  }, [])
+
+  const send = useCallback(
+    async (text: string) => {
+      const question = text.trim().slice(0, MAX_CHARS)
+      if (!question || busy) return
+      const botId = newId()
+      const at = Date.now()
+      setMessages((prev) => [
+        ...prev,
+        { id: newId(), role: 'user', content: question, at },
+        { id: botId, role: 'assistant', content: '', pending: true, step: 'planning', at },
+      ])
+      setInput('')
+      setBusy(true)
+      const controller = new AbortController()
+      abortRef.current = controller
+
+      try {
+        await streamChat(
+          { message: question, thread_id: chatId, user_id: getUserId() },
+          (event, data) => {
+            switch (event) {
+              case 'status':
+                patch(botId, (m) => ({ ...m, step: (data as { step: Step }).step }))
+                break
+              case 'token':
+                patch(botId, (m) => ({ ...m, content: m.content + (data as string) }))
+                break
+              case 'table':
+                patch(botId, (m) => ({ ...m, table: data as TableData }))
+                break
+              case 'chart':
+                patch(botId, (m) => ({ ...m, chart: data as ChartSpec }))
+                break
+              case 'query':
+                patch(botId, (m) => ({ ...m, query: data as QueryInfo }))
+                break
+              case 'error':
+                patch(botId, (m) => ({ ...m, error: (data as { message: string }).message }))
+                break
+              case 'done': {
+                const d = data as DoneEvent
+                patch(botId, (m) => ({
+                  ...m,
+                  at: Date.now(),
+                  pending: false,
+                  traceId: d.trace_id,
+                  outcome: d.outcome,
+                  dataThrough: d.data_through,
+                }))
+                break
+              }
+            }
+          },
+          controller.signal,
+        )
+      } catch (e) {
+        const err = e as Error
+        patch(botId, (m) =>
+          err.name === 'AbortError'
+            ? { ...m, stopped: true }
+            : {
+                ...m,
+                error:
+                  err instanceof ChatHttpError
+                    ? `The assistant couldn't take that question (${err.message}).`
+                    : 'The assistant is unreachable right now. Please try again in a moment.',
+              },
+        )
+      } finally {
+        patch(botId, (m) => ({ ...m, pending: false }))
+        abortRef.current = null
+        setBusy(false)
+        inputRef.current?.focus()
+      }
+    },
+    [busy, chatId, patch],
+  )
+
+  // Leave the open chat: stop any answer in progress and save what's there first.
+  const openChat = (id: string, next: ChatMessage[]) => {
+    if (abortRef.current) {
+      abortRef.current.abort()
+      saveChat(chatId, messages.map((m) => (m.pending ? { ...m, pending: false, stopped: true } : m)))
+    }
+    setCurrentChatId(id)
+    setChatId(id)
+    setMessages(next)
+    setPanel(null)
+    setDrawerOpen(false)
+    setInput('')
+    inputRef.current?.focus()
+  }
+
+  const newChat = () => {
+    if (messages.length === 0) {
+      setDrawerOpen(false)
+      inputRef.current?.focus()
+      return
+    }
+    openChat(startNewChat(), [])
+  }
+
+  const selectChat = (id: string) => {
+    if (id === chatId) {
+      setDrawerOpen(false)
+      return
+    }
+    openChat(id, loadChat(id))
+  }
+
+  const removeChat = (id: string) => {
+    deleteChat(id)
+    if (id === chatId) {
+      abortRef.current?.abort()
+      const fresh = startNewChat()
+      setChatId(fresh)
+      setMessages([])
+      setPanel(null)
+    }
+    setChats(listChats())
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      void send(input)
+    }
+  }
+
+  const empty = messages.length === 0
+
+  return (
+    <main className={`chat-page${panel ? ' with-panel' : ''}`}>
+      <ChatSidebar
+        chats={chats}
+        currentId={chatId}
+        open={drawerOpen}
+        onSelect={selectChat}
+        onNew={newChat}
+        onDelete={removeChat}
+        onClose={() => setDrawerOpen(false)}
+      />
+
+      <div className="chat-main">
+        <div className="chat-toolbar">
+          <button
+            type="button"
+            className="chat-menu-btn"
+            aria-label="Show your chats"
+            aria-expanded={drawerOpen}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              strokeLinecap="round" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+            Chats
+          </button>
+        </div>
+
+        {empty && (
+          <section className="hero">
+            <h1>
+              <CityMark className="hero-star" />
+              <span className="hero-red">Crime</span>
+              <span className="hero-white">Chat</span>
+            </h1>
+            <p>
+              Ask about reported crime in New York City since <strong>2006</strong>, or about the forecasts. Each
+              answer shows the data and query behind it.
+            </p>
+            <div className="chat-examples">
+              {EXAMPLES.map((q) => (
+                <button key={q} type="button" className="chip chip-quiet" onClick={() => void send(q)}>
+                  {q}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <div className="chat-log" aria-live="polite">
+          {messages.map((m) =>
+            m.role === 'user' ? (
+              <div key={m.id} className="msg msg-user">
+                <p>{m.content}</p>
+              </div>
+            ) : (
+              <AssistantMessage
+                key={m.id}
+                message={m}
+                onExpand={setPanel}
+                onFeedback={(id, value) => patch(id, (x) => ({ ...x, feedback: value }))}
+              />
+            ),
+          )}
+          <div ref={listEndRef} />
+        </div>
+
+        <form
+          className="composer"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void send(input)
+          }}
+        >
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value.slice(0, MAX_CHARS))}
+            onKeyDown={onKeyDown}
+            placeholder="Ask about crime in NYC…"
+            rows={1}
+            maxLength={MAX_CHARS}
+            aria-label="Your question"
+            autoFocus
+          />
+          {busy ? (
+            <button type="button" className="send-btn" onClick={() => abortRef.current?.abort()}>
+              Stop
+            </button>
+          ) : (
+            <button type="submit" className="send-btn" disabled={!input.trim()}>
+              Ask
+            </button>
+          )}
+        </form>
+        <p className="chat-privacy">
+          {input.length > MAX_CHARS * 0.8 && (
+            <span>
+              {input.length}/{MAX_CHARS} ·{' '}
+            </span>
+          )}
+          AI can be wrong, please check the data and query. Questions are logged, so skip personal info.
+        </p>
+      </div>
+
+      {panel && <ChartPanel key={panel.id} message={panel} onClose={() => setPanel(null)} />}
+    </main>
+  )
+}

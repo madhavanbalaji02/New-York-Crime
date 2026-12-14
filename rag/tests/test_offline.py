@@ -1,0 +1,211 @@
+"""Offline unit tests: query guards, chart assembly, prompt templates, lookup query building."""
+
+
+import pytest
+
+from nyc_crime_rag import prompts
+from nyc_crime_rag.charts import build_chart
+from nyc_crime_rag.knowledge.lookup import direct_reference, lucene_query, rank
+from nyc_crime_rag.tools.forecast import studio_crime_type
+from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql, clean_sql
+
+CTX = {"today": "2026-12-08", "data_through": "2026-11-27", "data_through_year": 2026,
+       "latest_full_year": 2025, "window_start": "2021-01-01", "graph_ok": True}
+
+
+# ── Cypher guard ──
+@pytest.mark.parametrize("q", [
+    "MATCH (c:Crime) CREATE (x:Hack) RETURN c",
+    "MATCH (c:Crime) SET c.arrest = true RETURN c",
+    "MATCH (c:Crime) DETACH DELETE c RETURN 1",
+    "CALL dbms.components() YIELD name RETURN name",
+    "CALL apoc.load.json('http://x') YIELD value RETURN value",
+    "LOAD CSV FROM 'file:///x' AS r RETURN r",
+    "MATCH (c) RETURN c; MATCH (d) DELETE d",
+    "MATCH (c:Crime) WITH c CALL { WITH c DELETE c } IN TRANSACTIONS RETURN 1",
+    "MATCH (c:Crime)",  # no RETURN
+    # Neo4j 5 scoped subqueries are checked inside like any other query
+    "MATCH (c:Crime) CALL (c) { DETACH DELETE c } RETURN 1",
+    "WITH 1 AS x CALL (x) { CALL dbms.listConfig() YIELD name RETURN name } RETURN name",
+])
+def test_cypher_guard_rejects(q):
+    with pytest.raises(InvalidQuery):
+        check_cypher(q, 1000)
+
+
+def test_cypher_guard_allows_and_limits():
+    q = check_cypher("```cypher\nMATCH (c:Crime) WHERE c.description = 'Create Set' RETURN count(c) AS n;\n```", 1000)
+    assert q.endswith("LIMIT 1000") and "```" not in q
+    q2 = check_cypher("CALL db.index.vector.queryNodes('x', 3, $v) YIELD node RETURN node.id LIMIT 3", 1000)
+    assert q2.count("LIMIT") == 1
+    assert check_cypher("MATCH (c:Crime) CALL { WITH c RETURN c.year AS y } RETURN y LIMIT 5", 10)
+    scoped = "WITH date('2026-01-01') AS d CALL (d) { MATCH (c:Crime) WHERE c.date >= d RETURN count(c) AS n } RETURN n"
+    assert check_cypher(scoped, 10).endswith("LIMIT 10")
+
+
+# ── SQL guard ──
+@pytest.mark.parametrize("q", [
+    "DELETE FROM crime_incidents", "UPDATE x SET a = 1", "DROP TABLE x",
+    "SELECT 1; SELECT 2", "CREATE TABLE x (a int)", "SELECT * INTO newtab FROM crime_incidents",
+    "COPY crime_incidents TO '/tmp/x'",
+])
+def test_sql_guard_rejects(q):
+    with pytest.raises(InvalidQuery):
+        check_sql(q)
+
+
+def test_sql_guard_allows():
+    assert check_sql('WITH t AS (SELECT "YEAR" FROM "crime_incidents") SELECT count(*) FROM t;')
+    assert clean_sql("```sql\nSELECT 1\n```") == "SELECT 1"
+    assert clean_sql("INVALID_REQUEST") is None
+
+
+# ── charts ──
+ROWS = [{"month": m, "thefts": 100 + m} for m in range(1, 13)]
+
+
+def test_chart_built_from_real_columns():
+    spec = build_chart({"mark": "line", "x": "month", "y": "thefts", "title": "t"}, ["month", "thefts"], ROWS)
+    assert spec["data"]["values"] == ROWS and spec["encoding"]["x"]["type"] == "ordinal"
+
+
+@pytest.mark.parametrize("enc", [
+    {"mark": "line", "x": "month", "y": "invented"},  # unknown column
+    {"mark": "pie", "x": "month", "y": "thefts"},  # unknown mark
+    None,
+])
+def test_chart_dropped_when_invalid(enc):
+    assert build_chart(enc, ["month", "thefts"], ROWS) is None
+
+
+def test_no_chart_for_single_value():
+    assert build_chart({"mark": "bar", "x": "a", "y": "n"}, ["a", "n"], [{"a": "x", "n": 1}]) is None
+
+
+# ── prompts render (double-escaped braces) ──
+def test_prompts_render():
+    plan = prompts.PLAN_SYSTEM.format(**CTX)
+    assert "2026-11-27" in plan and "{" not in plan.replace("{}", "")
+    schema = prompts.GRAPH_SCHEMA.format(**CTX)
+    assert "(:Crime {id, datetime" in schema and "2021-01-01" in schema
+    assert "(:Neighborhood {id 'BK0101'" in schema and "Staten Island" in schema
+    cy = prompts.CYPHER_SYSTEM.format(schema=schema)
+    assert "(:Precinct {id: 75})" in cy and "{{" not in cy
+    ans = prompts.ANSWER_SYSTEM.format(data_through="2026-11-27", wants_chart="auto")
+    meta = ans.split(prompts.META_MARKER + " followed by ONE line of JSON:\n")[1]
+    assert meta.startswith('{"chart": null or {"mark"') and "{{" not in ans
+    assert prompts.SQL_SYSTEM_PROMPT.startswith("You are a PostgreSQL expert.")
+
+
+# ── lookup / forecast helpers ──
+@pytest.mark.parametrize("text,label,params", [
+    ("75th precinct", "Precinct", {"id": 75}),
+    ("the 1st Precinct", "Precinct", {"id": 1}),
+    ("precinct #114", "Precinct", {"id": 114}),
+    ("pct 40", "Precinct", {"id": 40}),
+    ("Council District 33", "CouncilDistrict", {"id": 33}),
+    ("district 3", "CouncilDistrict", {"id": 3}),
+    ("bk0101", "Neighborhood", {"id": "BK0101"}),
+    ("The Bronx", "Borough", {"name": "Bronx"}),
+    ("Kings County", "Borough", {"name": "Brooklyn"}),
+    ("staten  island", "Borough", {"name": "Staten Island"}),
+])
+def test_direct_references(text, label, params):
+    got = direct_reference(text)
+    assert got is not None and got[0] == label and got[2] == params
+
+
+def test_lookup_helpers():
+    assert lucene_query("willamsburg") == '"willamsburg"^4 OR (willamsburg~1)'
+    assert direct_reference("Greenpoint") is None
+    assert direct_reference("Brooklyn Heights") is None  # a neighborhood, not the borough
+    # "Midtown South" matches a precinct name exactly and a neighborhood partly: the
+    # neighborhood is preferred unless it is a weak hit.
+    rows = [{"label": "Precinct", "id": 14, "name": "Midtown South Precinct", "score": 8.9},
+            {"label": "Neighborhood", "id": "MN0501",
+             "name": "Midtown South-Flatiron-Union Square", "score": 5.1}]
+    res = rank(rows)
+    assert res["primary"]["profile_id"] == "neighborhood:MN0501"
+    assert [c["label"] for c in res["candidates"]] == ["Precinct", "Neighborhood"]
+    weak = [rows[0], {**rows[1], "score": 1.0}]
+    assert rank(weak)["primary"]["profile_id"] == "precinct:14"
+    assert studio_crime_type("Motor Vehicle Theft") == "Motor Vehicle Theft"
+    assert studio_crime_type("Violent") == "violent_count"
+
+
+def test_forecast_scope():
+    from nyc_crime_rag.tools.forecast import _scope
+    assert _scope(None, "x") == ("neighborhood", "", {})
+    assert _scope({"area_type": "precinct", "id": 75}, "x") == (
+        "precinct", "AND x = %(aid)s", {"aid": "75"})
+    assert _scope({"area_type": "borough", "id": "Staten Island"}, "x") == (
+        "neighborhood", "AND x LIKE %(prefix)s", {"prefix": "SI%"})
+
+
+def test_knowledge_files_are_consistent():
+    """Examples have unique ids, aliases point at NTA names, the testset's ids are well formed."""
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from nyc_crime_rag.knowledge.build import load_examples
+
+    here = Path(prompts.__file__).parent.parent / "knowledge"
+    examples = load_examples()
+    assert len(examples) >= 25
+    for e in examples:
+        assert "Ward" not in e["cypher"] and "CommunityArea" not in e["cypher"]
+    aliases = yaml.safe_load((here / "aliases.yaml").read_text())
+    assert all(isinstance(v, list) and v for v in aliases.values())
+    glossary_ids = {g["id"] for g in yaml.safe_load((here / "glossary.yaml").read_text())}
+    example_ids = {e["id"] for e in examples}
+    for case in json.loads((here / "retrieval_testset.json").read_text()):
+        if case["label"] == "GlossaryEntry":
+            assert set(case["expect"]) <= glossary_ids, case
+        elif case["label"] == "ExampleQuery":
+            assert set(case["expect"]) <= example_ids, case
+        else:
+            assert all(e.split(":")[0] in {"neighborhood", "precinct", "council_district",
+                                           "borough"} for e in case["expect"]), case
+
+
+@pytest.mark.asyncio
+async def test_arrest_questions_route_to_sql():
+    from nyc_crime_rag import agent
+
+    plan = {"intent": "data", "places": [], "about_arrests": True, "time_start": "2024-01-01"}
+    out = await agent.route_node({"plan": plan, "context": CTX})
+    assert out["route"] == "sql"
+    out = await agent.route_node({"plan": {**plan, "about_arrests": False}, "context": CTX})
+    assert out["route"] == "graph"
+
+
+# ── exact summary (the LLM once summed a 12-month series to 735 instead of 638) ──
+def test_summary_is_exact():
+    from nyc_crime_rag.agent import summarize
+    counts = [45, 39, 38, 59, 66, 73, 62, 59, 48, 54, 56, 39]
+    rows = [{"month": i + 1, "homicides": n} for i, n in enumerate(counts)]
+    s = summarize(["month", "homicides"], rows)
+    assert s["homicides"]["total"] == 638 and s["homicides"]["max"] == 73
+    assert s["homicides"]["max_at"] == 6 and s["homicides"]["min_at"] == 3
+    gappy = [r for r in rows if r["month"] != 9]
+    assert summarize(["month", "homicides"], gappy)["months_with_zero"] == [9]
+    named = [{"area": "Greenpoint", "n": 353}, {"area": "Williamsburg", "n": 229}]
+    assert summarize(["area", "n"], named)["n"]["max_at"] == "Greenpoint"
+
+
+def test_summary_average_counts_zero_months():
+    from nyc_crime_rag.agent import summarize
+    rows = [{"month": m, "homicides": 4} for m in range(1, 13) if m != 9]  # 11 rows, total 44
+    s = summarize(["month", "homicides"], rows)
+    assert s["homicides"]["average"] == round(44 / 12, 2)
+    assert s["homicides"]["min"] == 0 and s["homicides"]["min_at"] == [9]
+
+
+def test_month_axis_names_and_safe_types():
+    spec = build_chart({"mark": "line", "x": "month", "y": "thefts"}, ["month", "thefts"], ROWS)
+    assert spec["encoding"]["x"]["axis"]["labelAngle"] == 0 and "Jan" in spec["encoding"]["x"]["axis"]["labelExpr"]
+    # month given as temporal must not crash
+    assert build_chart({"mark": "line", "x": "month", "y": "thefts", "x_type": "temporal"},
+                       ["month", "thefts"], ROWS) is not None

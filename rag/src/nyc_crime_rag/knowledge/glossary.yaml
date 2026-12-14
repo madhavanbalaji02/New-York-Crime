@@ -1,0 +1,187 @@
+# Glossary for the knowledge agent: definitions and data caveats the answers must respect.
+# Placeholders filled at build time from the live graph: {window_start}, {latest_date},
+# {latest_full_year}, {categories}.
+# Keep entries factual and short; each is embedded and retrieved on its own.
+
+- id: data_source
+  title: Where the crime data comes from
+  text: >-
+    The data is the NYPD's public complaint data on NYC Open Data: "NYPD Complaint Data
+    Historic" (2006 to the end of the last full year) plus "NYPD Complaint Data Current (Year To
+    Date)". Each record is a valid felony, misdemeanor or violation complaint reported to the
+    NYPD, not an arrest or a conviction. Arrests come from a separate dataset, "NYPD Arrests
+    Data". Locations are approximate (snapped to the middle of the block or an intersection).
+
+- id: reported_not_actual
+  title: Reported crime is not all crime
+  text: >-
+    The data only contains crimes that were reported to and recorded by the NYPD. Unreported
+    crime is missing, and changes over time can reflect changes in reporting or policing as
+    well as real changes in crime.
+
+- id: data_lag
+  title: Data lag and the latest available date
+  text: >-
+    The NYPD publishes complaint data quarterly, so the newest data is usually one to four
+    months old; it currently runs through {latest_date}. Questions about "recent", "last week"
+    or "the last 30 days" are answered relative to that latest data date, not today's date. The
+    current year is year-to-date only, so it must not be compared with full years without
+    saying so.
+
+- id: graph_window
+  title: Which years the graph covers, and older questions
+  text: >-
+    The graph database holds the last five full calendar years plus the current year to date:
+    {window_start} onward. Questions about any period before {window_start} are answered from
+    the full SQL table instead, which goes back to 2006. The most recent full year is
+    {latest_full_year}.
+
+- id: crime_categories
+  title: Crime categories used here
+  text: >-
+    Each crime type belongs to exactly one category in this project's taxonomy: {categories}.
+    The categories are this project's grouping of the NYPD offense codes, not an official NYPD
+    classification.
+
+- id: crime_types
+  title: Crime types (offense descriptions)
+  text: >-
+    The crime type is the NYPD's offense description for the complaint's three-digit offense
+    code (KY_CD), cleaned to Title Case (for example Petit Larceny, Grand Larceny, Felony
+    Assault, Harassment, Robbery). A complaint is classified by its most serious offense. The
+    description field adds detail within a type (the penal law description, for example
+    "Larceny,Petit From Store-Shoplifting").
+
+- id: larceny
+  title: Petit larceny versus grand larceny
+  text: >-
+    Both are thefts. In New York, petit larceny is a misdemeanor (generally property worth
+    $1,000 or less) and grand larceny is a felony (more than $1,000, or certain property such
+    as a credit card or a firearm regardless of value). Theft of a car is counted separately as
+    Motor Vehicle Theft (grand larceny of a motor vehicle).
+
+- id: assault_types
+  title: Felony assault, misdemeanor assault and harassment
+  text: >-
+    Felony Assault covers assaults causing serious injury or involving a weapon. Misdemeanor
+    Assault (the NYPD's "Assault 3 & related offenses") covers assaults causing lesser injury.
+    Harassment (a violation) covers striking, shoving or threatening without injury and is one
+    of the most common complaint types.
+
+- id: law_category
+  title: Felony, misdemeanor and violation
+  text: >-
+    Every complaint has a level of offense: Felony (the most serious), Misdemeanor, or
+    Violation (a minor offense that is not a crime under New York law, for example harassment
+    in the second degree). Arrest records also use Infraction.
+
+- id: completed
+  title: Completed versus attempted
+  text: >-
+    Each complaint records whether the crime was completed or only attempted (for example an
+    attempted robbery). Counts include both unless a question asks otherwise.
+
+- id: arrests_vs_complaints
+  title: Arrests per 100 complaints
+  text: >-
+    NYPD complaint records have no arrest flag, so the share of incidents that led to an arrest
+    cannot be computed. The analytics page and the assistant compare arrest records with
+    complaint records of the same crime type in the same years instead: arrests per 100
+    complaints. It is a ratio of two separate counts, not a clearance rate. It can exceed 100
+    for offenses that mostly come to light through an arrest, such as drugs, weapons and
+    trespass.
+
+- id: jurisdiction
+  title: Jurisdiction, premises and location
+  text: >-
+    Jurisdiction says which part of the NYPD handled the complaint, stored in upper case:
+    'N.Y. POLICE DEPT' (patrol), 'N.Y. HOUSING POLICE' (public housing), 'N.Y. TRANSIT POLICE'
+    (the subway), or another agency. Premises describes the type of place (for example
+    'STREET', 'RESIDENCE - APT. HOUSE', 'TRANSIT - NYC SUBWAY', 'CHAIN STORE') and location of
+    occurrence whether it was inside, outside, in front of or at the rear of it.
+
+- id: withheld_locations
+  title: Crimes with no location
+  text: >-
+    To protect victims, the NYPD does not publish locations for rape and some other sex crimes
+    and for some other sensitive complaints, so these are counted citywide but not in any
+    neighborhood, precinct or council district. Area totals therefore add up to slightly less
+    than the citywide total.
+
+- id: midnight_artifact
+  title: Why midnight can look busy
+  text: >-
+    Complaints whose exact time is unknown tend to be recorded at 00:00, so hour 0 is
+    inflated. Hour-of-day patterns should mention this instead of reporting a midnight crime
+    peak. When the start date of a complaint is missing, this project uses the report date.
+
+- id: first_of_month_artifact
+  title: Why the 1st of the month and January 1st can look busier
+  text: >-
+    Complaints with an unknown exact date are often recorded on the 1st of the month (or
+    January 1st), for example frauds and identity thefts discovered later. Such peaks are a
+    recording artifact, not a real surge.
+
+- id: date_range
+  title: Which dates are included
+  text: >-
+    Complaints are dated by when the crime began. Only crimes that began on or after
+    2006-01-01 are included, so complaints reported in 2006 or later about older crimes are
+    left out.
+
+- id: neighborhoods
+  title: Neighborhoods (NTAs)
+  text: >-
+    Neighborhoods here are the city's 262 Neighborhood Tabulation Areas (2020 NTAs), the
+    Department of City Planning's standard neighborhood geography, identified by codes such as
+    BK0101 (Greenpoint). Some NTAs are parks, cemeteries, airports or islands with few
+    residents. The NYPD data has no neighborhood field; each complaint was placed in an NTA
+    from its coordinates.
+
+- id: precincts
+  title: NYPD precincts
+  text: >-
+    The NYPD has 78 patrol precincts, numbered 1 to 123 (not consecutively), plus the 116th
+    precinct in southeast Queens, created in 2024 from part of the 105th. Precincts are the
+    NYPD's own geography and each complaint records one. Precinct numbers indicate the borough:
+    1-34 Manhattan, 40-52 Bronx, 60-94 Brooklyn, 100-116 Queens, 120-123 Staten Island.
+
+- id: council_districts
+  title: City Council districts
+  text: >-
+    New York City has 51 City Council districts, each represented by a council member.
+    Boundaries were redrawn after the 2020 census (the current map took effect in 2023), and
+    this project assigns every complaint, including older ones, to the current district map
+    from its coordinates.
+
+- id: boroughs
+  title: Boroughs
+  text: >-
+    New York City has five boroughs: Manhattan, the Bronx, Brooklyn, Queens and Staten Island
+    (each also a county: New York, Bronx, Kings, Queens and Richmond). Every complaint records
+    its borough.
+
+- id: neighbouring_areas
+  title: Neighbouring areas
+  text: >-
+    Two areas of the same kind (neighborhoods, precincts or council districts) count as
+    neighbours when their boundaries run together for at least about 30 metres, computed from
+    the city's official boundary maps. Areas separated by water are not neighbours.
+
+- id: counts_not_rates
+  title: Counts, not per-capita rates
+  text: >-
+    The database has no population figures, so it gives crime counts, not crime rates.
+    Comparing raw counts favours small or sparsely populated areas and penalises busy commercial
+    areas such as Midtown, so "safest area" questions should be answered with that caveat
+    rather than a ranking presented as safety.
+
+- id: forecasts
+  title: Crime forecasts
+  text: >-
+    Two machine-learning forecasts are available. One predicts the total number of complaints
+    per day for each neighborhood, precinct and council district, running from the latest data
+    date to about a week past today (the days after the latest data are forecast too, because
+    the NYPD publishes quarterly). The other predicts counts per crime type for each area, with
+    a likely range. Forecasts are estimates learned from past patterns, not certainties, and
+    individual small-area days are noisy.
