@@ -28,7 +28,14 @@ from nyc_crime_rag.knowledge.lookup import _match as _lookup_match
 from nyc_crime_rag.knowledge.lookup import aresolve_place
 from nyc_crime_rag.tools import forecast, postgres, retrieval
 from nyc_crime_rag.tools import places as place_tools
-from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql, clean_sql
+from nyc_crime_rag.tools.guards import (
+    INCIDENT_TABLES,
+    InvalidQuery,
+    check_cypher,
+    check_sql,
+    clean_sql,
+    strip_locations,
+)
 from nyc_crime_rag.tools.neo4j_mcp import CypherError, GraphUnavailable, read_cypher
 
 log = logging.getLogger(__name__)
@@ -345,6 +352,9 @@ async def graph_analyst(state: State) -> dict:
             log.warning("graph unavailable; falling back to SQL")
             return {"fallback": True, **got}
         columns = list(rows[0].keys()) if rows else []
+        columns, rows, stripped = strip_locations(columns, rows)
+        if stripped:
+            log.warning("cypher result: removed incident locations")
         truncated = len(rows) >= s.max_result_rows
         return {**got, "language": "cypher", "query": cypher, "columns": columns,
                 "rows": rows[: s.max_result_rows], "truncated": truncated,
@@ -400,6 +410,10 @@ async def sql_analyst(state: State) -> dict:
         try:
             async with postgres.connection() as conn:
                 columns, rows, truncated = await postgres.fetch(conn, sql)
+            if INCIDENT_TABLES.search(sql):
+                columns, rows, stripped = strip_locations(columns, rows)
+                if stripped:
+                    log.warning("sql result: removed incident locations")
         except Exception as exc:  # noqa: BLE001 - e.g. statement_timeout
             return {**got, "language": "sql", "query": sql, "attempts": attempt,
                     "error": str(exc)[:500], "outcome": "query_error"}

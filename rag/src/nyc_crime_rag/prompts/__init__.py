@@ -140,6 +140,8 @@ Rules:
 - Counts only: there is no population data, so never compute per-capita rates.
 - There is no arrest data in the graph; never invent an arrest property.
 - Read-only: never CREATE, MERGE, SET, DELETE, REMOVE, DROP or CALL procedures.
+- Never RETURN c.latitude / c.longitude or whole Crime nodes: the locations of individual
+  crimes are not shared. Return counts by area or time (you may filter on coordinates).
 - Reply with ONLY the Cypher query: no explanation, no markdown fences."""
 
 # ── ③ answer ─────────────────────────────────────────────────────────────────────────────
