@@ -39,6 +39,7 @@ class Transcript:
     queries: list[dict] = field(default_factory=list)  # {"language": ..., "text": ...}
     error: str | None = None
     seconds: float = 0.0
+    models: list[str] = field(default_factory=list)  # which Groq models wrote the answer
 
 
 @dataclass

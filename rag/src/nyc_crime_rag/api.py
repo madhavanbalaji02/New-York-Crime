@@ -126,6 +126,8 @@ async def _run_turn(req: ChatRequest, message: str, queue: asyncio.Queue) -> Non
     final: dict = {}
     outcome = "error"
     trace_id = None
+    models: list[str] = []
+    llm.models_used.set(models)
     with lf.start_as_current_observation(name="chat", as_type="agent",
                                          input={"message": message}) as root, \
             propagate_attributes(session_id=req.thread_id, user_id=req.user_id,
@@ -157,7 +159,8 @@ async def _run_turn(req: ChatRequest, message: str, queue: asyncio.Queue) -> Non
             root.update(
                 output={"answer": final.get("answer"), "outcome": outcome},
                 metadata={"outcome": outcome, "route": route,
-                          "attempts": final.get("attempts"), "language": final.get("language")},
+                          "attempts": final.get("attempts"), "language": final.get("language"),
+                          "models": models},
                 level="DEFAULT" if outcome in ("answered", "off_topic") else "WARNING",
                 status_message=final.get("error"),
             )
@@ -170,7 +173,7 @@ async def _run_turn(req: ChatRequest, message: str, queue: asyncio.Queue) -> Non
                 pass
     await queue.put({"event": "done", "data": {
         "trace_id": trace_id if trace_id and _TRACE_ID.match(trace_id) else None,
-        "outcome": outcome,
+        "outcome": outcome, "models": models,
         "data_through": (final.get("context") or {}).get("data_through")}})
     await queue.put(None)
     with contextlib.suppress(Exception):

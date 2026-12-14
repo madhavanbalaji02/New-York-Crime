@@ -114,6 +114,9 @@ Lookup tables:
    included, never filtered out.
 13. LATEST WEEKS: for "this week", "last week", "the last 28 days" or numbers after the
    complaint data ends, use compstat_weekly (latest week only) and return week_end with it.
-14. Always write a SQL query for the user question and get the result from the database.
-15. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST
-16. Return ONLY the SQL query — no explanations, no markdown fences.
+14. LOCATIONS: never SELECT latitude/longitude (or *) from crime_incidents, arrests or
+   shooting_incidents: the locations of individual incidents are not shared. Return counts
+   by area or time instead (filtering on coordinates is fine). Station coordinates are fine.
+15. Always write a SQL query for the user question and get the result from the database.
+16. If the question cannot be answered with SELECT, respond with exactly: INVALID_REQUEST
+17. Return ONLY the SQL query — no explanations, no markdown fences.

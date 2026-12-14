@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import logging
 import re
+import string
 import time
 from typing import Any, Literal, TypedDict
 
@@ -23,22 +24,40 @@ from pydantic import BaseModel, Field
 from nyc_crime_rag import llm, prompts
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.config import settings, today_ny, window_start
+from nyc_crime_rag.knowledge.lookup import _match as _lookup_match
 from nyc_crime_rag.knowledge.lookup import aresolve_place
 from nyc_crime_rag.tools import forecast, postgres, retrieval
-from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql, clean_sql
+from nyc_crime_rag.tools import places as place_tools
+from nyc_crime_rag.tools.guards import (
+    INCIDENT_TABLES,
+    InvalidQuery,
+    check_cypher,
+    check_sql,
+    clean_sql,
+    strip_locations,
+)
 from nyc_crime_rag.tools.neo4j_mcp import CypherError, GraphUnavailable, read_cypher
 
 log = logging.getLogger(__name__)
+# Shootings are their own dataset (shooting_incidents, SQL only). Complaints have no shooting
+# type, and the closest ones (Dangerous Weapons, Felony Assault) count something else, so a
+# question about shootings or people shot always goes to that table, whatever the planner said.
+_SHOOTING = re.compile(r"\bshoot|\bshot\b|\bgunfire\b|\bgunshot", re.IGNORECASE)
+# The planner sometimes says "no chart" unprompted (gpt-oss-20b did); honour it only when the
+# message actually asks for no chart.
+_NO_CHART = re.compile(r"\b(no|without( a| any)?|skip( the)?|don'?t (show|need|want)( a| the)?)"
+                       r"\s+(chart|graph|plot|visual)", re.IGNORECASE)
 # Neo4j's wording when a query outlasts the transaction time limit.
 _TIMED_OUT = re.compile(r"time ?out|timed out|terminated", re.IGNORECASE)
 
-Intent = Literal["data", "forecast", "definition", "greeting", "off_topic"]
+Intent = Literal["data", "forecast", "visit", "definition", "greeting", "off_topic"]
 
 
 class Plan(BaseModel):
     standalone_question: str
     intent: Intent
     places: list[str] = Field(default_factory=list)
+    buildings: list[str] = Field(default_factory=list)
     time_start: str | None = None
     time_end: str | None = None
     crime_types: list[str] = Field(default_factory=list)
@@ -67,7 +86,7 @@ class State(TypedDict, total=False):
     turns: list[Turn]
     # per run
     plan: dict
-    route: str  # graph | sql | forecast | knowledge | none
+    route: str  # graph | sql | forecast | visit | knowledge | none
     places: list[dict]  # resolve_place results
     unresolved_places: list[str]
     context: dict  # data_through, window_start, ...
@@ -85,6 +104,7 @@ class State(TypedDict, total=False):
     answer: str
     chart: dict | None
     fallback: bool
+    visit: dict | None  # visit route: the place, its areas, the day's forecast, nearby types
 
 
 def emit(event: str, data: Any) -> None:
@@ -143,13 +163,19 @@ async def plan_node(state: State) -> dict:
            f"Latest message: {state['message']}"
     model = llm.chat_model("low").with_structured_output(Plan, method="json_schema", strict=True)
     plan: Plan = await llm.invoke(model, [SystemMessage(system), HumanMessage(user)])
+    if plan.wants_chart == "no" and not _NO_CHART.search(state["message"]):
+        plan.wants_chart = "auto"
+    if plan.intent == "data" and not plan.other_dataset and (
+            _SHOOTING.search(plan.standalone_question) or _SHOOTING.search(state["message"])):
+        log.info("shooting question: routed to the shootings table")
+        plan.other_dataset = True
     return {
         "plan": plan.model_dump(), "context": ctx,
         # reset per-run fields (the checkpointer keeps the previous run's values)
         "places": [], "unresolved_places": [], "examples": [], "glossary": [], "profiles": [],
         "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
         "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
-        "fallback": False,
+        "fallback": False, "visit": None,
     }
 
 
@@ -178,6 +204,18 @@ async def route_node(state: State) -> dict:
                 places.append({"mentioned": name, **res})
             else:
                 unresolved.append(name)
+    if intent != "off_topic":
+        # Buildings, venues and addresses: geocoded to a point, then placed in its areas. A
+        # place name the area lookup couldn't resolve is tried as a building too: the planner
+        # doesn't always file "One Trade Center" under buildings.
+        tries = list(dict.fromkeys(plan.get("buildings", [])[:2] + unresolved))
+        unresolved = [u for u in unresolved if u not in tries]
+        for name in tries:
+            hit = await _locate_building(name)
+            if hit:
+                places.append(hit)
+            else:
+                unresolved.append(name)
     if intent == "off_topic" and places:
         # Safety net: the planner sometimes reads an NYC neighborhood as somewhere else
         # ("Jamaica" -> the country). A mentioned place that resolves to an NYC area means it's
@@ -192,6 +230,8 @@ async def route_node(state: State) -> dict:
         route = "knowledge"
     elif intent == "forecast":
         route = "forecast"
+    elif intent == "visit":
+        route = "visit"
     elif (plan.get("about_arrests") or plan.get("about_people") or plan.get("other_dataset")
           or _before_window(plan, ctx) or not ctx.get("graph_ok", True)):
         # Pre-window: the WHOLE question goes to SQL (design decision). Arrests, shootings,
@@ -203,9 +243,30 @@ async def route_node(state: State) -> dict:
     return {"route": route, "places": places, "unresolved_places": unresolved, "plan": plan}
 
 
+async def _locate_building(name: str) -> dict | None:
+    """A building / address -> a resolved place whose primary is its neighborhood (so the
+    analysts can filter on it), with the point and its precinct kept for the visit route."""
+    try:
+        hit = await place_tools.geocode(name)
+        if not hit:
+            return None
+        profile = await place_tools.locate(hit["lat"], hit["lon"])
+    except place_tools.PlaceServiceUnavailable:
+        return None
+    primary = place_tools.neighborhood_match(profile)
+    if not primary:
+        return None
+    pct = profile.get("precinct")
+    candidates = [primary] + ([_lookup_match("Precinct", int(pct["id"]), pct["name"], 1.0)]
+                              if pct else [])
+    return {"mentioned": name, "primary": primary, "candidates": candidates,
+            "point": {"label": string.capwords(hit["label"].split(",")[0]), "lat": hit["lat"],
+                      "lon": hit["lon"]}}
+
+
 def after_route(state: State) -> str:
     return {"graph": "graph_analyst", "sql": "sql_analyst", "forecast": "forecast_analyst",
-            "knowledge": "knowledge", "none": "answer"}[state["route"]]
+            "visit": "visit_analyst", "knowledge": "knowledge", "none": "answer"}[state["route"]]
 
 
 # ── shared retrieval ─────────────────────────────────────────────────────────────────────
@@ -235,6 +296,10 @@ def _places_text(places: list[dict], unresolved: list[str]) -> str:
                 "council_district": "council district", "borough": "borough"}
         line = (f'- "{p["mentioned"]}" -> {kind[prim["area_type"]]} '
                 f'{prim["name"]!r} (id {prim["id"]}, label {prim["label"]})')
+        if p.get("point"):
+            line = (f'- "{p["mentioned"]}" -> the building/address {p["point"]["label"]!r}, '
+                    f'which lies in {kind[prim["area_type"]]} {prim["name"]!r} (id {prim["id"]}, '
+                    f'label {prim["label"]}); use that area for counts and say so')
         others = [c for c in p["candidates"] if c["profile_id"] != prim["profile_id"]]
         if others:
             line += "; also matches " + ", ".join(
@@ -287,6 +352,9 @@ async def graph_analyst(state: State) -> dict:
             log.warning("graph unavailable; falling back to SQL")
             return {"fallback": True, **got}
         columns = list(rows[0].keys()) if rows else []
+        columns, rows, stripped = strip_locations(columns, rows)
+        if stripped:
+            log.warning("cypher result: removed incident locations")
         truncated = len(rows) >= s.max_result_rows
         return {**got, "language": "cypher", "query": cypher, "columns": columns,
                 "rows": rows[: s.max_result_rows], "truncated": truncated,
@@ -342,6 +410,10 @@ async def sql_analyst(state: State) -> dict:
         try:
             async with postgres.connection() as conn:
                 columns, rows, truncated = await postgres.fetch(conn, sql)
+            if INCIDENT_TABLES.search(sql):
+                columns, rows, stripped = strip_locations(columns, rows)
+                if stripped:
+                    log.warning("sql result: removed incident locations")
         except Exception as exc:  # noqa: BLE001 - e.g. statement_timeout
             return {**got, "language": "sql", "query": sql, "attempts": attempt,
                     "error": str(exc)[:500], "outcome": "query_error"}
@@ -383,6 +455,81 @@ async def forecast_analyst(state: State) -> dict:
             "outcome": "answered" if start <= end else "no_valid_query",
             "error": None if start <= end else f"no forecasts for that period (available "
                                                f"{first}..{last})"}
+
+
+# ── visit: when to go somewhere ──────────────────────────────────────────────────────────
+
+
+async def visit_analyst(state: State) -> dict:
+    """"Best time to go to <building / place> on <date>": reported crime by hour around the
+    building (or across the area), for that weekday, over the latest years of data, plus the
+    area's forecast for that day."""
+    emit("status", {"step": "locating"})
+    plan, ctx = state["plan"], state["context"]
+    today = today_ny()
+    try:
+        day = (dt.date.fromisoformat(plan["time_start"]) if plan.get("time_start")
+               else today + dt.timedelta(days=1))
+    except ValueError:
+        day = today + dt.timedelta(days=1)
+    found = state.get("places", [])
+    place = next((p for p in found if p.get("point")), None) or (found[0] if found else None)
+    if not place:
+        return {"outcome": "no_valid_query", "attempts": 0,
+                "error": "could not find that place in New York City; try a street address, "
+                         "a building name or a neighborhood"}
+    area, point = place["primary"], place.get("point")
+    data_through = dt.date.fromisoformat(str(ctx["data_through"]))
+    start, end = place_tools.window(data_through)
+    try:
+        columns, rows, top, query = await place_tools.crime_by_hour(
+            day, start, end, lat=point and point["lat"], lon=point and point["lon"],
+            area=None if point else area)
+    except Exception as exc:  # noqa: BLE001 - a failed lookup is a failed answer, not a crash
+        log.warning("visit query failed: %s", exc)
+        return {"outcome": "query_error", "attempts": 1, "error": "the crime lookup failed"}
+    first, last = await forecast.forecast_coverage()
+    week, for_day = [], None
+    if first <= day <= last:
+        lo, hi = max(first, day - dt.timedelta(days=3)), min(last, day + dt.timedelta(days=3))
+        _, week, _ = await forecast.total_forecast(area, lo, hi)
+        for_day = next((r for r in week if r["date"] == day.isoformat()), None)
+    pct = next((c for c in place["candidates"] if c["area_type"] == "precinct"), None)
+    visit = {
+        "place": point["label"] if point else area["name"],
+        "scope": (f"reported crimes within {place_tools.RADIUS_M} m of it" if point
+                  else f"reported crimes across the whole {area['area_type'].replace('_', ' ')}"),
+        "in_area": f"{area['name']} ({area['area_type'].replace('_', ' ')})",
+        "precinct": pct["name"] if pct else None,
+        "day": f"{day.strftime('%A')} {day.isoformat()}",
+        "hours_from": f"{start} to {data_through} ({place_tools.YEARS} years; reports with an "
+                      "unknown time, recorded as midnight, are left out)",
+        "top_crime_types_there": top,
+        "forecast_covers": (f"the whole {area['name']} "
+                            f"{area['area_type'].replace('_', ' ')}, not just around the place"),
+        "area_forecast_for_day": for_day,
+        "area_forecast_compared": _compare_day(for_day, week),
+        "area_forecast_nearby_days": week,
+        "forecasts_available": f"{first} to {last}",
+    }
+    return {"language": "sql", "query": query, "columns": columns, "rows": rows,
+            "truncated": False, "attempts": 1, "outcome": "answered", "error": None,
+            "visit": visit}
+
+
+def _compare_day(for_day: dict | None, week: list[dict]) -> str | None:
+    """The day's forecast against the nearby days, computed here so the answer can't misread
+    a middling day as a high one."""
+    others = [r["predicted_crimes"] for r in week if for_day and r["date"] != for_day["date"]]
+    if not for_day or not others:
+        return None
+    v = float(for_day["predicted_crimes"])
+    avg = sum(float(o) for o in others) / len(others)
+    higher = sum(float(o) > v for o in others)
+    rel = ("about the same as" if abs(v - avg) < 0.05 * avg
+           else "above" if v > avg else "below")
+    return (f"{v:g} predicted, {rel} the {len(others)} nearby days' average of {avg:.1f}; "
+            f"{higher} of those {len(others)} days are predicted higher")
 
 
 # ── knowledge (definitions) ──────────────────────────────────────────────────────────────
@@ -473,6 +620,9 @@ def _answer_input(state: State) -> str:
         parts.append("Relevant notes:\n" + "\n".join(f"- {g['text']}" for g in state["glossary"]))
     if state.get("profiles"):
         parts.append("Area profiles:\n" + "\n".join(f"- {p['text']}" for p in state["profiles"]))
+    if plan["intent"] == "visit" and state.get("visit"):
+        parts.append("Visit lookup:\n" + json.dumps(state["visit"], default=str))
+        parts.append(prompts.VISIT_INSTRUCTIONS)
     if plan["intent"] == "off_topic":
         parts.append("This is outside what the assistant can answer: explain in one or two "
                      "sentences that it answers questions about reported crime in New York "
@@ -518,7 +668,12 @@ async def answer(state: State) -> dict:
             meta = {}
     chart = None
     if plan.get("wants_chart") != "no" and state.get("outcome") == "answered":
-        chart = build_chart(meta.get("chart") if isinstance(meta, dict) else None, columns, rows)
+        spec = meta.get("chart") if isinstance(meta, dict) else None
+        if state.get("route") == "visit" and len(columns) > 1:
+            # Always the hourly bars for that weekday: the point of a "when to go" answer.
+            spec = {"mark": "bar", "x": "hour", "y": columns[1], "x_type": "ordinal",
+                    "title": f"Reported crimes by hour on {columns[1].removeprefix('crimes_on_')}"}
+        chart = build_chart(spec, columns, rows)
     if chart:
         emit("chart", chart)
 
@@ -543,13 +698,14 @@ def build_graph(checkpointer=None):
     g.add_node("graph_analyst", graph_analyst)
     g.add_node("sql_analyst", sql_analyst)
     g.add_node("forecast_analyst", forecast_analyst)
+    g.add_node("visit_analyst", visit_analyst)
     g.add_node("knowledge", knowledge)
     g.add_node("answer", answer)
     g.add_edge(START, "plan")
     g.add_edge("plan", "route")
     g.add_conditional_edges("route", after_route)
     g.add_conditional_edges("graph_analyst", after_graph)
-    for node in ("sql_analyst", "forecast_analyst", "knowledge"):
+    for node in ("sql_analyst", "forecast_analyst", "visit_analyst", "knowledge"):
         g.add_edge(node, "answer")
     g.add_edge("answer", END)
     return g.compile(checkpointer=checkpointer)

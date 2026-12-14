@@ -1,10 +1,11 @@
 """Offline unit tests: query guards, chart assembly, prompt templates, lookup query building."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from nyc_crime_rag import prompts
+from nyc_crime_rag import agent, prompts
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.knowledge.lookup import direct_reference, lucene_query, rank
 from nyc_crime_rag.tools.forecast import studio_crime_type
@@ -287,3 +288,48 @@ async def test_a_graph_timeout_falls_back_to_sql(monkeypatch):
     result = await agent.graph_analyst(state)
     assert result["fallback"] is True
     assert calls["queries"] == 1  # no point retrying a query that ran out of time
+
+
+@pytest.mark.parametrize("text,hit", [
+    ("How many shooting incidents were there in NYC in 2024?", True),
+    ("How many people were shot in the Bronx in 2023?", True),
+    ("Shootings by borough", True),
+    ("gunshot victims in Harlem", True),
+    ("How many weapons possession complaints in 2024?", False),
+    ("Take a screenshot of robberies", False),
+])
+def test_shooting_questions_are_recognised(text, hit):
+    assert bool(agent._SHOOTING.search(text)) is hit
+
+
+def test_planner_shooting_miss_is_corrected(monkeypatch):
+    """A planner that reads "shooting incidents" as a crime type (gpt-oss-20b did: it counted
+    9,164 Dangerous Weapons complaints) is overruled: the question goes to the shootings table."""
+    import asyncio
+
+    async def fake_ctx():
+        return {"today": "2026-12-14", "data_through": "2026-09-30", "data_through_year": 2026,
+                "latest_full_year": 2025, "window_start": "2022-01-01"}
+
+    async def fake_invoke(model, messages):
+        return agent.Plan(standalone_question="How many shooting incidents were there in 2024?",
+                          intent="data", crime_types=["Dangerous Weapons"])
+
+    monkeypatch.setattr(agent, "emit", lambda *a: None)
+    monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(history_turns=4))
+    monkeypatch.setattr(agent, "data_context", fake_ctx)
+    monkeypatch.setattr(agent.llm, "invoke", fake_invoke)
+    monkeypatch.setattr(agent.prompts, "PLAN_SYSTEM", "")
+    out = asyncio.run(agent.plan_node({"message": "How many shooting incidents in 2024?"}))
+    assert out["plan"]["other_dataset"] is True
+
+
+@pytest.mark.parametrize("text,no_chart", [
+    ("robberies by year, no chart please", True),
+    ("give me the numbers without a chart", True),
+    ("don't show a graph", True),
+    ("best time to go to one trade center on december 15, 2026", False),
+    ("chart robberies by month", False),
+])
+def test_no_chart_only_when_asked(text, no_chart):
+    assert bool(agent._NO_CHART.search(text)) is no_chart

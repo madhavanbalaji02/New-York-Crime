@@ -32,6 +32,75 @@ class InvalidQuery(ValueError):
     pass
 
 
+# ── Locations of individual incidents ────────────────────────────────────────────────────
+# The chat gives counts by area and time, never the point where a crime, arrest or shooting
+# happened (NYPD publishes them, but a list of exact points next to a question like "every
+# robbery in Harlem last month" is not something to hand out). Queries may still filter or
+# group by coordinates; they may not return them. Subway stations are places, not incidents,
+# so their coordinates are fine. strip_locations() below is the second layer, on the results.
+
+NO_LOCATIONS = ("exact locations of individual crimes, arrests or shootings are not shared: do "
+                "not return latitude/longitude or whole crime records; return counts by area "
+                "(neighborhood, precinct, borough) or by time instead")
+_COORD_REF = re.compile(r"\b(latitude|longitude)\b", re.IGNORECASE)
+_COORD_NAME = re.compile(r"^(lat|lon|lng|long|latitude|longitude|[xy]_coord\w*|location|"
+                         r"geocoded_column|lat_lon)$", re.IGNORECASE)
+INCIDENT_TABLES = re.compile(r"\b(crime_incidents|arrests|shooting_incidents)\b", re.IGNORECASE)
+_RETURN_PART = re.compile(r"\bRETURN\b(.*?)(?=\b(?:ORDER\s+BY|SKIP|LIMIT|UNION|MATCH|WITH|"
+                          r"OPTIONAL|CALL)\b|\}|$)", re.IGNORECASE | re.DOTALL)
+_COUNTED = re.compile(r"\bcount\s*\(\s*(?:DISTINCT\s+)?$", re.IGNORECASE)
+
+
+def _check_cypher_locations(bare: str) -> None:
+    crime_vars = {m.group(1) for m in _NODE.finditer(bare)
+                  if m.group(1) and m.group(2) == "Crime"}
+    for part in _RETURN_PART.finditer(bare):
+        proj = part.group(1)
+        if _COORD_REF.search(proj) or re.search(r"\bproperties\s*\(|\{\s*\.\*", proj):
+            raise InvalidQuery(NO_LOCATIONS)
+        for v in crime_vars:  # a whole Crime node carries its latitude and longitude
+            for m in re.finditer(rf"\b{re.escape(v)}\b(?!\s*\.)", proj):
+                if not _COUNTED.search(proj[:m.start()]):
+                    raise InvalidQuery(NO_LOCATIONS)
+
+
+def _check_sql_locations(sql: str, stmt) -> None:
+    if not INCIDENT_TABLES.search(sql):
+        return
+    for e in stmt.selects:
+        if isinstance(e, exp.Star) or (isinstance(e, exp.Column) and isinstance(e.this, exp.Star)):
+            raise InvalidQuery(NO_LOCATIONS + "; list the columns you need instead of *")
+        if any(_COORD_NAME.match(c.name or "") for c in e.find_all(exp.Column)):
+            raise InvalidQuery(NO_LOCATIONS)
+
+
+def _looks_like_nyc_coordinate(values: list) -> bool:
+    nums = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
+    if not nums or len(nums) < len([v for v in values if v is not None]):
+        return False
+    precise = any(abs(v - round(v, 2)) > 1e-9 for v in nums)
+    return precise and (all(40.4 <= v <= 41.0 for v in nums)
+                        or all(-74.3 <= v <= -73.6 for v in nums))
+
+
+def _drop_location_keys(value):
+    if isinstance(value, dict):
+        return {k: _drop_location_keys(v) for k, v in value.items() if not _COORD_NAME.match(k)}
+    if isinstance(value, list):
+        return [_drop_location_keys(v) for v in value]
+    return value
+
+
+def strip_locations(columns: list[str], rows: list[dict]) -> tuple[list[str], list[dict], bool]:
+    """Remove coordinate columns (by name, or by values that are NYC latitudes/longitudes) and
+    coordinate fields inside returned records. Returns (columns, rows, anything removed?)."""
+    drop = {c for c in columns
+            if _COORD_NAME.match(c) or _looks_like_nyc_coordinate([r.get(c) for r in rows])}
+    out = [{k: _drop_location_keys(v) for k, v in r.items() if k not in drop} for r in rows]
+    nested = out != [{k: v for k, v in r.items() if k not in drop} for r in rows]
+    return [c for c in columns if c not in drop], out, bool(drop) or nested
+
+
 # Which labels each relationship joins (prompts.GRAPH_SCHEMA). ADJACENT_TO joins two areas of
 # the same kind. A pattern that strings relationships off the wrong node, such as
 # (c)-[:IN_NEIGHBORHOOD]->(n)-[:OF_TYPE]->(t), matches nothing and would be reported as "0
@@ -95,6 +164,7 @@ def check_cypher(query: str, max_rows: int) -> str:
     if not _HAS_RETURN.search(bare):
         raise InvalidQuery("the query must RETURN results")
     _check_paths(bare)
+    _check_cypher_locations(bare)
     if not _HAS_LIMIT.search(bare):
         q = f"{q}\nLIMIT {max_rows}"
     return q
@@ -131,4 +201,5 @@ def check_sql(sql: str) -> str:
         raise InvalidQuery("only SELECT queries are allowed")
     if any(stmt.find_all(*_WRITE_NODES)):
         raise InvalidQuery("only read-only SELECT queries are allowed")
+    _check_sql_locations(sql, stmt)
     return sql.strip().rstrip(";")

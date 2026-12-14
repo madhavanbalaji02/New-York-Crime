@@ -94,6 +94,7 @@ async def ask(client: httpx.AsyncClient, thread_id: str, message: str) -> tuple[
                     outcome = data.get("outcome", outcome)
                 elif event == "done":
                     outcome = data.get("outcome") or outcome
+                    t.models = data.get("models") or []
     t.seconds = time.monotonic() - start
     return t, outcome
 
@@ -140,6 +141,12 @@ async def run_case(client: httpx.AsyncClient, case: dict) -> dict:
             "expected": expected, "seconds": round(t.seconds, 1), "transcript": asdict(t)}
 
 
+def _models(r: dict) -> str:
+    """Which models wrote the answer, short names, e.g. "gpt-oss-120b+gpt-oss-20b"."""
+    names = (r.get("transcript") or {}).get("models") or []
+    return "+".join(n.rsplit("/", 1)[-1] for n in names) or "no model"
+
+
 def scorecard(all_results: list[dict]) -> str:
     not_run = [r for r in all_results if r.get("not_run")]
     results = [r for r in all_results if not r.get("not_run")]
@@ -158,6 +165,13 @@ def scorecard(all_results: list[dict]) -> str:
                         + ", ".join(r["id"] for r in not_run))
     for cat, rs in sorted(by_cat.items()):
         lines.append(f"{cat:<12} {sum(r['passed'] for r in rs):>4}/{len(rs):<3}")
+    by_model: dict[str, list[dict]] = defaultdict(list)
+    for r in results:
+        by_model[_models(r)].append(r)
+    if len(by_model) > 1:
+        lines += ["", f"{'answered by':<26} {'passed':>8}"]
+        for m, rs in sorted(by_model.items()):
+            lines.append(f"{m:<26} {sum(r['passed'] for r in rs):>4}/{len(rs):<3}")
     failed = [r for r in results if not r["passed"]]
     if failed:
         lines += ["", "Failures:"]
@@ -184,8 +198,8 @@ async def main_async(args) -> int:
                      "seconds": 0.0, "transcript": {}}
             results.append(r)
             mark = "SKIP" if r.get("not_run") else "PASS" if r["passed"] else "FAIL"
-            print(f"[{i:>2}/{len(cases)}] {mark} {r['id']} ({r['seconds']}s) {r['reason']}",
-                  flush=True)
+            print(f"[{i:>2}/{len(cases)}] {mark} {r['id']} ({r['seconds']}s) [{_models(r)}] "
+                  f"{r['reason']}", flush=True)
             if len(results) >= 2 and all(x.get("not_run") for x in results[-2:]):
                 # Two in a row even after the retry: the daily quota is gone, stop asking.
                 for c in cases[i:]:
