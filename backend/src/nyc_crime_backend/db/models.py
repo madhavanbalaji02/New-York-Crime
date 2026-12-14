@@ -51,3 +51,18 @@ class ForecastInterval(Base):
     horizon_days: Mapped[int]
     model_name: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DataQualityCheck(Base):
+    """One check's result in one run of nyc_crime_backend.quality.
+    Created by alembic/versions/0003_data_quality_checks.py."""
+
+    __tablename__ = "data_quality_checks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    name: Mapped[str] = mapped_column(String(50))
+    label: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(10))
+    value: Mapped[float | None] = mapped_column(Float)
+    detail: Mapped[str]

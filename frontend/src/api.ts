@@ -324,6 +324,19 @@ export interface Alerts {
   alerts: Alert[]
 }
 
+export interface QualityCheck {
+  name: string
+  label: string
+  status: 'pass' | 'warn' | 'fail'
+  value: number | null
+  detail: string
+}
+
+export interface QualityReport {
+  run_at: string | null
+  checks: QualityCheck[]
+}
+
 export const endpoints = {
   map: (granularity: Granularity, date: string | null) =>
     buildUrl(`/api/map/${granularity}`, { date }),
@@ -356,6 +369,7 @@ export const endpoints = {
   placeSearch: (q: string) => buildUrl('/api/place/search', { q }),
   placeProfile: (lat: number, lon: number) => buildUrl('/api/place/profile', { lat, lon }),
   alerts: (scope: AlertScope) => buildUrl('/api/alerts', { scope }),
+  quality: () => buildUrl('/api/quality'),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).
   assistantHealth: () => '/rag-api/health',

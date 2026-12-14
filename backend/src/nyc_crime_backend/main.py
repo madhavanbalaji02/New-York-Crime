@@ -11,6 +11,7 @@ from nyc_crime_backend.routers import (
     analytics,
     health,
     place,
+    quality,
     shootings,
     stats,
     studio,
@@ -50,3 +51,4 @@ app.include_router(shootings.router)
 app.include_router(subway.router)
 app.include_router(place.router)
 app.include_router(alerts.router)
+app.include_router(quality.router)
