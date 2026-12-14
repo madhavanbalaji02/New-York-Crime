@@ -451,8 +451,9 @@ def _answer_input(state: State) -> str:
                      + json.dumps(rows[:shown], default=str))
         summary = summarize(state.get("columns", []), rows)
         if summary:
-            parts.append("Exact summary computed over ALL rows (use these for totals, averages, "
-                         "highest/lowest; never calculate them yourself):\n"
+            parts.append("Exact summary computed over ALL rows of this result, and only these "
+                         "rows (use it for totals, averages, highest/lowest; never calculate "
+                         "them yourself):\n"
                          + json.dumps(summary, default=str))
     elif state.get("outcome") in ("no_valid_query", "query_error"):
         parts.append(f"No valid result: {state.get('error')}. Apologise briefly and suggest a "
@@ -481,6 +482,7 @@ async def answer(state: State) -> dict:
                        "source": {"cypher": "graph", "sql": "sql", "forecast": "forecast"}
                        .get(state.get("language"), "")})
     system = prompts.ANSWER_SYSTEM.format(data_through=ctx["data_through"],
+                                          data_year=str(ctx["data_through"])[:4],
                                           wants_chart=plan.get("wants_chart", "auto"))
     buf, sent = "", 0
     marker = prompts.META_MARKER

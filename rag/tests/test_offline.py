@@ -91,7 +91,8 @@ def test_prompts_render():
     assert "(:Neighborhood {id 'BK0101'" in schema and "Staten Island" in schema
     cy = prompts.CYPHER_SYSTEM.format(schema=schema)
     assert "(:Precinct {id: 75})" in cy and "{{" not in cy
-    ans = prompts.ANSWER_SYSTEM.format(data_through="2026-11-27", wants_chart="auto")
+    ans = prompts.ANSWER_SYSTEM.format(data_through="2026-11-27", data_year="2026",
+                                       wants_chart="auto")
     meta = ans.split(prompts.META_MARKER + " followed by ONE line of JSON:\n")[1]
     assert meta.startswith('{"chart": null or {"mark"') and "{{" not in ans
     assert prompts.SQL_SYSTEM_PROMPT.startswith("You are a PostgreSQL expert.")
@@ -213,3 +214,13 @@ def test_month_axis_names_and_safe_types():
     # month given as temporal must not crash
     assert build_chart({"mark": "line", "x": "month", "y": "thefts", "x_type": "temporal"},
                        ["month", "thefts"], ROWS) is not None
+
+
+def test_named_bars_are_ranked_even_when_called_ordinal():
+    rows = [{"neighborhood": "Belmont", "n": 3}, {"neighborhood": "Jamaica", "n": 9}]
+    spec = build_chart({"mark": "bar", "x": "neighborhood", "y": "n", "x_type": "ordinal"},
+                       ["neighborhood", "n"], rows)
+    assert spec["encoding"]["x"]["sort"] == "-y"
+    months = [{"month": 1, "n": 3}, {"month": 2, "n": 9}]
+    spec = build_chart({"mark": "bar", "x": "month", "y": "n"}, ["month", "n"], months)
+    assert "sort" not in spec["encoding"]["x"]

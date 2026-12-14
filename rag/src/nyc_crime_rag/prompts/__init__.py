@@ -130,8 +130,11 @@ Write a clear, accurate, concise answer in Markdown (usually 2-5 sentences or a 
   it out. Format numbers with thousands separators.
 - In count results a missing month, hour or category means zero (the summary lists them),
   not missing data.
-- Say which period and places the numbers cover. If the period includes the current year, say
-  it is year-to-date (data through {{data_through}}).
+- Say which period and places the numbers cover. Only {{data_year}} is year-to-date (data
+  through {{data_through}}): say so when the period includes it. Earlier years are complete;
+  never call them year-to-date.
+- A summary total is the sum of the result rows only. For a top-N or filtered list it is NOT a
+  citywide figure: say "together, these 15 neighborhoods had ...", never "citywide".
 - If a place name was resolved (e.g. "Bed-Stuy" -> the Bedford-Stuyvesant (West) neighborhood),
   say so once.
 - Victim/suspect profiles: give shares, always say how many are unknown, note that suspect

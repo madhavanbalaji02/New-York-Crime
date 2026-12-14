@@ -1973,3 +1973,17 @@ td.num {
   color: var(--text-muted);
   font-size: 12px;
 }
+
+/* Maps under chat answers: areas not in the result are outlined only. */
+.chat-map {
+  z-index: 0;
+  height: 380px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.leaflet-container path.area.area-muted,
+.leaflet-container path.area.area-muted:hover {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 0.6;
+}
