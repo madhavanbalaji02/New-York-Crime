@@ -21,6 +21,10 @@ x-pipeline-env: &pipeline-env
   AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
   AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
   AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+  # A task's token for the internal execution API. Airflow renews it in the last 20% of its
+  # life, but the per-crime-type training (over an hour, every CPU busy) still lost it and
+  # failed at the very end ("Invalid auth token"); 4 h outlasts any task here.
+  AIRFLOW__EXECUTION_API__JWT_EXPIRATION_TIME: "14400"
   AIRFLOW__CORE__LOAD_EXAMPLES: "false"
   AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
   AIRFLOW__CORE__DEFAULT_TIMEZONE: America/New_York

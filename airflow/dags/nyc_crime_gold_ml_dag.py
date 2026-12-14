@@ -32,7 +32,8 @@ with DAG(
     for area_type in ("precinct", "council_district", "neighborhood"):
         task = PythonOperator(task_id=f"studio_{area_type}", python_callable=studio,
                               op_kwargs={"area_type": area_type},
-                              execution_timeout=pendulum.duration(hours=1))
+                              # a retrain takes ~1 h 40 min (65 min training, 35 writing)
+                              execution_timeout=pendulum.duration(hours=3))
         if previous:
             previous >> task
         previous = task
