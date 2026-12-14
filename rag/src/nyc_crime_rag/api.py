@@ -142,11 +142,11 @@ async def _run_turn(req: ChatRequest, message: str, queue: asyncio.Queue) -> Non
                 else:
                     final = chunk
             outcome = final.get("outcome") or "answered"
-        except llm.RateLimited:
+        except llm.RateLimited as exc:
             outcome = "rate_limited"
             await queue.put({"event": "error", "data": {
-                "message": "The assistant is busy right now. Please try again in a minute.",
-                "outcome": outcome}})
+                "message": llm.busy_message(exc.retry_after),
+                "retry_after": exc.retry_after, "outcome": outcome}})
         except Exception:
             log.exception("chat turn failed")
             await queue.put({"event": "error", "data": {
