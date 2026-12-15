@@ -28,8 +28,8 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       ORIGIN_SECRET: ${{ secrets.ORIGIN_SECRET }}
-      # Repository variable: the tunnel's address, e.g. https://origin.example.com. Empty until
-      # the tunnel exists; the site then loads and says its data server isn't connected.
+      # Repository variable: the tunnel's address, https://origin.nyccrime.fyi. Required: the
+      # deploy fails without it. If the tunnel is down the site says its data server is offline.
       ORIGIN_URL: ${{ vars.ORIGIN_URL }}
     steps:
       - name: Check Cloudflare is set up
