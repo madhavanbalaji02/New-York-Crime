@@ -12,5 +12,10 @@
     // Only these paths run the Worker; everything else is a static file.
     "run_worker_first": ["/api/*", "/rag-api/*"]
   },
+  // The site's address. The deploy creates the DNS record and HTTPS certificate.
+  "routes": [{ "pattern": "nyccrime.fyi", "custom_domain": true }],
+  // Also at nyc-crime.madhavanbalaji02.workers.dev; no per-version preview URLs.
+  "workers_dev": true,
+  "preview_urls": false,
   "observability": { "enabled": true }
 }
