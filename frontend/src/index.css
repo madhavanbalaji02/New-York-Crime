@@ -3679,3 +3679,40 @@ tr.is-selected:hover td {
   overflow-x: auto;
   white-space: pre;
 }
+
+/* Segmented controls with the glass lens (components/Segmented.tsx): the lens is the thumb */
+.segmented.glass-bar {
+  position: relative;
+  gap: 2px;
+}
+
+/* The lens marks the selection. The label keeps its weight (as in the top bar), because a
+   bolder, wider label would resize the bar and make the lens jump instead of slide. */
+.segmented.glass-bar button[aria-pressed='true'],
+.segmented.glass-bar button[aria-selected='true'] {
+  background: none;
+  box-shadow: none;
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+.segmented.glass-bar .glass-lens {
+  border-radius: 9px;
+}
+
+.segmented .segmented-ghost {
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.segmented-small .segmented-ghost {
+  font-size: 13px;
+}
+
+.segmented.chat-tabs {
+  align-self: flex-start;
+  margin-bottom: 14px;
+}
