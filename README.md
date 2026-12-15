@@ -1,13 +1,15 @@
 # NYC Crime
 
-Forecasts, dashboards and a chat assistant for New York City's reported crime, built end to
-end on NYPD open data: an Airflow + Spark + Iceberg pipeline, LightGBM forecasts with likely
-ranges, a FastAPI backend, a LangGraph assistant, and a React site served from Cloudflare.
-
 **Live: [nyccrime.fyi](https://nyccrime.fyi)** ·
 [Technical case study](https://nyccrime.fyi/case-study) ·
 [Model evaluation](https://nyccrime.fyi/case-study#evaluation) ·
 [Responsible use](https://nyccrime.fyi/case-study#responsible-use)
+
+[![The forecast page on nyccrime.fyi](docs/screenshots/forecast.png)](https://nyccrime.fyi)
+
+Forecasts, dashboards and a chat assistant for New York City's reported crime, built end to
+end on NYPD open data: an Airflow + Spark + Iceberg pipeline, LightGBM forecasts with likely
+ranges, a FastAPI backend, a LangGraph assistant, and a React site served from Cloudflare.
 
 Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 [LinkedIn](https://www.linkedin.com/in/madhavanbalaji/)).
@@ -19,8 +21,6 @@ Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 > pages and chat assistant design, rebuilt them on NYPD open data, and added the Airflow,
 > Spark and Iceberg pipeline, the data-quality gate, per-crime-type forecasts with likely
 > ranges, the baseline evaluation and the Cloudflare deployment. Thank you, Vigneshwarr.
-
-![Forecast page](docs/screenshots/forecast.png)
 
 ## What it does
 
@@ -39,23 +39,37 @@ Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 
 ## Architecture
 
-```
-NYC Open Data (NYPD complaints, arrests, shootings; boundaries; MTA; Census)
-        │  Airflow: daily check for a new quarterly release
-        ▼
-MinIO ──► bronze ──► silver + gold (Spark on Iceberg) ──► data-quality gate ──► PostgreSQL
-                                                                     │            │
-                         LightGBM forecasts, versioned in MLflow ◄───┘            ▼
-                                                                             Neo4j graph
-                                                                                  │
-                FastAPI (/api)                 chat: LangGraph + Groq (/rag-api)
-                      └──────────────┬───────────────┘   Neo4j via read-only MCP
-                                     ▼
-              React site on Cloudflare Workers ── Cloudflare Tunnel ── Docker host
+```mermaid
+flowchart TD
+    src["NYC Open Data<br/>NYPD complaints, arrests, shootings<br/>boundaries · MTA · Census"]
+    web["React site on Cloudflare Workers"]
+    subgraph host ["Docker host: no open ports, reached through a Cloudflare Tunnel"]
+        subgraph pipe ["Airflow: daily check for a new quarterly release"]
+            bronze["MinIO: bronze"] --> gold["Spark on Iceberg: silver + gold"]
+            gold --> dq{"Data-quality gate"}
+            dq --> ml["LightGBM forecasts, versioned in MLflow"]
+        end
+        pg[("PostgreSQL")]
+        neo[("Neo4j: crimes + area borders")]
+        api["FastAPI · /api"]
+        chat["Chat: LangGraph + Groq · /rag-api"]
+        dq --> pg
+        ml --> pg
+        pg --> neo
+        pg --> api
+        pg --> chat
+        neo -- "read-only MCP" --> chat
+    end
+    src --> bronze
+    web --> api
+    web --> chat
 ```
 
 Why each piece is there, and what it costs, is in the
-[case study](https://nyccrime.fyi/case-study#stack).
+[case study](https://nyccrime.fyi/case-study#stack). Neo4j holds which areas border which
+(computed from the city's boundary files), so "within two borders of the 75th precinct" is one
+pattern, `-[:ADJACENT_TO*1..2]-`; the [query and its result](https://nyccrime.fyi/case-study#graph)
+are on the case study.
 
 ## Model evaluation
 
@@ -76,6 +90,15 @@ daily totals (about 1% for council districts). For daily totals its range covers
 close to the 80% target. Run of data through Sep 30, 2026; the
 [live table](https://nyccrime.fyi/case-study#evaluation) updates nightly
 (`airflow/nyc_crime_scripts/gold_ml/evaluation.py`, `GET /api/model-evaluation`).
+
+**Why not just a seasonal baseline?** A feature ablation retrained the model at four forecast
+dates over the past year (12 runs across the three area levels). The baseline lost all 12;
+its error was on average 8% higher per crime type and 10% higher on daily totals, most in
+December, when holidays break the same-weekday pattern. Given only the baseline's own inputs,
+LightGBM does no better than the baseline: the lift comes from combining recent and long-run
+levels with last year's counts. Full table on the
+[case study](https://nyccrime.fyi/case-study#lift)
+(`airflow/nyc_crime_scripts/gold_ml/ablation.py`).
 
 ![Model evaluation on the case study page](docs/screenshots/evaluation.png)
 

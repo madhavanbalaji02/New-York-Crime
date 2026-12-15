@@ -3633,3 +3633,43 @@ tr.is-selected:hover td {
     border: 1px solid CanvasText;
   }
 }
+
+/* Case study: ablation, graph example and the assistant screenshot */
+.case-after-table {
+  margin: 14px 0 0;
+}
+
+.case-prose code,
+.case-figure code {
+  font: 0.9em var(--font-mono);
+}
+
+.case-figure {
+  max-width: 720px;
+  margin: 0 0 18px;
+}
+
+.case-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.case-figure figcaption {
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.case-query {
+  max-width: 760px;
+  margin-top: 10px;
+}
+
+.case-query pre {
+  overflow-x: auto;
+  white-space: pre;
+}
