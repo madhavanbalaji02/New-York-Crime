@@ -1,3 +1,4 @@
+import { Segmented } from '../components/Segmented'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '../shell/PageHeader'
@@ -82,18 +83,15 @@ export function ForecastPage() {
       </PageHeader>
 
       <div className="filters">
-        <div className="segmented" role="group" aria-label="Area level">
-          {(Object.keys(GRANULARITIES) as Granularity[]).map((g) => (
-            <button
-              key={g}
-              type="button"
-              aria-pressed={g === granularity}
-              onClick={() => changeGranularity(g)}
-            >
-              {GRANULARITIES[g].label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          label="Area level"
+          value={granularity}
+          onChange={changeGranularity}
+          options={(Object.keys(GRANULARITIES) as Granularity[]).map((g) => ({
+            value: g,
+            label: GRANULARITIES[g].label,
+          }))}
+        />
 
         <label className="field">
           Map shows

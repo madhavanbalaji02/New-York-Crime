@@ -1,3 +1,4 @@
+import { Segmented } from '../Segmented'
 import { useEffect, useRef, useState } from 'react'
 import type { ChatMessage } from '../../chat/types'
 import { QueryView, ResultTable } from './ResultViews'
@@ -35,20 +36,17 @@ export function ChartPanel({ message, onClose }: { message: ChatMessage; onClose
         </button>
       </div>
       {tabs.length > 1 && (
-        <div className="chat-tabs" role="tablist">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={tab === t}
-              className={tab === t ? 'active' : undefined}
-              onClick={() => setTab(t)}
-            >
-              {t === 'chart' ? 'Chart' : t === 'table' ? 'Table' : 'Query'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          tabs
+          small
+          className="chat-tabs"
+          value={tab}
+          onChange={setTab}
+          options={tabs.map((t) => ({
+            value: t,
+            label: t === 'chart' ? 'Chart' : t === 'table' ? 'Table' : 'Query',
+          }))}
+        />
       )}
       <div className="chat-panel-body">
         {tab === 'chart' && message.chart && <VegaChart spec={message.chart} height={380} actions />}

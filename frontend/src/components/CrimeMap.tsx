@@ -1,3 +1,4 @@
+import { Segmented } from './Segmented'
 import type { Feature, Geometry } from 'geojson'
 import type { Layer, Path } from 'leaflet'
 import { useMemo, useState } from 'react'
@@ -219,22 +220,16 @@ export function CrimeMap({
               : 'All crimes on record'}
           </h2>
           {hasRates && (
-            <div className="segmented segmented-small" role="group" aria-label="Map shows">
-              <button
-                type="button"
-                aria-pressed={metric === 'count'}
-                onClick={() => setMetric('count')}
-              >
-                Count
-              </button>
-              <button
-                type="button"
-                aria-pressed={metric === 'rate'}
-                onClick={() => setMetric('rate')}
-              >
-                Per 100k residents
-              </button>
-            </div>
+            <Segmented
+              small
+              label="Map shows"
+              value={metric}
+              onChange={setMetric}
+              options={[
+                { value: 'count', label: 'Count' },
+                { value: 'rate', label: 'Per 100k residents' },
+              ]}
+            />
           )}
         </div>
         <p className="card-sub">

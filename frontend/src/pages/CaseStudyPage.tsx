@@ -1,3 +1,4 @@
+import { Segmented } from '../components/Segmented'
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import type {
@@ -286,26 +287,23 @@ function Evaluation({
     <>
       {head}
       <div className="case-controls">
-        <div className="segmented segmented-small" role="group" aria-label="Area level">
-          {areas.map((a) => (
-            <button
-              key={a.area_type}
-              type="button"
-              aria-pressed={a.area_type === area.area_type}
-              onClick={() => setAreaType(a.area_type)}
-            >
-              {AREA_LABEL[a.area_type]}
-            </button>
-          ))}
-        </div>
-        <div className="segmented segmented-small" role="group" aria-label="What is forecast">
-          <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
-            Every crime type
-          </button>
-          <button type="button" aria-pressed={scope === 'total'} onClick={() => setScope('total')}>
-            Daily total
-          </button>
-        </div>
+        <Segmented
+          small
+          label="Area level"
+          value={area.area_type}
+          onChange={setAreaType}
+          options={areas.map((a) => ({ value: a.area_type, label: AREA_LABEL[a.area_type] }))}
+        />
+        <Segmented
+          small
+          label="What is forecast"
+          value={scope}
+          onChange={setScope}
+          options={[
+            { value: 'all', label: 'Every crime type' },
+            { value: 'total', label: 'Daily total' },
+          ]}
+        />
       </div>
 
       {gain !== null && (

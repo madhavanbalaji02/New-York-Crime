@@ -1,3 +1,4 @@
+import { Segmented } from '../components/Segmented'
 import { useMemo, useState } from 'react'
 import { PageHeader } from '../shell/PageHeader'
 import type { TooltipContentProps } from 'recharts'
@@ -198,22 +199,16 @@ export function SubwayPage() {
               <div className="card-head">
                 <div className="card-head-row">
                   <h2>Stations ranked</h2>
-                  <div className="segmented segmented-small" role="group" aria-label="Rank by">
-                    <button
-                      type="button"
-                      aria-pressed={sort === 'rate'}
-                      onClick={() => setSort('rate')}
-                    >
-                      Per rider
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={sort === 'complaints'}
-                      onClick={() => setSort('complaints')}
-                    >
-                      Count
-                    </button>
-                  </div>
+                  <Segmented
+                    small
+                    label="Rank by"
+                    value={sort}
+                    onChange={setSort}
+                    options={[
+                      { value: 'rate', label: 'Per rider' },
+                      { value: 'complaints', label: 'Count' },
+                    ]}
+                  />
                 </div>
                 <p className="card-sub">
                   Top 25. End-of-line stations (Coney Island, Broadway Junction) rank high partly

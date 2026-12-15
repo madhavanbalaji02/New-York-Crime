@@ -122,7 +122,7 @@ export default function useGlassLens({
     const b = bar.getBoundingClientRect()
     const r = el.getBoundingClientRect()
     if (r.width === 0) return null
-    const x = r.left - b.left - bar.clientLeft
+    const x = r.left - b.left - bar.clientLeft + bar.scrollLeft
     const y = r.top - b.top - bar.clientTop
     return { x, y, w: r.width, h: r.height, c: x + r.width / 2 }
   }, [])

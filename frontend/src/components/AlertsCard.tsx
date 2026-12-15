@@ -1,3 +1,4 @@
+import { Segmented } from './Segmented'
 import { useState } from 'react'
 import type { Alerts, AlertScope } from '../api'
 import { endpoints } from '../api'
@@ -44,18 +45,16 @@ export function AlertsCard() {
       <div className="card-head">
         <div className="card-head-row">
           <h2>Unusual increases, last 90 days</h2>
-          <div className="segmented segmented-small" role="group" aria-label="Offenses">
-            <button
-              type="button"
-              aria-pressed={scope === 'reported'}
-              onClick={() => setScope('reported')}
-            >
-              Crimes with victims
-            </button>
-            <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
-              All offenses
-            </button>
-          </div>
+          <Segmented
+            small
+            label="Offenses"
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: 'reported', label: 'Crimes with victims' },
+              { value: 'all', label: 'All offenses' },
+            ]}
+          />
         </div>
         <p className="card-sub">
           {data ? (
