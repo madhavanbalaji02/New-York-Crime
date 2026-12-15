@@ -5,4 +5,5 @@ export const LINKS = {
   linkedin: 'https://www.linkedin.com/in/madhavanbalaji/',
   github: 'https://github.com/madhavanbalaji02',
   chicago: 'https://github.com/Vigneshwarr3/chicago_crime_project',
+  chicagoSite: 'https://chicagocrimeproject.vigneshwarr.com/',
 }

@@ -178,12 +178,13 @@ export function CaseStudyPage() {
         <p className="case-prose">
           New York publishes every reported crime complaint since 2006. This project turns that feed
           into forecasts per neighborhood, precinct and council district, dashboards, and a chat
-          assistant that answers questions with the data and query behind each answer. It started
-          from the architecture of a friend’s <a href={LINKS.chicago}>Chicago crime project</a> and
-          rebuilds it on NYPD data, adding the Airflow, Spark and Iceberg pipeline, data-quality
-          checks, per-crime-type forecasts with likely ranges, the baseline evaluation below, and
-          the Cloudflare deployment. Everything runs from one Docker Compose file, with tests on
-          every change.
+          assistant that answers questions with the data and query behind each answer. It is
+          inspired by Vigneshwarr’s <a href={LINKS.chicagoSite}>Chicago Crime Project</a> (
+          <a href={LINKS.chicago}>source code</a>): it follows that project’s architecture, pages
+          and chat assistant design, rebuilt on NYPD data, and adds the Airflow, Spark and Iceberg
+          pipeline, data-quality checks, per-crime-type forecasts with likely ranges, the baseline
+          evaluation below, and the Cloudflare deployment. Everything runs from one Docker Compose
+          file, with tests on every change.
         </p>
         <ol className="case-decisions">
           {DECISIONS.map(([title, text]) => (
