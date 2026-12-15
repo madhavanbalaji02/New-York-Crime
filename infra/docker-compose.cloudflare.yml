@@ -12,7 +12,9 @@ services:
   cloudflared:
     image: cloudflare/cloudflared:2026.12.0
     container_name: nyc_crime_cloudflared
-    command: tunnel --no-autoupdate run
+    # HTTP/2 over TCP 443 instead of QUIC over UDP 7844: many networks (campus, office, public
+    # Wi-Fi) block UDP, and cloudflared can keep retrying QUIC instead of falling back.
+    command: tunnel --no-autoupdate --protocol http2 run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in infra/.env (deploy/cloudflare.md)}
     restart: unless-stopped
