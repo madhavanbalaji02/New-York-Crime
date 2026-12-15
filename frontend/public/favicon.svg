@@ -1,4 +1,59 @@
-<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-  <!-- NYC Crime skyline mark (same path as src/components/CityMark.tsx) -->
-  <path d="M10 96V60H22V44H30V60H36V30H44V20H47V14H49V20H52V30H60V52H68V38H78V66H90V96Z" fill="#dc2626"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- NYC Crime app icon: Manhattan at dusk, Empire State Building centred -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#10262e"/>
+      <stop offset="0.45" stop-color="#3a3f55"/>
+      <stop offset="0.75" stop-color="#b65a4e"/>
+      <stop offset="1" stop-color="#f29a6b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.8" r="0.6">
+      <stop offset="0" stop-color="#ffc58a" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffc58a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d2b38"/>
+      <stop offset="1" stop-color="#0b1519"/>
+    </linearGradient>
+    <clipPath id="tile"><rect width="100" height="100" rx="22.5"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="100" height="100" fill="url(#sky)"/>
+    <rect width="100" height="100" fill="url(#glow)"/>
+    <g transform="translate(0 14)">
+    <g fill="#0b1519">
+      <!-- Empire State -->
+      <rect x="49.3" y="10" width="1.4" height="10"/>
+      <rect x="47.8" y="20" width="4.4" height="7"/>
+      <rect x="45.5" y="27" width="9" height="7"/>
+      <rect x="42.5" y="34" width="15" height="10"/>
+      <rect x="39.5" y="44" width="21" height="56"/>
+      <!-- left -->
+      <rect x="27" y="40" width="10" height="60"/>
+      <rect x="31.6" y="31" width="0.9" height="9"/>
+      <rect x="35" y="52" width="6" height="48"/>
+      <rect x="16" y="56" width="12" height="44"/>
+      <rect x="0" y="60" width="17" height="40"/>
+      <!-- right: Chrysler-style crown -->
+      <path d="M64 100V48l4-6 4 6v52Z"/>
+      <rect x="67.6" y="33" width="0.8" height="9"/>
+      <rect x="59" y="58" width="7" height="42"/>
+      <rect x="71.5" y="54" width="11.5" height="46"/>
+      <rect x="82" y="62" width="18" height="38"/>
+    </g>
+    <g fill="#ffd47e">
+      <rect x="44" y="52" width="2.2" height="3"/>
+      <rect x="53.6" y="60" width="2.2" height="3"/>
+      <rect x="29.5" y="58" width="2.2" height="3"/>
+      <rect x="75" y="64" width="2.2" height="3"/>
+      <rect x="20" y="72" width="2.2" height="3"/>
+      <rect x="66.9" y="74" width="2.2" height="3"/>
+    </g>
+    </g>
+    <!-- East River at dusk -->
+    <rect y="82" width="100" height="18" fill="url(#water)"/>
+    <rect x="34" y="85" width="32" height="1.6" rx="0.8" fill="#f6a878" opacity="0.75"/>
+    <rect x="40" y="89" width="20" height="1.4" rx="0.7" fill="#f6a878" opacity="0.5"/>
+    <rect x="45" y="93" width="10" height="1.2" rx="0.6" fill="#f6a878" opacity="0.3"/>
+  </g>
 </svg>
