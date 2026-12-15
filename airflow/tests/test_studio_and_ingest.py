@@ -62,9 +62,18 @@ def test_feature_values(cube):
 
 
 def test_train_score_and_snapshot(cube):
-    models, metrics = studio.train(cube, 30)
+    models, metrics, evaluation = studio.train(cube, 30)
     assert metrics["holdout_rows"] > 0
     assert metrics["mae"] < metrics["naive_mae"] * 1.2  # learns at least the naive pattern
+    headline = {(r["model"], r["series_scope"], r["horizon"]): r for r in evaluation}
+    for model in ("seasonal_naive", "poisson_glm", "lightgbm"):
+        assert headline[model, "all", "all"]["n"] == metrics["holdout_rows"]
+        assert headline[model, "total", "1-7"]["mae"] >= 0
+    assert headline["seasonal_naive", "all", "all"]["coverage"] is None
+    # Poisson counts: both interval models land near their nominal 80%.
+    for model in ("poisson_glm", "lightgbm"):
+        assert 0.65 < headline[model, "all", "all"]["coverage"] < 0.97
+    assert metrics["poisson_glm_wape"] == headline["poisson_glm", "all", "all"]["wape"]
     scored = studio.score(cube, models, 10)
     assert len(scored) == 3 * len(studio.SERIES) * 10
     assert (scored["predicted_count_low"] <= scored["predicted_count"]).all()

@@ -160,6 +160,8 @@ export interface StatsSummary {
 export interface AssistantHealth {
   status: 'ok' | 'degraded' | 'down'
   checks: Record<string, boolean>
+  // Whether a new question can reach a model now (the free AI quota), and if not, when.
+  ai?: { available: boolean; retry_after: number | null; message: string | null }
 }
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
@@ -337,6 +339,32 @@ export interface QualityReport {
   checks: QualityCheck[]
 }
 
+export type EvaluationModel = 'seasonal_naive' | 'poisson_glm' | 'lightgbm'
+export type EvaluationHorizon = 'all' | '1-7' | '8-28' | '29+'
+
+export interface EvaluationRow {
+  model: EvaluationModel
+  series_scope: 'all' | 'total'
+  horizon: EvaluationHorizon
+  n: number
+  mae: number
+  wape: number | null
+  coverage: number | null
+}
+
+export interface AreaEvaluation {
+  area_type: 'precinct' | 'council_district' | 'neighborhood'
+  process_date: string
+  holdout_start: string
+  holdout_end: string
+  evaluated_at: string | null
+  rows: EvaluationRow[]
+}
+
+export interface EvaluationReport {
+  areas: AreaEvaluation[]
+}
+
 export interface CompstatRow {
   category: string
   is_major: boolean
@@ -395,6 +423,7 @@ export const endpoints = {
   placeProfile: (lat: number, lon: number) => buildUrl('/api/place/profile', { lat, lon }),
   alerts: (scope: AlertScope) => buildUrl('/api/alerts', { scope }),
   quality: () => buildUrl('/api/quality'),
+  modelEvaluation: () => buildUrl('/api/model-evaluation'),
   compstat: (precinct: number | null) => buildUrl('/api/compstat', { precinct }),
   summary: () => buildUrl('/api/stats/summary'),
   // Served by the chat service, not the data API (same origin, see frontend/nginx.conf).

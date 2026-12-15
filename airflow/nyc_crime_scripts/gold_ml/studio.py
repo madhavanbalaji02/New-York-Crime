@@ -24,9 +24,11 @@ that point (recent means, same-weekday means, the same days a year earlier) plus
 itself, which lets it learn how much recent history is still informative at each distance.
 
 Training rows: every (area, series) at weekly origins over the last two years, each with a few
-random horizons. Validation: the last HOLDOUT_DAYS of targets, origins after the training
-cutoff, so nothing from the validation period leaks into training. Metrics and the mean model
-go to MLflow (experiment nyc-crime-studio, registered model studio_count_<area_type>).
+random horizons. Validation (holdout_rows): weekly origins in the last HOLDOUT_DAYS, each at
+every horizon up to the last day of data, all after the training cutoff, so nothing from the
+validation period leaks into training. gold_ml.evaluation scores two baselines on the same
+rows. Metrics and the mean model go to MLflow (experiment nyc-crime-studio, registered model
+studio_count_<area_type>).
 
     python -m nyc_crime_scripts.gold_ml.studio [--area-type precinct]
 """
@@ -222,6 +224,24 @@ def training_rows(cube: Cube, max_horizon: int, seed: int = 42):
     return x, cube.y[a, s, o + h], o + h, o
 
 
+def holdout_rows(cube: Cube, cutoff: int):
+    """Every (area, series) at weekly origins after the training cutoff, each at every horizon
+    up to the last day of data: the evaluation set. Origins and targets are both after the
+    cutoff, so nothing here was seen in training."""
+    origins = np.arange(cube.last - ORIGIN_STEP, cutoff, -ORIGIN_STEP)[::-1]
+    n_a, n_s = cube.y.shape[:2]
+    parts = []
+    for origin in origins:
+        a, s, h = (g.ravel() for g in np.meshgrid(np.arange(n_a), np.arange(n_s),
+                                                  np.arange(1, cube.last - origin + 1),
+                                                  indexing="ij"))
+        parts.append((a, s, np.full_like(a, origin), h))
+    if not parts:
+        return pd.DataFrame(columns=FEATURES), np.zeros(0, np.float32)
+    a, s, o, h = (np.concatenate(p) for p in zip(*parts, strict=True))
+    return features(cube, a, s, o, h), cube.y[a, s, o + h]
+
+
 # ── models ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -236,34 +256,45 @@ def fit(x: pd.DataFrame, y: np.ndarray, objective: str, alpha: float | None = No
     return model
 
 
-def train(cube: Cube, max_horizon: int) -> tuple[dict, dict]:
-    x, y, t, o = training_rows(cube, max_horizon)
+def train(cube: Cube, max_horizon: int) -> tuple[dict, dict, list[dict]]:
+    """The three LightGBM models, MLflow metrics, and the holdout comparison with the
+    baselines (gold_ml.evaluation)."""
+    from nyc_crime_scripts.gold_ml import evaluation as ev
+
+    x, y, t, _ = training_rows(cube, max_horizon)
     cutoff = cube.last - HOLDOUT_DAYS
     train_mask = t <= cutoff
-    hold_mask = o > cutoff
     models = {
         "mean": fit(x[train_mask], y[train_mask], "poisson"),
         "low": fit(x[train_mask], y[train_mask], "quantile", 0.1),
         "high": fit(x[train_mask], y[train_mask], "quantile", 0.9),
     }
-    metrics = {"train_rows": int(train_mask.sum()), "holdout_rows": int(hold_mask.sum())}
-    if hold_mask.any():
-        xh, yh = x[hold_mask], y[hold_mask]
+    xh, yh = holdout_rows(cube, cutoff)
+    metrics = {"train_rows": int(train_mask.sum()), "holdout_rows": len(yh)}
+    evaluation: list[dict] = []
+    if len(yh):
         pred = np.clip(models["mean"].predict(xh[FEATURES]), 0, None)
         low = models["low"].predict(xh[FEATURES])
         high = models["high"].predict(xh[FEATURES])
-        metrics |= {
-            "mae": float(np.mean(np.abs(pred - yh))),
-            # Baseline: "the same weekday as in the last four weeks".
-            "naive_mae": float(np.mean(np.abs(xh["same_dow_mean_4w"] - yh))),
-            "interval_coverage": float(np.mean((yh >= np.minimum(low, pred))
-                                               & (yh <= np.maximum(high, pred)))),
-        }
+        glm = ev.fit_glm(x[train_mask], y[train_mask], max_horizon)
+        glm_pred = glm.predict(ev.glm_design(xh, max_horizon))
+        evaluation = ev.score_table(
+            yh, xh["horizon"].to_numpy(), xh["series"].to_numpy() == SERIES.index("total_count"),
+            {
+                # Baseline: "the same weekday as in the last four weeks".
+                "seasonal_naive": ev.Prediction(xh["same_dow_mean_4w"].to_numpy()),
+                "poisson_glm": ev.Prediction(glm_pred, *ev.poisson_interval(glm_pred)),
+                "lightgbm": ev.Prediction(pred, low, high),
+            })
+        head = ev.headline(evaluation)
+        # The original metric names, kept so MLflow history stays comparable.
+        metrics |= {"mae": head["lightgbm_mae"], "naive_mae": head["seasonal_naive_mae"],
+                    "interval_coverage": head["lightgbm_coverage"], **head}
         for name, hmask in (("h1_7", xh["horizon"] <= 7), ("h8_28", xh["horizon"].between(8, 28)),
                             ("h29_plus", xh["horizon"] > 28)):
             if hmask.any():
                 metrics[f"mae_{name}"] = float(np.mean(np.abs(pred[hmask] - yh[hmask])))
-    return models, metrics
+    return models, metrics, evaluation
 
 
 def score(cube: Cube, models: dict, horizon: int) -> pd.DataFrame:
@@ -412,12 +443,17 @@ def run(area_type: str, use_mlflow: bool = True) -> dict:
     horizon = forecast_horizon(process_date, datetime.now(NY_TZ).date(), s.forecast_days_ahead)
     log.info("%s: %d areas x %d series, data through %s, forecasting %d days", area_type,
              len(areas), len(SERIES), process_date, horizon)
-    models, metrics = train(cube, MAX_HORIZON)
+    models, metrics, evaluation = train(cube, MAX_HORIZON)
     log.info("%s metrics: %s", area_type, {k: round(v, 3) for k, v in metrics.items()})
     model = (log_to_mlflow(area_type, models, metrics, horizon) if use_mlflow
              else {"name": f"studio_count_{area_type}", "version": "local", "run_id": None})
     rows = snapshot_rows(score(cube, models, horizon), cube, area_type, names, model)
     written = write_snapshot(rows, area_type)
+    if evaluation:
+        from nyc_crime_scripts.gold_ml import evaluation as ev
+
+        ev.write(evaluation, area_type, process_date,
+                 cube.dates[cube.last - HOLDOUT_DAYS + 1].date(), process_date)
     log.info("%s: wrote %d rows for %s..%s", area_type, written, rows["target_date"].min(),
              rows["target_date"].max())
     return {"area_type": area_type, "rows": written, "process_date": str(process_date),

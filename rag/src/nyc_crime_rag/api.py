@@ -26,7 +26,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
-from nyc_crime_rag import agent, llm
+from nyc_crime_rag import agent, answer_cache, llm
 from nyc_crime_rag.config import settings
 from nyc_crime_rag.tools import postgres, retrieval
 from nyc_crime_rag.tools.neo4j_mcp import graph_healthy
@@ -60,6 +60,7 @@ async def lifespan(app: FastAPI):
         await conn.execute("""CREATE TABLE IF NOT EXISTS chat_threads (
                                 thread_id text PRIMARY KEY,
                                 last_seen timestamptz NOT NULL DEFAULT now())""")
+        await conn.execute(answer_cache.TABLE_DDL)
     try:
         await retrieval.check_model()
     except Exception as exc:  # noqa: BLE001 - degrade (no retrieval), don't crash
@@ -103,6 +104,7 @@ async def _sweep_threads() -> None:
                     await conn.execute("DELETE FROM chat_threads WHERE thread_id = %s", (tid,))
             if stale:
                 log.info("expired %d idle conversations", len(stale))
+            await answer_cache.prune(app_state["cp_pool"])
         except Exception:
             log.exception("thread sweep failed")
         await asyncio.sleep(s.thread_sweep_interval_s)
@@ -121,6 +123,25 @@ def _sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
+async def _replay_cached(message: str, config: dict, queue: asyncio.Queue,
+                         models: list[str]) -> bool:
+    """Answer from answer_cache if this opening question was answered earlier today."""
+    try:
+        hit = await answer_cache.get(app_state["cp_pool"], message)
+    except Exception:  # the cache is an optimisation, never a failure
+        log.exception("answer cache lookup failed")
+        return False
+    if not hit:
+        return False
+    events, turn = hit
+    # The conversation remembers the cached turn, so a follow-up has its context.
+    await app_state["graph"].aupdate_state(config, {"turns": [turn]}, as_node="answer")
+    for e in events:
+        await queue.put(e)
+    models.append("cache")
+    return True
+
+
 async def _run_turn(req: ChatRequest, message: str, queue: asyncio.Queue) -> None:
     lf = get_client()
     final: dict = {}
@@ -136,14 +157,25 @@ async def _run_turn(req: ChatRequest, message: str, queue: asyncio.Queue) -> Non
         trace_id = lf.get_current_trace_id()
         config = {"configurable": {"thread_id": req.thread_id},
                   "callbacks": [CallbackHandler()], "recursion_limit": 25}
+        graph = app_state["graph"]
+        recorded: list[dict] = []
         try:
-            async for mode, chunk in app_state["graph"].astream(
-                    {"message": message}, config, stream_mode=["custom", "values"]):
-                if mode == "custom":
-                    await queue.put(chunk)
-                else:
-                    final = chunk
-            outcome = final.get("outcome") or "answered"
+            first = not (await graph.aget_state(config)).values.get("turns")
+            if first and await _replay_cached(message, config, queue, models):
+                final, outcome = {"outcome": "answered", "route": "cache"}, "answered"
+            else:
+                async for mode, chunk in graph.astream(
+                        {"message": message}, config, stream_mode=["custom", "values"]):
+                    if mode == "custom":
+                        await queue.put(chunk)
+                        recorded.append(chunk)
+                    else:
+                        final = chunk
+                outcome = final.get("outcome") or "answered"
+                turn = (final.get("turns") or [None])[-1]
+                if first and answer_cache.cacheable(outcome, recorded, turn):
+                    with contextlib.suppress(Exception):
+                        await answer_cache.put(app_state["cp_pool"], message, recorded, turn)
         except llm.RateLimited as exc:
             outcome = "rate_limited"
             await queue.put({"event": "error", "data": {
@@ -257,4 +289,10 @@ async def health():
     # Postgres + memory are required; graph/embeddings degrade gracefully (SQL fallback).
     ok = checks["postgres"] and checks["memory"]
     status = "ok" if all(checks.values()) else ("degraded" if ok else "down")
-    return JSONResponse({"status": status, "checks": checks}, status_code=200 if ok else 503)
+    # Whether a new question can reach a model now, from the rate limits seen so far; the
+    # chat page shows when the free quota is used up before anyone types.
+    available, retry_after = llm.availability()
+    ai = {"available": available, "retry_after": retry_after,
+          "message": None if available else llm.busy_message(retry_after)}
+    return JSONResponse({"status": status, "checks": checks, "ai": ai},
+                        status_code=200 if ok else 503)

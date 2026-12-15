@@ -1,0 +1,426 @@
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+import type {
+  AreaEvaluation,
+  EvaluationHorizon,
+  EvaluationModel,
+  EvaluationReport,
+  EvaluationRow,
+} from '../api'
+import { endpoints } from '../api'
+import { StatusMessage } from '../components/StatusMessage'
+import { formatFullDate } from '../format'
+import { PageHeader } from '../shell/PageHeader'
+import { useApi } from '../useApi'
+import { LINKS } from '../shell/links'
+
+// The engineering case study: who built it, the decisions behind it, how well the forecast
+// does against simpler models (live from /api/model-evaluation), why each technology is in
+// the stack, and what the forecasts must not be used for. Sections have ids so the footer can
+// link to them (#evaluation, #stack, #responsible-use).
+
+const AREA_LABEL: Record<AreaEvaluation['area_type'], string> = {
+  precinct: 'Precincts',
+  council_district: 'Council districts',
+  neighborhood: 'Neighborhoods',
+}
+
+const MODEL_LABEL: Record<EvaluationModel, { name: string; what: string }> = {
+  seasonal_naive: {
+    name: 'Seasonal naïve',
+    what: 'Average of the same weekday over the last four weeks',
+  },
+  poisson_glm: {
+    name: 'Poisson regression',
+    what: 'Linear model on recent levels, weekday, month, holiday',
+  },
+  lightgbm: { name: 'LightGBM (live model)', what: 'Gradient-boosted trees, Poisson and quantile' },
+}
+const MODELS: EvaluationModel[] = ['seasonal_naive', 'poisson_glm', 'lightgbm']
+const HORIZONS: { key: Exclude<EvaluationHorizon, 'all'>; label: string }[] = [
+  { key: '1-7', label: '1–7 days' },
+  { key: '8-28', label: '8–28 days' },
+  { key: '29+', label: '29+ days' },
+]
+
+const DECISIONS: [string, string][] = [
+  [
+    'Forecast directly at every distance, not one day at a time',
+    'NYPD publishes quarterly, so the newest real day is one to four months behind today. Predicting tomorrow, then the day after from that, compounds errors over a hundred steps for 17 crime series in 390 areas. One model per area type instead predicts any day up to 150 days out, with the distance as a feature, so it learns how much recent history still matters.',
+  ],
+  [
+    'Measure against baselines, and publish the result',
+    'The live model is scored nightly on eight held-out weeks it never trained on, next to two simpler models. The table below is that run, including where the gain is small.',
+  ],
+  [
+    'Stop the forecast when the data looks broken',
+    'Ten data-quality checks run on every release. A failed check (rows lost, duplicates, dates in the future) ends that night’s run, so nothing is forecast from a bad load. Warnings are shown on the Architecture page.',
+  ],
+  [
+    'Keep the chat read-only and show its work',
+    'The assistant’s database logins can only read: Neo4j through a read-only MCP server, PostgreSQL as a SELECT-only role with a 15-second limit. Every query it writes is also checked before it runs, and each answer shows the data and the query behind it.',
+  ],
+  [
+    'Design for a free AI quota',
+    'The chat runs on Groq’s free tier. When the main model’s quota runs out it switches to a second model with its own quota, each visitor is rate limited, and the page says when the assistant is unavailable instead of failing silently.',
+  ],
+  [
+    'Serve the site from the edge, keep the data private',
+    'The website is a Cloudflare Worker deployed by GitHub Actions. Data requests travel through a Cloudflare Tunnel to the Docker stack, which opens no ports and refuses any request without the Worker’s secret.',
+  ],
+]
+
+const WHY: { tool: string; why: string; tradeoff: string }[] = [
+  {
+    tool: 'Apache Airflow',
+    why: 'Five scheduled pipelines with dependencies: ingest, then quality checks, then forecasts. Retries, run history and reruns of a single step come built in.',
+    tradeoff: 'A cron job could start the scripts, but not order, retry or show them.',
+  },
+  {
+    tool: 'Apache Spark',
+    why: 'Cleans 16 million complaint and arrest rows and builds daily counts for every area, crime type and day, as distributed jobs that write Iceberg tables.',
+    tradeoff:
+      'One machine with pandas or DuckDB would manage this volume. Spark keeps the same jobs ready for a cluster, at the cost of JVM memory and start-up time.',
+  },
+  {
+    tool: 'Apache Iceberg',
+    why: 'Each quarterly release is an atomic snapshot that can be inspected or rolled back, and the forecasting job reads the gold tables from Python (pyiceberg) without starting Spark.',
+    tradeoff: 'Plain Parquet files are simpler but have no atomic commits or table history.',
+  },
+  {
+    tool: 'MinIO',
+    why: 'S3-compatible storage for the raw downloads and the Iceberg warehouse, so the same code runs against Amazon S3.',
+    tradeoff: 'A local folder would work on one machine only.',
+  },
+  {
+    tool: 'PostgreSQL',
+    why: 'Serves the website: indexed tables answer map, chart and forecast queries in milliseconds, and it stores the chat’s memory.',
+    tradeoff: 'Iceberg is built for batch processing, not for quick lookups.',
+  },
+  {
+    tool: 'Neo4j',
+    why: 'Holds the last five years as a graph (crime, day, type, area, neighbouring areas) plus the chat’s knowledge notes with a vector index, so “nearby” and multi-step questions are one query.',
+    tradeoff:
+      'PostgreSQL could answer most single-area questions; the graph earns its place on neighbourhood and relationship questions.',
+  },
+  {
+    tool: 'MCP (Model Context Protocol)',
+    why: 'The assistant reaches Neo4j only through a read-only MCP server: a standard tool interface the model cannot use to write.',
+    tradeoff:
+      'Calling the database directly from the agent would be simpler, with no hard read-only boundary.',
+  },
+  {
+    tool: 'LightGBM',
+    why: 'One model per area type covers 17 crime series in up to 262 areas, with Poisson and quantile objectives for the forecast and its 80% range. It beats both baselines below.',
+    tradeoff: 'A model per series would be easier to explain, but there are 6,630 of them.',
+  },
+  {
+    tool: 'MLflow',
+    why: 'Every nightly model is registered as a new version with its parameters and accuracy, so any forecast can be traced to the model that made it.',
+    tradeoff: 'Saving model files by hand loses which model made which forecast.',
+  },
+  {
+    tool: 'LangGraph + Groq',
+    why: 'The chat is a fixed graph of steps (understand, look up, choose a source, query safely, answer), each testable, running an open-weight model on Groq’s fast inference.',
+    tradeoff: 'A free-form agent is quicker to build and harder to keep correct.',
+  },
+]
+
+const pct = (x: number | null | undefined, digits = 1) =>
+  x === null || x === undefined ? '—' : `${(100 * x).toFixed(digits)}%`
+
+function find(
+  rows: EvaluationRow[],
+  model: EvaluationModel,
+  scope: 'all' | 'total',
+  horizon: EvaluationHorizon,
+) {
+  return rows.find((r) => r.model === model && r.series_scope === scope && r.horizon === horizon)
+}
+
+export function CaseStudyPage() {
+  const report = useApi<EvaluationReport>(endpoints.modelEvaluation())
+  const location = useLocation()
+
+  // The footer links to sections (#evaluation): scroll there once the page has content.
+  useEffect(() => {
+    if (!location.hash) return
+    const el = document.getElementById(location.hash.slice(1))
+    if (el) el.scrollIntoView({ block: 'start' })
+  }, [location.hash, report.data])
+
+  return (
+    <main className="page case-study">
+      <PageHeader eyebrow="Case study" title="How it was built, and how well it works.">
+        <p>
+          A full-stack crime analytics platform for New York City, designed and built by{' '}
+          <a href={LINKS.portfolio}>Madhavan Balaji</a>: data pipeline, forecasting models, API, AI
+          assistant, website and deployment.
+        </p>
+      </PageHeader>
+
+      <div className="case-links">
+        <a className="case-link" href={LINKS.repo}>
+          Source code on GitHub
+        </a>
+        <a className="case-link" href={LINKS.linkedin}>
+          LinkedIn
+        </a>
+        <a className="case-link" href={LINKS.portfolio}>
+          Portfolio
+        </a>
+      </div>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>What I built</h2>
+        </div>
+        <p className="case-prose">
+          New York publishes every reported crime complaint since 2006. This project turns that feed
+          into forecasts per neighborhood, precinct and council district, dashboards, and a chat
+          assistant that answers questions with the data and query behind each answer. It started
+          from the architecture of a friend’s <a href={LINKS.chicago}>Chicago crime project</a> and
+          rebuilds it on NYPD data, adding the Airflow, Spark and Iceberg pipeline, data-quality
+          checks, per-crime-type forecasts with likely ranges, the baseline evaluation below, and
+          the Cloudflare deployment. Everything runs from one Docker Compose file, with tests on
+          every change.
+        </p>
+        <ol className="case-decisions">
+          {DECISIONS.map(([title, text]) => (
+            <li key={title}>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="card" id="evaluation">
+        <Evaluation report={report.data} loading={report.loading} error={report.error} />
+      </section>
+
+      <section className="card" id="stack">
+        <div className="card-head">
+          <h2>Why each technology is here</h2>
+          <p className="card-sub">What each one does in this project, and what it costs.</p>
+        </div>
+        <dl className="case-why">
+          {WHY.map((w) => (
+            <div key={w.tool}>
+              <dt>{w.tool}</dt>
+              <dd>
+                {w.why}
+                <span className="case-tradeoff">{w.tradeoff}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <p className="card-note">
+          The full list, in plain language, is on the <Link to="/architecture">Architecture</Link>{' '}
+          page.
+        </p>
+      </section>
+
+      <section className="card" id="responsible-use">
+        <ResponsibleUse />
+      </section>
+    </main>
+  )
+}
+
+function Evaluation({
+  report,
+  loading,
+  error,
+}: {
+  report?: EvaluationReport
+  loading: boolean
+  error?: string
+}) {
+  const areas = report?.areas ?? []
+  const [areaType, setAreaType] = useState<AreaEvaluation['area_type']>('precinct')
+  const [scope, setScope] = useState<'all' | 'total'>('all')
+  const area = areas.find((a) => a.area_type === areaType) ?? areas[0]
+
+  const head = (
+    <div className="card-head">
+      <h2>Model evaluation</h2>
+      <p className="card-sub">
+        The live forecast against two simpler models, all scored on the same eight weeks of held-out
+        data that no model trained on.
+      </p>
+    </div>
+  )
+  if (!area) {
+    return (
+      <>
+        {head}
+        {error ? (
+          <StatusMessage error={error} what="the model evaluation" />
+        ) : (
+          <p className="status" role="status">
+            {loading ? 'Loading…' : 'The evaluation appears after the next forecast run.'}
+          </p>
+        )}
+      </>
+    )
+  }
+
+  const rows = area.rows
+  const best = find(rows, 'lightgbm', scope, 'all')
+  const naive = find(rows, 'seasonal_naive', scope, 'all')
+  const gain = best?.wape && naive?.wape ? 1 - best.wape / naive.wape : null
+  const lowestWape = Math.min(...MODELS.map((m) => find(rows, m, scope, 'all')?.wape ?? Infinity))
+
+  return (
+    <>
+      {head}
+      <div className="case-controls">
+        <div className="segmented segmented-small" role="group" aria-label="Area level">
+          {areas.map((a) => (
+            <button
+              key={a.area_type}
+              type="button"
+              aria-pressed={a.area_type === area.area_type}
+              onClick={() => setAreaType(a.area_type)}
+            >
+              {AREA_LABEL[a.area_type]}
+            </button>
+          ))}
+        </div>
+        <div className="segmented segmented-small" role="group" aria-label="What is forecast">
+          <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
+            Every crime type
+          </button>
+          <button type="button" aria-pressed={scope === 'total'} onClick={() => setScope('total')}>
+            Daily total
+          </button>
+        </div>
+      </div>
+
+      {gain !== null && (
+        <p className="case-headline">
+          {gain > 0 ? (
+            <>
+              The live model’s error is <strong>{pct(gain, 0)} lower</strong> than the seasonal
+              naïve baseline’s
+            </>
+          ) : (
+            <>The live model does not beat the seasonal naïve baseline here</>
+          )}{' '}
+          ({pct(best?.wape)} WAPE against {pct(naive?.wape)}), and its 80% range contains the actual
+          count {pct(best?.coverage, 0)} of the time.
+        </p>
+      )}
+
+      <div className="table-scroll table-full">
+        <table className="case-table">
+          <caption className="visually-hidden">
+            Accuracy of three models on held-out days, {AREA_LABEL[area.area_type].toLowerCase()},{' '}
+            {scope === 'all' ? 'every crime type' : 'daily total'}
+          </caption>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th className="num">MAE</th>
+              <th className="num">WAPE</th>
+              <th className="num">80% range covers</th>
+              {HORIZONS.map((h) => (
+                <th key={h.key} className="num">
+                  WAPE, {h.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {MODELS.map((m) => {
+              const r = find(rows, m, scope, 'all')
+              const isBest = r?.wape === lowestWape
+              return (
+                <tr key={m} className={m === 'lightgbm' ? 'is-live' : undefined}>
+                  <td>
+                    <strong>{MODEL_LABEL[m].name}</strong>
+                    <span className="case-model-what">{MODEL_LABEL[m].what}</span>
+                  </td>
+                  <td className="num">{r ? r.mae.toFixed(2) : '—'}</td>
+                  <td className="num">{isBest ? <strong>{pct(r?.wape)}</strong> : pct(r?.wape)}</td>
+                  <td className="num">{r?.coverage === null ? 'no range' : pct(r?.coverage, 0)}</td>
+                  {HORIZONS.map((h) => (
+                    <td key={h.key} className="num">
+                      {pct(find(rows, m, scope, h.key)?.wape)}
+                    </td>
+                  ))}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <dl className="case-defs">
+        <div>
+          <dt>MAE</dt>
+          <dd>Average miss, in complaints per area per day.</dd>
+        </div>
+        <div>
+          <dt>WAPE</dt>
+          <dd>All misses added up, as a share of all actual complaints. Lower is better.</dd>
+        </div>
+        <div>
+          <dt>80% range covers</dt>
+          <dd>How often the actual count fell inside the likely range. The target is about 80%.</dd>
+        </div>
+      </dl>
+      <p className="card-note">
+        Held out: forecasts made each week from {formatFullDate(area.holdout_start)} to{' '}
+        {formatFullDate(area.holdout_end)}, for every day after each one up to the end of the data (
+        {best?.n.toLocaleString()} area-days{scope === 'all' ? ' across 17 crime series' : ''}). The
+        gains are real but modest: daily crime counts per area are noisy, and much of what the model
+        can know is the recent level the baseline already uses. On sparse series the range is wider
+        than it needs to be; the Poisson regression’s range is too narrow because real counts vary
+        more than a Poisson distribution allows. Recomputed with every nightly forecast.
+      </p>
+    </>
+  )
+}
+
+export function ResponsibleUse() {
+  return (
+    <>
+      <div className="card-head">
+        <h2>Responsible use</h2>
+      </div>
+      <ul className="case-responsible">
+        <li>
+          <strong>It forecasts counts, not people.</strong> Every number is a total of reported
+          complaints for an area and a day. Nothing here predicts who will commit a crime, or where
+          any individual will be.
+        </li>
+        <li>
+          <strong>Reported is not the same as happened.</strong> The data holds only crimes that
+          were reported and recorded. Reporting rates differ between neighborhoods and communities,
+          and police activity shapes what gets recorded, so these patterns carry those biases.
+        </li>
+        <li>
+          <strong>Not for policing or enforcement decisions.</strong> Using these forecasts to
+          decide where to patrol, whom to stop or how to judge a neighborhood would feed that bias
+          back into the next year’s data. The project is a portfolio piece and a way to explore
+          public data.
+        </li>
+        <li>
+          <strong>Demographics are as recorded.</strong> Victim and suspect age, sex and race on the
+          Analytics page are what the NYPD recorded, often missing, and describe incidents, not
+          groups.
+        </li>
+        <li>
+          <strong>The assistant can be wrong.</strong> Check the data and query shown under each
+          answer. It won’t give details about individual victims or exact locations.
+        </li>
+      </ul>
+      <p className="card-note">
+        Data: NYC Open Data (NYPD complaints, arrests and shootings; MTA ridership; 2020 Census).
+        Not affiliated with the NYPD or the City of New York.
+      </p>
+    </>
+  )
+}
