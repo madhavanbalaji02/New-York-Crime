@@ -88,3 +88,12 @@ def test_models_used_records_the_model_that_answered():
         return used
 
     assert asyncio.run(turn()) == ["small"]
+
+
+def test_availability_follows_the_rate_limits_seen():
+    assert llm.availability() == (True, None)
+    llm._busy_until["big"] = llm.time.monotonic() + 3600
+    assert llm.availability() == (True, None)  # the fallback model is still free
+    llm._busy_until["small"] = llm.time.monotonic() + 600
+    free, wait = llm.availability()
+    assert not free and 590 < wait <= 600  # the first model to free up

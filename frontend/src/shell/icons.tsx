@@ -95,3 +95,14 @@ export const ChevronIcon = () => (
     <path d="m9 6 6 6-6 6" />
   </Icon>
 )
+
+export const CaseStudyIcon = () => (
+  <Icon>
+    <path
+      d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20V3.5Z"
+      transform="translate(-0.5 0)"
+    />
+    <path d="M13.5 3.5V8h4.5" transform="translate(-0.5 0)" />
+    <path d="M9.5 12.5h5M9.5 16h5" transform="translate(-0.5 0)" />
+  </Icon>
+)

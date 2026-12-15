@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { PageHeader } from '../shell/PageHeader'
 import type { AreaCollection, Granularity, StudioSnapshot, Trend } from '../api'
 import { endpoints, GRANULARITIES } from '../api'
@@ -71,6 +72,12 @@ export function ForecastPage() {
             </>
           )}
           .
+        </p>
+        <p className="page-header-note">
+          These are counts of reported complaints per area, not predictions about people, and they
+          carry the biases of what gets reported. Not for policing decisions.{' '}
+          <Link to="/case-study#responsible-use">Responsible use</Link> ·{' '}
+          <Link to="/case-study#evaluation">How accurate</Link>
         </p>
       </PageHeader>
 

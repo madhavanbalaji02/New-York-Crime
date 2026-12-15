@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { AssistantHealth } from '../api'
+import { endpoints } from '../api'
 import { PageHeader } from '../shell/PageHeader'
+import { useApi } from '../useApi'
 import { AssistantMessage } from '../components/chat/AssistantMessage'
 import { ChartPanel } from '../components/chat/ChartPanel'
 import { ChatSidebar } from '../components/chat/ChatSidebar'
@@ -42,6 +45,9 @@ export function ChatPage() {
   const abortRef = useRef<AbortController | null>(null)
   const listEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // Checked on load so a used-up AI quota is said up front, not after someone has typed.
+  const health = useApi<AssistantHealth>(endpoints.assistantHealth())
+  const quotaNotice = health.data?.ai && !health.data.ai.available ? health.data.ai.message : null
 
   // Persist the transcript between answers (not on every streamed token).
   useEffect(() => {
@@ -252,6 +258,13 @@ export function ChatPage() {
               ))}
             </div>
           </PageHeader>
+        )}
+
+        {quotaNotice && (
+          <p className="chat-notice" role="status">
+            {quotaNotice} Questions already answered today, like the examples, still answer instantly, and
+            every dashboard works as usual.
+          </p>
         )}
 
         <div className="chat-log" aria-live="polite">

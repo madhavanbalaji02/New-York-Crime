@@ -4,9 +4,11 @@ import { Route, Routes, useLocation } from 'react-router-dom'
 import { AnalyticsPage } from './pages/AnalyticsPage'
 import { AreaPage } from './pages/AreaPage'
 import { ArchitecturePage } from './pages/ArchitecturePage'
+import { CaseStudyPage } from './pages/CaseStudyPage'
 import { ForecastPage } from './pages/ForecastPage'
 import { ShootingsPage } from './pages/ShootingsPage'
 import { SubwayPage } from './pages/SubwayPage'
+import { Footer } from './shell/Footer'
 import { Navigation } from './shell/Navigation'
 import { Sky } from './shell/Sky'
 import { useReveal } from './shell/useReveal'
@@ -45,6 +47,7 @@ export default function App() {
             <Route path="/shootings" element={<ShootingsPage />} />
             <Route path="/subway" element={<SubwayPage />} />
             <Route path="/architecture" element={<ArchitecturePage />} />
+            <Route path="/case-study" element={<CaseStudyPage />} />
             <Route
               path="/chat"
               element={
@@ -54,6 +57,7 @@ export default function App() {
               }
             />
           </Routes>
+          <Footer />
         </motion.div>
       </AnimatePresence>
     </MotionConfig>

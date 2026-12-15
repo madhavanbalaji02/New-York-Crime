@@ -135,6 +135,15 @@ async def stream_text(model: Model, messages: list[BaseMessage], config=None
             yield chunk.content
 
 
+def availability() -> tuple[bool, float | None]:
+    """(a model is free now, seconds until one is if not), from the rate limits seen so far."""
+    now = time.monotonic()
+    waits = [_busy_until.get(n, 0.0) - now for n in model_names()]
+    if any(w <= 0 for w in waits):
+        return True, None
+    return False, max(min(waits), 0.0)
+
+
 def busy_message(retry_after: float | None) -> str:
     """What the chat says when every model is rate limited."""
     if retry_after is None or retry_after <= 90:

@@ -7,6 +7,7 @@ import {
   AnalyticsIcon,
   AreaIcon,
   ArchitectureIcon,
+  CaseStudyIcon,
   ChatIcon,
   ChevronIcon,
   ForecastIcon,
@@ -53,12 +54,23 @@ const PAGES: Page[] = [
   },
 ]
 
+// Reached from the footer on large screens; on phones also from the More sheet.
+const SHEET_EXTRA: Page[] = [
+  {
+    path: '/case-study',
+    label: 'Case study',
+    short: 'Case study',
+    icon: <CaseStudyIcon />,
+    blurb: 'Decisions, model evaluation, responsible use',
+  },
+]
+
 // Phones: four tabs and a "More" sheet, as in Apple's own apps
 const TAB_PATHS = ['/', '/area', '/analytics', '/chat']
-const MORE_PAGES = PAGES.filter((p) => !TAB_PATHS.includes(p.path))
+const MORE_PAGES = [...PAGES.filter((p) => !TAB_PATHS.includes(p.path)), ...SHEET_EXTRA]
 
 const pageOf = (pathname: string) =>
-  PAGES.find((p) => p.path !== '/' && pathname.startsWith(p.path))?.path ??
+  [...PAGES, ...SHEET_EXTRA].find((p) => p.path !== '/' && pathname.startsWith(p.path))?.path ??
   (pathname === '/' ? '/' : null)
 
 export function Navigation() {
