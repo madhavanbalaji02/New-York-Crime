@@ -10,10 +10,15 @@ ranges, a FastAPI backend, a LangGraph assistant, and a React site served from C
 [Responsible use](https://nyccrime.fyi/case-study#responsible-use)
 
 Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
-[LinkedIn](https://www.linkedin.com/in/madhavanbalaji/)). It started from the architecture of
-[a friend's Chicago project](https://github.com/Vigneshwarr3/chicago_crime_project) and
-rebuilds it on NYPD data, adding the lakehouse pipeline, data-quality gate, per-crime-type
-forecasts, baseline evaluation and Cloudflare deployment.
+[LinkedIn](https://www.linkedin.com/in/madhavanbalaji/)).
+
+> **Credit.** This project is inspired by Vigneshwarr's **Chicago Crime Project**
+> ([live site](https://chicagocrimeproject.vigneshwarr.com/) ·
+> [source code](https://github.com/Vigneshwarr3/chicago_crime_project)). Seeing his work is
+> what made me want to build the same idea for New York City. I followed its architecture,
+> pages and chat assistant design, rebuilt them on NYPD open data, and added the Airflow,
+> Spark and Iceberg pipeline, the data-quality gate, per-crime-type forecasts with likely
+> ranges, the baseline evaluation and the Cloudflare deployment. Thank you, Vigneshwarr.
 
 ![Forecast page](docs/screenshots/forecast.png)
 
