@@ -3267,6 +3267,12 @@ tr.is-selected:hover td {
   line-height: 1.5;
 }
 
+.site-footer-copyright {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
 @media (max-width: 560px) {
   .case-model-what {
     display: none;
