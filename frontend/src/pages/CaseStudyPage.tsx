@@ -17,7 +17,8 @@ import { LINKS } from '../shell/links'
 // The engineering case study: who built it, the decisions behind it, how well the forecast
 // does against simpler models (live from /api/model-evaluation), why each technology is in
 // the stack, and what the forecasts must not be used for. Sections have ids so the footer can
-// link to them (#evaluation, #stack, #responsible-use).
+// link to them (#evaluation, #stack, #responsible-use). The ablation (#lift) and the graph example
+// (#graph) are fixed results from one-off runs, so their numbers are written here, not fetched.
 
 const AREA_LABEL: Record<AreaEvaluation['area_type'], string> = {
   precinct: 'Precincts',
@@ -101,7 +102,7 @@ const WHY: { tool: string; why: string; tradeoff: string }[] = [
     tool: 'Neo4j',
     why: 'Holds the last five years as a graph (crime, day, type, area, neighbouring areas) plus the chat’s knowledge notes with a vector index, so “nearby” and multi-step questions are one query.',
     tradeoff:
-      'PostgreSQL could answer most single-area questions; the graph earns its place on neighbourhood and relationship questions.',
+      'PostgreSQL answers single-area questions just as well. Which areas border which exists only in the graph, so questions that cross borders (below) are one pattern instead of spatial joins.',
   },
   {
     tool: 'MCP (Model Context Protocol)',
@@ -198,6 +199,14 @@ export function CaseStudyPage() {
 
       <section className="card" id="evaluation">
         <Evaluation report={report.data} loading={report.loading} error={report.error} />
+      </section>
+
+      <section className="card" id="lift">
+        <Lift />
+      </section>
+
+      <section className="card" id="graph">
+        <GraphExample />
       </section>
 
       <section className="card" id="stack">
@@ -377,9 +386,140 @@ function Evaluation({
         {formatFullDate(area.holdout_end)}, for every day after each one up to the end of the data (
         {best?.n.toLocaleString()} area-days{scope === 'all' ? ' across 17 crime series' : ''}). The
         gains are real but modest: daily crime counts per area are noisy, and much of what the model
-        can know is the recent level the baseline already uses. On sparse series the range is wider
-        than it needs to be; the Poisson regression’s range is too narrow because real counts vary
+        can know is the recent level the baseline already uses. For ranges, closer to 80% is better,
+        not higher: per crime type the Poisson regression’s ranges cover about 90% because they are
+        too wide on sparse series, and on daily totals they cover 64–80% because real counts vary
         more than a Poisson distribution allows. Recomputed with every nightly forecast.
+      </p>
+    </>
+  )
+}
+
+// Feature ablation: the live model retrained with feature groups removed, at four forecast dates
+// (data through 31 Dec 2025, 1 Apr, 1 Jul and 30 Sep 2026) for each of the three area levels, so 12
+// comparisons. Numbers from gold_ml/ablation.py --folds 4.
+const ABLATION: { variant: string; all: number; total: number; better: number }[] = [
+  { variant: 'Seasonal naïve baseline', all: 7.8, total: 10.2, better: 0 },
+  {
+    variant: 'Without calendar (weekday, month, weekend, holiday)',
+    all: 1.4,
+    total: 2.0,
+    better: 5,
+  },
+  { variant: 'Without month only', all: 0.4, total: 0.6, better: 7 },
+  { variant: 'Without area and crime-type identity', all: -0.4, total: -1.1, better: 9 },
+  { variant: 'Without calendar and identity', all: 0.9, total: 1.7, better: 5 },
+]
+
+const signed = (x: number) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)}%`
+
+function Lift() {
+  return (
+    <>
+      <div className="card-head">
+        <h2>Why not just a seasonal baseline?</h2>
+        <p className="card-sub">
+          The live model retrained with groups of features removed, at four forecast dates over the
+          past year, for all three area levels.
+        </p>
+      </div>
+      <p className="case-headline">
+        The baseline lost all <strong>12 of 12</strong> comparisons; its error was on average{' '}
+        <strong>8% higher</strong> per crime type and 10% higher on daily totals. The gap was
+        largest in December (precinct daily totals: 26.3% WAPE against 22.6%), when the holiday
+        weeks break the “same weekday last month” pattern.
+      </p>
+      <div className="table-scroll table-full">
+        <table className="case-table">
+          <caption className="visually-hidden">
+            Change in error against the live model when features are removed
+          </caption>
+          <thead>
+            <tr>
+              <th>Compared with the live model</th>
+              <th className="num">Error change, every crime type</th>
+              <th className="num">Error change, daily total</th>
+              <th className="num">Better than live</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ABLATION.map((a) => (
+              <tr key={a.variant}>
+                <td>{a.variant}</td>
+                <td className="num">{signed(a.all)}</td>
+                <td className="num">{signed(a.total)}</td>
+                <td className="num">{a.better} of 12</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="case-prose case-after-table">
+        Where the lift comes from: given only the baseline’s own inputs (the same-weekday average,
+        the crime type and the distance ahead), the model does no better than the baseline. The gain
+        comes from combining the recent and longer-run levels with last year’s counts; each of those
+        groups alone adds little because they overlap. The calendar features help on average and
+        most around holidays, so they stay. Dropping the area and crime-type identity was slightly
+        better in 9 of 12 runs, by under 1.1%; that is a candidate for the next retraining, not a
+        change made on a result this small.
+      </p>
+    </>
+  )
+}
+
+const GRAPH_QUERY = `MATCH (home:Precinct {id: 75})-[:ADJACENT_TO*1..2]-(p:Precinct)
+WHERE p <> home
+WITH home, collect(DISTINCT p) AS nearby
+MATCH (:CrimeType {name: 'Robbery'})<-[:OF_TYPE]-(c:Crime)-[:IN_PRECINCT]->(p)
+WHERE c.year IN [2024, 2025] AND p IN nearby
+WITH home, p,
+     sum(CASE c.year WHEN 2024 THEN 1 ELSE 0 END) AS robberies_2024,
+     sum(CASE c.year WHEN 2025 THEN 1 ELSE 0 END) AS robberies_2025
+RETURN p.name AS precinct,
+       CASE WHEN (home)-[:ADJACENT_TO]-(p) THEN 1 ELSE 2 END AS borders_away,
+       robberies_2024, robberies_2025, robberies_2025 - robberies_2024 AS change
+ORDER BY change DESC`
+
+function GraphExample() {
+  return (
+    <>
+      <div className="card-head">
+        <h2>Questions that cross borders</h2>
+        <p className="card-sub">
+          Where the graph earns its place, and the assistant answering with the query it ran.
+        </p>
+      </div>
+      <figure className="case-figure">
+        <img
+          src="/images/assistant-answer.png"
+          width={870}
+          height={825}
+          loading="lazy"
+          alt="The chat assistant answering “Which precincts next to the 75th precinct saw robberies rise from 2024 to 2025?”: the 73rd (258 to 305) and the 69th (84 to 106), with the data table and the Cypher query it ran shown below the answer."
+        />
+        <figcaption>
+          The assistant on the live site. “Next to” becomes one <code>ADJACENT_TO</code> hop in the
+          query it writes, and the data and query are shown under every answer.
+        </figcaption>
+      </figure>
+      <p className="case-prose">
+        One step further:{' '}
+        <em>which precincts within two borders of the 75th (East New York) saw robberies rise?</em>{' '}
+        In the graph the distance is a number in the pattern, <code>*1..2</code>:
+      </p>
+      <div className="query-view case-query">
+        <p className="query-label">Cypher</p>
+        <pre>
+          <code>{GRAPH_QUERY}</code>
+        </pre>
+      </div>
+      <p className="case-prose case-after-table">
+        It returns 20 precincts in about 3 seconds over five years of complaints on one laptop. Five
+        rose, led by the 73rd next door (+47) and the 67th two borders away (+32); the 83rd fell
+        most (−126). PostgreSQL holds no area boundaries at all: the borders are computed once from
+        the city’s boundary files when the graph is built and stored as <code>ADJACENT_TO</code>{' '}
+        links. To ask this in SQL I would need to load the shapes, find neighbours with a PostGIS
+        self-join, and join again for every extra border.
       </p>
     </>
   )
