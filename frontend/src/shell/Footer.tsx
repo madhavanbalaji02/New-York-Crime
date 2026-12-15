@@ -24,6 +24,9 @@ export function Footer() {
         Forecasts are of reported complaints per area, not of individuals, and are not for policing
         decisions. Data from NYC Open Data; not affiliated with the NYPD or the City of New York.
       </p>
+      <p className="site-footer-copyright">
+        © {new Date().getFullYear()} Madhavan Balaji. All rights reserved.
+      </p>
     </footer>
   )
 }
