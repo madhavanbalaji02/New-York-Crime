@@ -10,6 +10,9 @@ server, with a free domain and free HTTPS. Total cost: $0.
 | HTTPS | Caddy with a Let's Encrypt certificate (`infra/docker-compose.prod.yml`) | Automatic, renews itself |
 | Chat model | Groq free tier (your existing key) | See *Limits* below |
 
+Prefer Cloudflare? [cloudflare.md](cloudflare.md) serves the website from Cloudflare Workers,
+deployed by GitHub Actions, and reaches the data through a Cloudflare Tunnel.
+
 You do steps 1–3 by hand in a browser. Everything after that is copy-paste.
 
 ## 1. Create the server

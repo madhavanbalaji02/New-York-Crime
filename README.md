@@ -82,7 +82,9 @@ NYPD data is shaped differently from Chicago's, and the design follows the data:
 - **Hosting.** The Chicago project ran on an existing server (Vault, Cloudflare Tunnel,
   shared databases). Here `infra/docker-compose.yml` starts every service, bound to
   localhost. [deploy/README.md](deploy/README.md) puts it online for free (Oracle Cloud
-  Always Free, DuckDNS, Caddy HTTPS).
+  Always Free, DuckDNS, Caddy HTTPS); [deploy/cloudflare.md](deploy/cloudflare.md) puts the
+  website on Cloudflare Workers, deployed by GitHub Actions, with the data reached through a
+  Cloudflare Tunnel.
 
 ## Running it
 

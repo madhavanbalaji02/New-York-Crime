@@ -86,4 +86,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: docker compose config
         working-directory: infra
-        run: cp .env.example .env && docker compose config --quiet
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          SITE_DOMAIN=example.org docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+          CLOUDFLARE_TUNNEL_TOKEN=x ORIGIN_SECRET=x docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml config --quiet

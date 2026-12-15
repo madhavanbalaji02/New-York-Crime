@@ -1,0 +1,16 @@
+// The public site on Cloudflare Workers (deploy/cloudflare.md). Deployed by
+// .github/workflows/deploy.yml after `npm run build`; ORIGIN_SECRET is a Worker secret.
+{
+  "name": "nyc-crime",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // BrowserRouter: a hard load of /analytics serves index.html.
+    "not_found_handling": "single-page-application",
+    // Only these paths run the Worker; everything else is a static file.
+    "run_worker_first": ["/api/*", "/rag-api/*"]
+  },
+  "observability": { "enabled": true }
+}
