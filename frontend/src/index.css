@@ -500,23 +500,17 @@ button:not(:disabled):active,
   flex: none;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: var(--text-strong);
-  color: var(--bg);
-  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.3);
+  border-radius: 22.5%;
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.35);
   transition:
     rotate 0.5s var(--ease-spring),
     scale 0.3s var(--ease-spring);
 }
 
-.brand-mark svg {
-  width: 20px;
-  height: auto;
-  margin-top: 2px;
-}
-
-.brand-mark svg path {
-  fill: currentColor;
+.brand-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand:hover .brand-mark {
