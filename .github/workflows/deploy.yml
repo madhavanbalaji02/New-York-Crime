@@ -1,0 +1,68 @@
+name: Deploy
+
+# Publishes the website to Cloudflare Workers on every merge to main that touches the frontend
+# (deploy/cloudflare.md). The data, API and chat stay in Docker on the host machine; the Worker
+# reaches them through a Cloudflare Tunnel. Skipped, without failing, until the Cloudflare
+# secrets below are set.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  cloudflare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      # Repository secrets (Settings → Secrets and variables → Actions).
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ORIGIN_SECRET: ${{ secrets.ORIGIN_SECRET }}
+      # Repository variable: the tunnel's address, e.g. https://origin.example.com. Empty until
+      # the tunnel exists; the site then loads and says its data server isn't connected.
+      ORIGIN_URL: ${{ vars.ORIGIN_URL }}
+    steps:
+      - name: Check Cloudflare is set up
+        id: ready
+        working-directory: .
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -n "$ORIGIN_SECRET" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Cloudflare deploy skipped: set CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and ORIGIN_SECRET (deploy/cloudflare.md)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/checkout@v7
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - if: steps.ready.outputs.ok == 'true'
+        run: npm ci
+      - if: steps.ready.outputs.ok == 'true'
+        run: npm run build
+      - if: steps.ready.outputs.ok == 'true'
+        uses: cloudflare/wrangler-action@v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: frontend
+          wranglerVersion: "4"
+          command: deploy
+          vars: |
+            ORIGIN_URL
+          secrets: |
+            ORIGIN_SECRET

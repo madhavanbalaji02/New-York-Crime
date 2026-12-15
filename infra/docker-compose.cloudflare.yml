@@ -1,0 +1,26 @@
+# Cloudflare Tunnel, layered on the main file (deploy/cloudflare.md):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml up -d
+#
+# The public website is a Cloudflare Worker (frontend/worker/index.js), deployed by GitHub
+# Actions. It forwards /api and /rag-api through this tunnel to the frontend's nginx on port
+# 8081, which accepts only requests carrying ORIGIN_SECRET. The tunnel connects outward, so no
+# port is opened on this machine or its router. Admin UIs (Airflow, MinIO, Neo4j, MLflow) are
+# not routed and stay on localhost.
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    container_name: nyc_crime_cloudflared
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in infra/.env (deploy/cloudflare.md)}
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    networks:
+      - nyc-crime-net
+
+  frontend:
+    environment:
+      ORIGIN_SECRET: ${ORIGIN_SECRET:?set ORIGIN_SECRET in infra/.env (deploy/cloudflare.md)}
