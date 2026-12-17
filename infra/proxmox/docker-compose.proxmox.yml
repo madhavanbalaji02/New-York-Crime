@@ -16,10 +16,15 @@
 # private too.
 
 services:
+  # Both databases get two minutes to shut down cleanly. Docker's default is 10 seconds,
+  # after which it kills the process: Neo4j routinely needs longer than that to flush its
+  # page cache, and then has to run recovery on the next start.
   postgres:
     mem_limit: 2g # shared_buffers=512MB, max_connections=200 (docker-compose.yml)
+    stop_grace_period: 2m
   neo4j:
     mem_limit: 3g # 1 GB heap + 1 GB page cache (docker-compose.yml) + JVM overhead
+    stop_grace_period: 2m
   minio:
     mem_limit: 1g
 
