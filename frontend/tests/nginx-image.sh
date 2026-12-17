@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# The assertions are strings run by check() (eval), which shellcheck cannot follow.
+# shellcheck disable=SC2034
+# Starts the production frontend image the way the VM does and checks its nginx, with
+# ORIGIN_SECRET unset and with a fake 48-character secret. The 2026-12-17 rollout failed only
+# when the secret was set (docs/incidents/2026-12-17-origin-nginx-startup.md), so every
+# frontend image is checked both ways.
+#
+#   bash tests/nginx-image.sh <image>        # e.g. nyc-crime-frontend:ci
+#
+# The image's own entrypoint scripts run (they write /etc/nginx/edge-secret.conf). The
+# backend and chat containers are replaced by tests/nginx/upstream.py on a private Docker
+# network: nothing here contacts production, and nothing needs a repository secret. The fake
+# secret is generated per run and never printed.
+set -euo pipefail
+
+IMG=${1:?usage: tests/nginx-image.sh <image>}
+HERE=$(cd "$(dirname "$0")" && pwd)
+STUB_IMG=python:3.12-alpine
+RUN=nginx-image-test-$$
+NET=$RUN
+FAKE=$(openssl rand -hex 24)    # 48 characters, the shape the entrypoint accepts
+WRONG=$(openssl rand -hex 24)
+[ "${#FAKE}" -eq 48 ] || { echo "could not make a 48-character test secret"; exit 2; }
+[ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$FAKE"
+
+failures=0
+pass() { echo "  ok   $1"; }
+fail() { echo "  FAIL $1"; failures=$((failures + 1)); }
+check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+redact() { sed -e "s/$FAKE/<fake-secret>/g"; }
+# grep reads here-strings, never a pipe: under pipefail an early `grep -q` exit could turn a
+# match into a failure, and a negated check into a false pass.
+has_no_secret() { ! grep -qF "$FAKE" <<<"$1"; }
+
+cleanup() {
+    docker rm -f "$RUN-backend" "$RUN-rag" "$RUN-fe-unset" "$RUN-fe-secret" >/dev/null 2>&1 || true
+    docker network rm "$NET" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# docker run with or without the secret. It goes through the environment (-e NAME), not argv.
+drun() {
+    if [ "$MODE" = secret ]; then
+        ORIGIN_SECRET="$FAKE" docker run -e ORIGIN_SECRET "$@"
+    else
+        docker run "$@"
+    fi
+}
+
+# Stand-ins for nyc_crime_backend and nyc_crime_rag. nginx resolves the backend at startup.
+docker network create "$NET" >/dev/null
+for svc in backend rag; do
+    docker run -d --name "$RUN-$svc" --network "$NET" --network-alias "nyc_crime_$svc" \
+        -v "$HERE/nginx/upstream.py:/upstream.py:ro" "$STUB_IMG" python /upstream.py >/dev/null
+done
+
+# Prints one `location <name> { ... }` block of an nginx -T dump.
+location_block() {
+    printf '%s\n' "$2" | awk -v want="location $1 {" '
+        index($0, want) == 1 || index($0, "    " want) == 1 { on = 1 }
+        on { print; if ($0 ~ /^[[:space:]]*}[[:space:]]*$/) exit }'
+}
+
+code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
+count_header() { curl -s -m 10 -I "$2" | grep -ciE "^$1:" || true; }
+
+for MODE in unset secret; do
+    echo "== ORIGIN_SECRET $MODE"
+
+    # 1. nginx -t after the entrypoint scripts ran
+    t_out=$(drun --rm --network "$NET" "$IMG" nginx -t 2>&1) && t_rc=0 || t_rc=$?
+    check "nginx -t exits 0" '[ "$t_rc" -eq 0 ]'
+    check "nginx -t reports success" 'grep -q "test is successful" <<<"$t_out"'
+    check "nginx -t output holds no secret" 'has_no_secret "$t_out"'
+    [ "$t_rc" -eq 0 ] || printf '%s\n' "$t_out" | redact | tail -5
+
+    # 2. The expanded configuration (nginx -T): never printed, since in secret mode it holds the map
+    full=$(drun --rm --network "$NET" "$IMG" nginx -T 2>/dev/null) || true
+    code_only=$(printf '%s\n' "$full" | sed -e 's/#.*$//')
+    n_bucket=$(printf '%s\n' "$code_only" | grep -cE '^[[:space:]]*map_hash_bucket_size[[:space:]]' || true)
+    check "map_hash_bucket_size appears exactly once (found $n_bucket)" '[ "$n_bucket" -eq 1 ]'
+    bucket_line=$(printf '%s\n' "$code_only" | grep -nE '^[[:space:]]*map_hash_bucket_size[[:space:]]' | head -n1 | cut -d: -f1 || true)
+    map_line=$(printf '%s\n' "$code_only" | grep -nE '^[[:space:]]*map[[:space:]]' | head -n1 | cut -d: -f1 || true)
+    check "map_hash_bucket_size comes before the first map" '[ -n "$bucket_line" ] && [ -n "$map_line" ] && [ "$bucket_line" -lt "$map_line" ]'
+    check "map \$http_x_origin_secret \$edge_ok exists" 'grep -qE "^[[:space:]]*map \\\$http_x_origin_secret \\\$edge_ok \{" <<<"$code_only"'
+    check "map \$request_uri \$chat_all exists" 'grep -qE "^[[:space:]]*map \\\$request_uri \\\$chat_all \{" <<<"$code_only"'
+    for f in /etc/nginx/nginx.conf /etc/nginx/conf.d/default.conf /etc/nginx/edge-secret.conf \
+             /etc/nginx/nyc-site.conf /etc/nginx/nyc-security-headers.conf; do
+        check "include loaded: $f" 'grep -qF "# configuration file $f:" <<<"$full"'
+    done
+    edge=$(printf '%s\n' "$full" | awk '/^# configuration file \/etc\/nginx\/edge-secret.conf:/{on=1; next} /^# configuration file /{on=0} on')
+    edge_extra=$(sed -e 's/#.*$//' <<<"$edge" | grep -vE '^[[:space:]]*$' \
+        | grep -vE '^[[:space:]]*(map \$http_x_origin_secret \$edge_ok \{|default 0;|"[A-Za-z0-9_-]+" 1;|\})[[:space:]]*$' || true)
+    check "edge-secret.conf holds only the edge_ok map" '[ -n "$edge" ] && [ -z "$edge_extra" ]'
+    n_secret=$(printf '%s\n' "$full" | grep -cF "$FAKE" || true)
+    edge_secret=$(printf '%s\n' "$edge" | grep -cF "$FAKE" || true)
+    if [ "$MODE" = secret ]; then
+        check "the secret is in the edge_ok map and nowhere else in the config" '[ "$n_secret" -eq 1 ] && [ "$edge_secret" -eq 1 ]'
+    else
+        check "without a secret, the edge_ok map has only default 0" '[ "$n_secret" -eq 0 ] && [ -n "$edge" ] && ! grep -qE "\" 1;" <<<"$edge"'
+    fi
+    chat=$(location_block "= /rag-api/chat" "$full")
+    rag=$(location_block "/rag-api/" "$full")
+    for d in "proxy_http_version 1.1;" "proxy_buffering off;" "proxy_cache off;" "gzip off;" "proxy_read_timeout 300s;" \
+             "limit_req zone=chat_global burst=20 nodelay;" "limit_conn chat_streams 24;"; do
+        check "/rag-api/chat has: $d" 'grep -qF "$d" <<<"$chat"'
+    done
+    check "/rag-api/ streams unbuffered" 'grep -qF "proxy_buffering off;" <<<"$rag"'
+
+    # 3. The container starts and stays up
+    fe=$RUN-fe-$MODE
+    drun -d --name "$fe" --network "$NET" -p 127.0.0.1::80 -p 127.0.0.1::8081 "$IMG" >/dev/null
+    sleep 3
+    state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$fe" || true)
+    check "nginx is running (state: $state)" '[ "$state" = "true 0" ]'
+    P80=$(docker port "$fe" 80/tcp 2>/dev/null | head -n1 || true)
+    P81=$(docker port "$fe" 8081/tcp 2>/dev/null | head -n1 || true)
+    asset=$(docker exec "$fe" sh -c 'cd /usr/share/nginx/html && ls assets/*.js | head -n1' 2>/dev/null || true)
+
+    # 4. Requests to the local port (80): the site, the API and chat behind the stand-ins
+    check "port 80: / is 200" '[ "$(code "http://$P80/")" = 200 ]'
+    check "port 80: /chat is 200" '[ "$(code "http://$P80/chat")" = 200 ]'
+    check "port 80: /$asset is 200" '[ "$(code "http://$P80/$asset")" = 200 ]'
+    check "port 80: /api/stats/summary reaches the backend (200)" '[ "$(code "http://$P80/api/stats/summary")" = 200 ]'
+    for h in strict-transport-security content-security-policy x-frame-options x-content-type-options referrer-policy permissions-policy; do
+        check "port 80: $h sent exactly once on /" '[ "$(count_header "$h" "http://$P80/")" = 1 ]'
+    done
+    head80=$(curl -s -m 10 -I "http://$P80/" | tr -d '\r' || true)
+    check "port 80: HSTS is the staged value" 'grep -qx "Strict-Transport-Security: max-age=86400; includeSubDomains" <<<"$head80"'
+
+    # 5. The Cloudflare port (8081): only requests with the right secret
+    check "port 8081: no secret is 403" '[ "$(code "http://$P81/api/stats/summary")" = 403 ]'
+    check "port 8081: a wrong secret is 403" '[ "$(code -H "X-Origin-Secret: $WRONG" "http://$P81/api/stats/summary")" = 403 ]'
+    if [ "$MODE" = secret ]; then
+        ok=(-H "X-Origin-Secret: $FAKE")
+        check "port 8081: the right secret reaches the API (200)" '[ "$(code "${ok[@]}" "http://$P81/api/stats/summary")" = 200 ]'
+        check "port 8081: the right secret, / is 200" '[ "$(code "${ok[@]}" "http://$P81/")" = 200 ]'
+        check "port 8081: the right secret, /chat is 200" '[ "$(code "${ok[@]}" "http://$P81/chat")" = 200 ]'
+        check "port 8081: the right secret, /$asset is 200" '[ "$(code "${ok[@]}" "http://$P81/$asset")" = 200 ]'
+        check "port 8081: the right secret, /rag-api/health is 200" '[ "$(code "${ok[@]}" "http://$P81/rag-api/health")" = 200 ]'
+        check "port 8081: HSTS sent exactly once" '[ "$(curl -s -m 10 -I "${ok[@]}" "http://$P81/" | grep -ciE "^strict-transport-security:" || true)" = 1 ]'
+        sse_url=http://$P81/rag-api/chat
+        sse_secret=$FAKE
+    else
+        check "port 8081: even a well-formed secret is 403 when none is configured" '[ "$(code -H "X-Origin-Secret: $FAKE" "http://$P81/api/stats/summary")" = 403 ]'
+        sse_url=http://$P80/rag-api/chat
+        sse_secret=
+    fi
+
+    # 6. A chat answer streams through nginx to its end. The stand-in sends 4 events about 0.3 s
+    #    apart; if nginx buffered the body, the first event would arrive with the last.
+    sse_code=; sse_type=; sse_tokens=; sse_done=; sse_first=0; sse_last=0
+    read -r sse_code sse_type sse_tokens sse_done sse_first sse_last <<<"$(
+        PROBE_ORIGIN_SECRET="$sse_secret" python3 "$HERE/nginx/sse_probe.py" "$sse_url" 2>&1 | redact | tail -n1 || true)" || true
+    check "chat stream: 200 text/event-stream" '[ "$sse_code" = 200 ] && [ "$sse_type" = text/event-stream ]'
+    check "chat stream: all 3 tokens and the done event arrive" '[ "$sse_tokens" = 3 ] && [ "$sse_done" = 1 ]'
+    check "chat stream: events arrive as sent (first ${sse_first}s, done ${sse_last}s)" \
+        'awk -v f="$sse_first" -v t="$sse_last" "BEGIN { exit !(f < 0.3 && t - f >= 0.6) }"'
+
+    # 7. Still up after the requests, and nothing fatal or secret in its log
+    state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$fe" || true)
+    check "nginx still running after the requests (state: $state)" '[ "$state" = "true 0" ]'
+    logs=$(docker logs "$fe" 2>&1)
+    check "container log has no [emerg]" '! grep -q "\[emerg\]" <<<"$logs"'
+    check "container log holds no secret" 'has_no_secret "$logs"'
+    docker rm -f "$fe" >/dev/null
+done
+
+echo
+if [ "$failures" -eq 0 ]; then
+    echo "nginx image checks passed (with and without ORIGIN_SECRET)"
+else
+    echo "nginx image checks: $failures failed"
+    exit 1
+fi
