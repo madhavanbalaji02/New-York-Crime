@@ -345,8 +345,8 @@ async def test_a_result_that_fails_the_contract_is_never_answered(monkeypatch, c
     monkeypatch.setattr(agent.postgres, "fetch", fetch)
     monkeypatch.setattr(agent, "_retrieve", must_not_retrieve)
     out = await agent.compiled_analyst({"plan": normalized(), "context": CTX, "places": []})
-    assert out["outcome"] == "query_error" and "rows" not in out
-    assert out["error"] == "the result did not match the question"
+    assert out["outcome"] == "query_error" and out["rows"] == [] and out["query"] is None
+    assert out["error"] == agent.CONTRACT_FAILURE and out["contract_violation"] is True
     assert "Which five" not in caplog.text and "Rikers" not in caplog.text
 
 

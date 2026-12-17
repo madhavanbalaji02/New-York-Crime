@@ -216,7 +216,18 @@ query's output columns are checked against the plan before they are used:
 
 A violation makes the compiler decline the plan, which then goes to the guarded fallback. If
 the executed columns ever differ, the turn becomes a controlled `query_error` and no answer is
-written. A "which five neighborhoods" plan therefore can never be answered with citywide
+written.
+
+The LLM SQL fallback is held to the same plan by `contract.fallback_violations`. Model-written
+column names vary, so it matches columns by meaning:
+- `nta_name` counts as a neighborhood column;
+- `rate_2024` counts as a rate column;
+- `pct_change` counts as the change column.
+
+A result that fails is never answered. The next attempt is told only the violations. These are
+fixed text in the plan's own vocabulary, with no question text, result values or model-written
+names. If every attempt fails, the turn ends in a code-written reply, with no model call and
+nothing from the rejected rows. A "which five neighborhoods" plan therefore can never be answered with citywide
 totals. The log records plan fields and column names only, never the question.
 Results are cached by (SQL, parameters, dataset version). A plan the compiler declines goes to
 `sql_analyst`, marked `llm_sql` (the long tail). The 45 original eval questions all compile;

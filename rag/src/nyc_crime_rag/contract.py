@@ -17,11 +17,17 @@ the database returned), the output schema is checked against the plan:
 A violation is never answered: the compiler declines the plan (the agent then uses the guarded
 LLM SQL writer) and a mismatch after execution becomes a controlled query error. The messages
 name columns and plan fields only, never user text.
+
+The LLM SQL fallback is held to the same plan (`fallback_violations`, matching column names by
+meaning): a result that fails is never answered; the violations alone go back to the SQL
+writer for its next attempt, and when every attempt fails the turn ends in a fixed, code-written
+query error.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 from nyc_crime_rag.metrics import ResultSemantics
 from nyc_crime_rag.semantic import AREA_DIMENSIONS, compares_periods
@@ -103,4 +109,81 @@ def violations(plan: dict, columns: list[str], semantics: ResultSemantics | None
             if year and description and str(year) not in str(
                     description.get(f"{order.split('_', 1)[0]}_period", "")):
                 out.append(f"the ranking column '{order}' is not the {year} rate")
+    return out
+
+
+# ── the LLM SQL fallback ─────────────────────────────────────────────────────────────────
+# LLM-written SQL names its columns freely ("nta_name", "rate_2024", "pct_change"), so its
+# result is checked by meaning rather than by exact name. The messages are fixed text built
+# from the plan's own vocabulary: they never repeat the question, a model-written column name
+# or a result value, so they are safe to log and to send back to the SQL writer.
+
+_DIMENSION_WORDS = {
+    "borough": ("borough", "boro"), "precinct": ("precinct", "pct_id"),
+    "neighborhood": ("neighborhood", "neighbourhood", "nta"),
+    "council_district": ("council",), "crime_type": ("crime_type", "offense", "ofns"),
+    "crime_category": ("category",), "law_category": ("law",), "age_group": ("age",),
+    "sex": ("sex", "gender"), "race": ("race",), "station": ("station",), "year": ("year",),
+    "month": ("month",), "day_of_week": ("day_of_week", "weekday", "dow", "day_name"),
+    "hour": ("hour",),
+}
+_RATE = re.compile(r"per_?100_?k|per_?100_?000|per_capita|per_resident|rate", re.IGNORECASE)
+_POPULATION = re.compile(r"population|residents", re.IGNORECASE)
+_CHANGE = re.compile(r"change|diff|delta|growth|increase|decrease", re.IGNORECASE)
+_SHARE = re.compile(r"share|pct|percent|proportion|fraction", re.IGNORECASE)
+_ARREST_RATIO = re.compile(r"per_?100|ratio|rate", re.IGNORECASE)
+_RIDER_RATE = re.compile(r"per_?million|per_?rider|rate", re.IGNORECASE)
+_PERIOD = re.compile(r"year|period|earlier|later|prev|prior|curr|this_|last_|(19|20)\d\d",
+                     re.IGNORECASE)
+
+
+def _names(column: str, word: str) -> bool:
+    """`column` names `word` as a word, not inside another ("percentage" is not an "nta")."""
+    if "_" in word:
+        return word in column
+    return any(t.startswith(word) for t in re.split(r"[^a-z0-9]+|_", column) if t)
+
+
+def _has(columns: list[str], rx: re.Pattern, exclude: re.Pattern | None = None) -> bool:
+    return any(rx.search(c) and not (exclude and exclude.search(c)) for c in columns)
+
+
+def fallback_violations(plan: dict, columns: list[str]) -> list[str]:
+    """Ways an LLM-written result fails the plan (empty: it has the requested shape)."""
+    out: list[str] = []
+    low = [c.lower() for c in columns]
+    if len(set(low)) != len(low):
+        out.append("output column names are not unique")
+    if plan.get("dataset") in ("forecast", "glossary", "compstat"):
+        return out
+    comparing = compares_periods(plan)
+    years = None
+    if plan.get("time_start") and plan.get("time_end"):
+        years = (str(plan["time_start"])[:4], str(plan["time_end"])[:4])
+    for d in plan.get("dimensions") or []:
+        if any(_names(c, w) for c in low for w in _DIMENSION_WORDS.get(d, (d,))):
+            continue
+        if d in PERIOD_DIMENSIONS and comparing and _has(low, _PERIOD):
+            continue
+        if d == "year" and years and years[0] == years[1]:
+            continue
+        out.append(f"one row per {d.replace('_', ' ')} is required: the result has no "
+                   f"{d.replace('_', ' ')} column")
+    metric = plan.get("metric")
+    if metric == "rate_per_100k":
+        if not _has(low, _POPULATION):
+            out.append("a rate needs the 2020 Census population column")
+        if not _has(low, _RATE, _CHANGE):
+            out.append("a rate needs a rate per 100,000 residents column")
+    elif metric == "share" and not _has(low, _SHARE, _CHANGE):
+        out.append("a share needs a share (percent of the total) column")
+    elif metric == "arrests_per_100_complaints" and not _has(low, _ARREST_RATIO, _CHANGE):
+        out.append("arrests per 100 complaints needs that ratio as a column")
+    elif metric == "per_million_riders" and not _has(low, _RIDER_RATE, _CHANGE):
+        out.append("crime per million riders needs that rate as a column")
+    if comparing:
+        if not _has(low, _PERIOD):
+            out.append("a comparison needs each period's figures, labelled by period")
+        if plan.get("include_percent_change") and not _has(low, _CHANGE):
+            out.append("a comparison needs a percent change column")
     return out

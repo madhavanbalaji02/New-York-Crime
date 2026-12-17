@@ -1,0 +1,191 @@
+"""The plan/result contract also holds the guarded LLM SQL fallback to the plan.
+
+Plans the compiler declines (share, ratio and area count changes) go to the LLM SQL writer.
+Its result is checked against the same semantic plan before any answer: a citywide total for
+a "which neighborhoods" plan is rejected, only the violations go back to the writer, and when
+every attempt fails the turn ends in a fixed, code-written query error with no model answer.
+"""
+
+import contextlib
+from types import SimpleNamespace
+
+import pytest
+from plans import CTX
+
+from nyc_crime_rag import agent, contract, semantic
+from nyc_crime_rag.compiler import compile_plan
+
+RATE_Q = ("Which five NYC neighborhoods had the lowest overall crime complaint rate per 100,000 "
+          "residents in 2024, with the percentage change between 2023 and 2024?")
+SHARE_Q = "How did the share of complaints that were robberies change from 2023 to 2024?"
+RATIO_Q = "How did the arrest rate per 100 complaints change from 2023 to 2024?"
+AREA_COUNT_Q = "Which precincts had the largest percent change in complaints from 2023 to 2024?"
+# Distinctive words of each question: none may reach a log line or the retry feedback.
+QUESTION_WORDS = ("Which five", "lowest overall", "robberies change", "arrest rate per 100",
+                  "largest percent")
+SECRET_VALUE = 987654  # a result value: it must never be echoed back to the writer
+
+CITYWIDE = (["earlier_period", "earlier_complaints", "later_period", "later_complaints",
+             "percent_change"],
+            [{"earlier_period": "2023", "earlier_complaints": SECRET_VALUE,
+              "later_period": "2024", "later_complaints": 1, "percent_change": -99.9}])
+
+
+def plan(message: str, **kw) -> dict:
+    raw = semantic.SemanticFields().model_dump() | {
+        "intent": "data", "standalone_question": message, "places": [], "crime_types": [],
+        "time_start": "2023-01-01", "time_end": "2024-12-31"} | kw
+    return semantic.normalize(raw, message)
+
+
+def rows_for(columns: list[str], **values) -> tuple[list[str], list[dict]]:
+    return columns, [{c: values.get(c, 1) for c in columns}]
+
+
+PLANS = {
+    "rate_neighborhoods": (plan(RATE_Q, dimensions=["neighborhood"], top_n=5),
+                           rows_for(["nta_name", "population", "complaints_2023",
+                                     "rate_2023_per_100k", "complaints_2024",
+                                     "rate_2024_per_100k", "rate_pct_change"],
+                                    nta_name="Greenpoint")),
+    "share": (plan(SHARE_Q, metric="share", crime_types=["Robbery"]),
+              rows_for(["year", "robberies", "complaints", "robbery_share_pct",
+                        "share_change_points"])),
+    "ratio": (plan(RATIO_Q),
+              rows_for(["year", "arrests", "complaints", "arrests_per_100_complaints",
+                        "ratio_change"])),
+    "area_count_change": (plan(AREA_COUNT_Q, dimensions=["precinct"]),
+                          rows_for(["precinct", "complaints_2023", "complaints_2024",
+                                    "percent_change"])),
+}
+
+
+def test_these_plans_reach_the_fallback():
+    assert PLANS["rate_neighborhoods"][0]["metric"] == "rate_per_100k"
+    assert PLANS["share"][0]["metric"] == "share"
+    assert PLANS["ratio"][0]["metric"] == "arrests_per_100_complaints"
+    assert PLANS["area_count_change"][0]["metric"] == "percent_change"
+    for key in ("share", "ratio", "area_count_change"):
+        assert compile_plan(PLANS[key][0], [], CTX) is None, key  # declined to the fallback
+
+
+@pytest.fixture
+def fallback(monkeypatch):
+    """Runs sql_analyst with scripted model replies and scripted result shapes."""
+    state = SimpleNamespace(prompts=[], results=[], answers=0)
+
+    async def invoke(_model, messages):
+        state.prompts.append(messages[-1].content)
+        return SimpleNamespace(content="SELECT 1 AS x FROM crime_incidents")
+
+    async def fetch(_conn, _sql, _params=None):
+        columns, rows = state.results.pop(0)
+        return columns, rows, False
+
+    @contextlib.asynccontextmanager
+    async def connection(_db=None):
+        yield object()
+
+    async def no_retrieval(*a, **k):
+        return {}
+
+    async def schema():
+        return "crime_incidents(...)"
+
+    async def explain(_sql):
+        return None
+
+    async def must_not_write(*a, **k):
+        state.answers += 1
+        raise AssertionError("no answer may be written from a rejected result")
+
+    monkeypatch.setattr(agent, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(
+        max_query_attempts=3, history_turns=5, llm_rows=50))
+    monkeypatch.setattr(agent.llm, "chat_model", lambda *a, **k: None)
+    monkeypatch.setattr(agent.llm, "invoke", invoke)
+    monkeypatch.setattr(agent, "_retrieve", no_retrieval)
+    monkeypatch.setattr(agent.postgres, "fetch_schema", schema)
+    monkeypatch.setattr(agent.postgres, "explain", explain)
+    monkeypatch.setattr(agent.postgres, "connection", connection)
+    monkeypatch.setattr(agent.postgres, "fetch", fetch)
+    monkeypatch.setattr(agent, "_write", must_not_write)
+    return state
+
+
+def _feedback(prompt: str) -> str:
+    """The part of a retry prompt that reports the previous attempt."""
+    marker = "Previous query failed validation with this error:"
+    assert marker in prompt
+    return prompt.split(marker, 1)[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", list(PLANS))
+async def test_citywide_totals_are_rejected_then_grouped_result_accepted(fallback, caplog, key):
+    p, good = PLANS[key]
+    fallback.results = [CITYWIDE, good]
+    with caplog.at_level("DEBUG"):
+        out = await agent.sql_analyst({"plan": p, "context": CTX, "places": [], "turns": []})
+    assert out["outcome"] == "answered" and out["attempts"] == 2
+    assert out["columns"] == good[0] and not out.get("contract_violation")
+    assert contract.fallback_violations(p, good[0]) == []
+    # The first attempt's result was rejected for the plan's own reasons ...
+    assert contract.fallback_violations(p, CITYWIDE[0])
+    feedback = _feedback(fallback.prompts[1])
+    assert "does not have the shape this question needs" in feedback
+    # ... and only the violations went back: no question text, no result data.
+    for words in QUESTION_WORDS:
+        assert words not in feedback and words not in caplog.text
+    assert str(SECRET_VALUE) not in feedback and str(SECRET_VALUE) not in caplog.text
+    assert "earlier_complaints" not in feedback  # not even the rejected result's columns
+    assert "failed the plan contract" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_neighborhood_plan_feedback_names_what_is_missing(fallback):
+    p, good = PLANS["rate_neighborhoods"]
+    fallback.results = [CITYWIDE, good]
+    await agent.sql_analyst({"plan": p, "context": CTX, "places": [], "turns": []})
+    feedback = _feedback(fallback.prompts[1])
+    assert "one row per neighborhood is required" in feedback
+    assert "population" in feedback and "rate per 100,000" in feedback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", list(PLANS))
+async def test_every_attempt_failing_ends_in_a_controlled_error_and_no_answer(
+        fallback, caplog, key):
+    p, _good = PLANS[key]
+    fallback.results = [CITYWIDE, CITYWIDE, CITYWIDE]
+    with caplog.at_level("DEBUG"):
+        out = await agent.sql_analyst({"plan": p, "context": CTX, "places": [], "turns": []})
+    assert out["outcome"] == "query_error" and out["contract_violation"] is True
+    assert out["error"] == agent.CONTRACT_FAILURE and out["attempts"] == 3
+    assert out["rows"] == [] and out["columns"] == [] and out["query"] is None
+    assert len(fallback.prompts) == 3
+    for words in QUESTION_WORDS:
+        assert words not in caplog.text
+    # The answer node writes a fixed reply: no model call, nothing from the rejected rows.
+    answered = await agent.answer({**out, "plan": p, "context": CTX, "message": p[
+        "standalone_question"], "turns": [], "route": "sql"})
+    assert answered["answer"] == agent.CONTRACT_FAILURE_REPLY
+    assert answered["outcome"] == "query_error" and answered["chart"] is None
+    assert answered["validation"]["status"] == "contract_violation"
+    assert fallback.answers == 0 and str(SECRET_VALUE) not in answered["answer"]
+
+
+def test_fallback_contract_matches_by_meaning_not_exact_names():
+    p = PLANS["rate_neighborhoods"][0]
+    # "percentage_change" is not a neighborhood column, though it contains "nta"
+    assert contract.fallback_violations(p, ["population", "rate_2023", "rate_2024",
+                                            "percentage_change"])
+    assert contract.fallback_violations(p, ["neighborhood", "population", "per_100k_2023",
+                                            "per_100k_2024", "pct_change"]) == []
+    # a share plan answered with a count change is rejected, a rate without population too
+    assert contract.fallback_violations(PLANS["share"][0], CITYWIDE[0])
+    assert contract.fallback_violations(p, ["neighborhood", "rate_2023", "rate_2024",
+                                            "pct_change"])
+    # model-written column names never appear in the messages
+    msgs = contract.fallback_violations(p, ["Greenpoint_total", "Greenpoint_total"])
+    assert msgs and not any("Greenpoint" in m for m in msgs)

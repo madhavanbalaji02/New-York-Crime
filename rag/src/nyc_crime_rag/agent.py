@@ -112,6 +112,8 @@ class State(TypedDict, total=False):
     answer: str
     chart: dict | None
     fallback: bool
+    # The result did not have the shape the plan asks for: no answer is written from it.
+    contract_violation: bool
     visit: dict | None  # visit route: the place, its areas, the day's forecast, nearby types
     # persisted: the previous turn's structured plan, resolved entities and query, so a
     # follow-up modifies it deterministically instead of re-reading a shortened answer
@@ -242,7 +244,8 @@ async def plan_node(state: State) -> dict:
         "places": [], "unresolved_places": [], "examples": [], "glossary": [], "profiles": [],
         "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
         "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
-        "fallback": False, "visit": None, "semantics": {}, "params": {}, "description": {},
+        "fallback": False, "contract_violation": False,
+        "visit": None, "semantics": {}, "params": {}, "description": {},
         "llm_sql": False, "validation": {}, "caveats": [], "period_note": period_note,
     }
 
@@ -510,9 +513,7 @@ async def compiled_analyst(state: State) -> dict:
         # The rows answer a different question than the plan asked: never write an answer
         # from them (plan fields and column names only in the log, never the question).
         log.error("compiled result does not have the shape the plan asks for: %s", problems)
-        return {"language": "sql", "query": postgres.render(compiled.sql, compiled.params),
-                "attempts": 1, "error": "the result did not match the question",
-                "outcome": "query_error"}
+        return _contract_failure(attempts=1)
     got = await _retrieve(plan["standalone_question"], examples=0, glossary=2,
                           places=state.get("places", []))
     caveats = _dataset_caveats(plan, ctx)
@@ -520,6 +521,20 @@ async def compiled_analyst(state: State) -> dict:
             "params": compiled.params, "description": compiled.description,
             "semantics": compiled.semantics.as_dict(), "columns": columns, "rows": rows,
             "truncated": truncated, "attempts": 1, "outcome": "answered", "caveats": caveats}
+
+
+CONTRACT_FAILURE = "the result did not match the question"
+CONTRACT_FAILURE_REPLY = (
+    "I couldn't produce a result with the breakdown and figures this question asks for, so I "
+    "won't answer it from a partial result. Try asking for fewer things at once (for example "
+    "one period, or one measure).")
+
+
+def _contract_failure(attempts: int) -> dict:
+    """A controlled error: the rows (if any) are dropped and no answer is written from them."""
+    return {"language": "sql", "query": None, "columns": [], "rows": [], "truncated": False,
+            "attempts": attempts, "error": CONTRACT_FAILURE, "outcome": "query_error",
+            "contract_violation": True}
 
 
 def after_compiled(state: State) -> str:
@@ -570,6 +585,7 @@ async def sql_analyst(state: State) -> dict:
     base += f"Question: {q}"
     model = llm.chat_model("medium")
     error = None
+    contract_failed = False
     for attempt in range(1, s.max_query_attempts + 1):
         user = base + (f"\n\nPrevious query failed validation with this error:\n{error}\n"
                        "Please fix the query." if error else "")
@@ -602,10 +618,23 @@ async def sql_analyst(state: State) -> dict:
         except Exception as exc:  # noqa: BLE001 - e.g. statement_timeout
             return {**got, "language": "sql", "query": sql, "attempts": attempt,
                     "error": str(exc)[:500], "outcome": "query_error"}
+        problems = contract.fallback_violations(plan, columns)
+        if problems:
+            # Rows that answer a smaller question ("which neighborhoods" as one citywide
+            # total) are never answered. Only the violations (fixed text in the plan's own
+            # vocabulary, no result data) go back to the writer for the next attempt.
+            contract_failed = True
+            error = ("The query ran, but its result does not have the shape this question "
+                     "needs: " + "; ".join(problems) + ".")
+            log.warning("sql attempt %d failed the plan contract: %s", attempt, problems)
+            continue
+        contract_failed = False
         turn_metrics().set(llm_sql_fallback=True)
         return {**got, "language": "sql", "query": sql, "columns": columns, "rows": rows,
                 "truncated": truncated, "attempts": attempt, "outcome": "answered",
                 "llm_sql": True, "caveats": _dataset_caveats(plan, state["context"])}
+    if contract_failed:
+        return {**got, **_contract_failure(attempts=s.max_query_attempts)}
     return {**got, "language": "sql", "query": None, "attempts": s.max_query_attempts,
             "error": error, "outcome": "no_valid_query"}
 
@@ -974,6 +1003,10 @@ async def answer(state: State) -> dict:
         text = plan.get("clarification") or state.get("answer") or \
             "Could you say a little more about what you'd like to know?"
         outcome = "clarify"
+    elif state.get("contract_violation"):
+        # Code-written: no model call, nothing from the rejected result.
+        text, outcome = CONTRACT_FAILURE_REPLY, "query_error"
+        validation = {"status": "contract_violation", "problems": []}
     else:
         ev = build_evidence(state)
         text, meta, validation = await validated_answer(state, ev)
