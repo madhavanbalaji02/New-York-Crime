@@ -47,7 +47,7 @@ hardened, how to verify it, how to operate it, and what remains open.
 | Sort direction | Per-rider, arrests-per-100 and share rankings could sort the wrong way | Deterministic direction for every ratio metric | `semantic.py` |
 | Multi-area SQL | `q.*` in multi-area blocks failed the read-only guard | Explicit column lists (sqlglot) | `compiler.py` |
 | Crime-type shares | Declined to the LLM SQL fallback | Compiled deterministically | `compiler.py` |
-| Privacy | Case-sensitive pattern missed "WHERE DOES…" | Case-insensitive; named-person and exact-address requests refused before planning | `resolve.py` |
+| Privacy | Case-sensitive pattern missed "WHERE DOES…" | Case-insensitive; named-person and exact-address requests refused before planning. Since 2026-12-18 the refusal runs in `api.chat` before any model, query, cache or memory: zero model calls, no quota | `resolve.py`, `api.py` |
 | Admission | Capacity was checked at the door but claimed later, so a burst got 200 + an in-stream "busy" error | Capacity reserved synchronously at admission; the burst now gets 503 + Retry-After | `concurrency.Capacity.reserve`, `api.chat` |
 | Backend image | One image with the ML stack (1.27 GB; old images ship pyarrow 18.1.0, PYSEC-2026-113) | `api` target 436 MB, no ML packages, uid 10001; `training` target 1.27 GB for Airflow; smoke tests for both in CI | `backend/Dockerfile`, `backend/scripts/image_smoke.py`, compose, predict DAG |
 | Dev dependencies | Vite ≤ 6.4.5 / esbuild advisories (dev server); `virtualenv` PYSEC-2026-4379 (backend dev) | Vite 8.4.4 + plugin-react 6.3.1: `npm audit` 0 for production and full. virtualenv 21.18.1 | `frontend/package*.json`, `backend/uv.lock` |

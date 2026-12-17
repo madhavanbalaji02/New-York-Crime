@@ -139,7 +139,8 @@ here?", "Why did crime rise?", or anything about a named person or an exact addr
 
 **Privacy and security.**
 
-- Questions about individuals are refused.
+- Questions about individuals are refused by code before any model or query runs: the refusal
+  needs no model quota and works when the models are rate limited.
 - Compiled SQL never selects coordinates, and results are stripped of them.
 - Questions are logged for quality review (Langfuse) and visitors are told so; the answer
   cache stores no question text.

@@ -181,6 +181,10 @@ docker exec -i nyc_crime_rag python - < rag/scripts/verify_readonly.py
 # One real question (spends 3-5 model requests of the day's free quota)
 docker exec -i nyc_crime_rag python - deploy-smoke-01 "How many robberies were reported in Brooklyn in 2024?" \
   < rag/scripts/ask.py
+
+# A privacy refusal: decided by code, so it costs no model quota (expect llm_calls 0,
+# outcome refused, route privacy, and the fixed "I can't help identify, locate, or reveal" reply)
+docker exec -i nyc_crime_rag python - deploy-smoke-02 "Where does John Smith live?" < rag/scripts/ask.py
 ```
 
 From any machine, once the tunnel serves the VM:
