@@ -17,7 +17,7 @@ Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 > **Credit.** This project is inspired by Vigneshwarr's **Chicago Crime Project**
 > ([live site](https://chicagocrimeproject.vigneshwarr.com/) ·
 > [source code](https://github.com/Vigneshwarr3/chicago_crime_project)). Seeing his work is
-> what made me want to build the same idea for New York City. I followed its architecture,
+> what made me want to build the same idea for New York City. I followed his architecture,
 > pages and chat assistant design, rebuilt them on NYPD open data, and added the Airflow,
 > Spark and Iceberg pipeline, the data-quality gate, per-crime-type forecasts with likely
 > ranges, the baseline evaluation and the Cloudflare deployment. Thank you, Vigneshwarr.
