@@ -140,7 +140,7 @@ docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run --pause 15
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/health` | Service health |
+| `GET /health` | Service health (on the backend's own port, 8000; not under `/api`, so not reachable through the website) |
 | `GET /api/stats/summary` | Record counts and date range |
 | `GET /api/map/{granularity}` | GeoJSON areas with crime counts or forecasts (`neighborhood`, `precinct`, `council_district`) |
 | `GET /api/trend/{granularity}` | Actual vs. predicted daily counts, citywide or one area |

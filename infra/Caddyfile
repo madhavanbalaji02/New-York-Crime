@@ -9,7 +9,8 @@
 		flush_interval -1
 	}
 	header {
-		Strict-Transport-Security "max-age=31536000"
+		# Staged like the Worker/nginx value (deploy/RUNBOOK.md, "HSTS rollout").
+		Strict-Transport-Security "max-age=86400"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		-Server

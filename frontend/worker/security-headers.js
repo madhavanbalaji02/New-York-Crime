@@ -25,8 +25,18 @@ export const CSP = [
   'upgrade-insecure-requests',
 ].join('; ')
 
+// HSTS is raised in stages, because browsers cache it for max-age and it cannot be withdrawn
+// sooner (deploy/RUNBOOK.md, "HSTS rollout"):
+//   1. first release:                           max-age=86400     (1 day)
+//   2. after HTTPS is verified everywhere:      max-age=604800    (1 week)
+//   3. after at least one stable week:          max-age=31536000  (1 year)
+// includeSubDomains is kept because every known *.nyccrime.fyi name (origin.) serves valid
+// HTTPS; check any new subdomain before adding it. No `preload`: that list is hard to leave.
+// The same value must appear in public/_headers and nginx-security-headers.conf (tested).
+export const HSTS = 'max-age=86400; includeSubDomains'
+
 const COMMON = {
-  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Strict-Transport-Security': HSTS,
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy':

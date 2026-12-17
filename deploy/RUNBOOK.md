@@ -41,24 +41,51 @@ ssh root@<proxmox-host> "qm snapshot 101 pre-deploy-$(date +%Y%m%d) --descriptio
 
 # On the VM: a logical backup of every database (holds password hashes: mode 600, never commit it)
 ssh ubuntu@<vm-ip>
+bash -s <<'BACKUP'
+set -euo pipefail
 umask 077; mkdir -p ~/backups
-docker exec nyc_crime_postgres sh -c 'pg_dumpall -U "$POSTGRES_USER"' \
-  | gzip > ~/backups/pg-$(date +%F).sql.gz
-gunzip -t ~/backups/pg-$(date +%F).sql.gz && ls -lh ~/backups/pg-$(date +%F).sql.gz
+FINAL=~/backups/pg-$(date +%F).sql.gz
+TMP=~/backups/.pg-$(date +%F).sql.gz.partial
+[ ! -e "$FINAL" ] || { echo "refusing: $FINAL exists"; exit 1; }
+rm -f "$TMP"
+# pipefail: a failing pg_dumpall or gzip fails the step. The credentials stay in the container.
+docker exec nyc_crime_postgres sh -c 'pg_dumpall -U "$POSTGRES_USER"' | gzip -c > "$TMP"
+gunzip -t "$TMP"
+# head closes the pipe early (SIGPIPE): only these reads tolerate it.
+(set +o pipefail; gunzip -c "$TMP" | head -c 4096 | grep -qE '^-- PostgreSQL database cluster dump')
+gunzip -c "$TMP" | tail -c 4096 | grep -q 'PostgreSQL database cluster dump complete'
+[ "$(stat -c %s "$TMP")" -gt 104857600 ]       # plausible: the 2026-12-17 dump was 634 MB
+mv "$TMP" "$FINAL"                              # final name only after every check passed
+sha256sum "$FINAL" > "$FINAL.sha256"; ls -lh "$FINAL"
+BACKUP
 
 # Record what runs now, for rollback
 cd ~/New-York-Crime
 git rev-parse HEAD > ~/backups/previous-sha
 for i in backend rag frontend; do docker tag nyc-crime-$i:latest nyc-crime-$i:rollback; done
-docker volume ls --filter label=com.docker.compose.project=nyc-crime --format '{{.Name}}' \
-  | sort > ~/backups/volumes-before.txt
+docker volume ls --format '{{.Name}}' | sort > ~/backups/volumes-before.txt
+```
+
+**The unnamed volume is not an orphan.** Besides the five `nyc-crime_*` volumes, the list holds
+one volume named by a 64-character hash. It is Neo4j's `/logs`, an anonymous volume the
+`neo4j` image declares itself (`docker inspect nyc_crime_neo4j` shows it). Do not prune it
+while that container exists. A recreated Neo4j container gets a new anonymous `/logs`
+volume, and only then is the old one an orphan (it holds only logs).
+
+Before the rollout, check the services with the endpoints the **running** version has. A
+release before this one has no `/rag-api/health/live` or `/ready`:
+
+```bash
+curl -fsS http://127.0.0.1:8000/health                  # backend (its route is /health; /api/health does not exist)
+curl -fsS http://127.0.0.1:8080/rag-api/health          # chat, any version
 ```
 
 ## 2. Build
 
 ```bash
 cd ~/New-York-Crime
-git fetch origin && git checkout main && git pull --ff-only
+git status --short                                   # must be empty
+git fetch origin && git checkout main && git merge --ff-only origin/main
 cd infra
 docker compose build backend rag frontend
 docker compose --profile training build backend-training
@@ -72,11 +99,16 @@ measured on an arm64 Mac; amd64 sizes will differ somewhat.
 
 ```bash
 cd ~/New-York-Crime/infra
-docker compose up -d          # recreates only changed services: backend, rag, frontend, Airflow (env)
-docker compose ps             # every service running/healthy
+docker compose up -d --timeout 45   # recreates changed services: backend, rag, frontend, Airflow (env)
+docker compose ps                   # every service running/healthy
 ```
 
-The chat container has `stop_grace_period: 45s`. Questions already being answered finish
+**The first rollout of this release must pass `--timeout 45`.** Docker stops the *running*
+container with the configuration it was created with. Chat containers created before this
+release have no `stop_grace_period`, so Docker's 10 s default would kill answers in
+progress. Later rollouts inherit the 45 s from compose; the flag does no harm there.
+
+From this release the chat container has `stop_grace_period: 45s`. Questions already being answered finish
 first (the 20 s drain was measured in `rag/loadtest`). Volumes are not touched: `up -d` never
 removes them. **Never run `down -v`.**
 
@@ -88,9 +120,11 @@ cd ~/New-York-Crime
 docker volume ls --filter label=com.docker.compose.project=nyc-crime --format '{{.Name}}' \
   | sort | diff ~/backups/volumes-before.txt - && echo "volumes unchanged"
 
-# Health, through nginx as the Worker reaches it
-curl -fsS http://127.0.0.1:8080/api/health
-curl -fsS http://127.0.0.1:8080/rag-api/health/live
+# Health. The backend's route is /health on its own port. Through nginx on 8080, an
+# unknown path such as /health answers 200 with the website, so it proves nothing.
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8080/api/stats/summary >/dev/null && echo "api through nginx ok"
+curl -fsS http://127.0.0.1:8080/rag-api/health/live     # new in this release
 curl -sS  http://127.0.0.1:8080/rag-api/health/ready | python3 -m json.tool   # status ready|degraded; checks.* true
 curl -s -o /dev/null -w '/ %{http_code}\n'     http://127.0.0.1:8080/
 curl -s -o /dev/null -w '/chat %{http_code}\n' http://127.0.0.1:8080/chat
@@ -117,9 +151,9 @@ docker exec -i nyc_crime_rag python - deploy-smoke-01 "How many robberies were r
 From any machine, once the tunnel serves the VM:
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/api/health          # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/rag-api/health      # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://origin.nyccrime.fyi/api/health   # 403 (secret required)
+curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/api/stats/summary          # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/rag-api/health             # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://origin.nyccrime.fyi/api/stats/summary   # 403 (secret required)
 ```
 
 The next morning, check that the nightly `nyc_crime_predict_daily` run succeeded in Airflow.
@@ -176,14 +210,25 @@ rate rises:
 
 ```bash
 cd ~/New-York-Crime
-git checkout "$(cat ~/backups/previous-sha)"
+git checkout --detach "$(cat ~/backups/previous-sha)"
 for i in backend rag frontend; do docker tag nyc-crime-$i:rollback nyc-crime-$i:latest; done
-cd infra && docker compose up -d --no-build   # previous images and compose (BACKEND_IMAGE back to the old default)
-docker compose ps && curl -fsS http://127.0.0.1:8080/rag-api/health
+cd infra && docker compose up -d --no-build --timeout 45   # previous images and compose (BACKEND_IMAGE back to the old default)
+docker compose ps
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8080/rag-api/health   # the previous chat service has no /health/live
 ```
 
-The previous Worker: **Actions → Deploy → Run workflow** on the previous commit
-(`gh workflow run deploy.yml --ref <previous-sha>`).
+The previous Worker. GitHub's `workflow_dispatch` accepts only a branch or tag, not a commit
+SHA, so re-running the deploy workflow cannot target the previous commit. Roll back the
+Worker's version in Cloudflare instead:
+
+- `npx wrangler@4 rollback` from `frontend/`, with `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID` in the environment (never on the command line). It reverts to the
+  previous version, static assets and their `_headers` included. Or
+- **Cloudflare dashboard → Workers & Pages → nyc-crime → Deployments → Rollback** on the
+  previous version.
+
+A Worker rollback does not touch the VM; roll back both when both changed.
 
 Data is never part of a code rollback; this release changes no schema. Only if data is
 damaged, which this release cannot cause:
@@ -200,8 +245,31 @@ Delete the snapshot only after a few days of normal operation:
 
 | What | How | Why |
 |---|---|---|
-| Site up | A free external HTTP monitor (for example UptimeRobot) on `https://nyccrime.fyi/` and `https://nyccrime.fyi/api/health`, every 5 minutes | The VM, Docker or the tunnel is down |
-| Chat up | The same monitor on `https://nyccrime.fyi/rag-api/health/live` | The chat process is down. `live` has no dependencies, so a database outage won't cause restart loops |
+| Site up | A free external HTTP monitor (for example UptimeRobot) on `https://nyccrime.fyi/` and `https://nyccrime.fyi/api/stats/summary`, every 5 minutes | The VM, Docker or the tunnel is down |
+| Chat up | The same monitor on `https://nyccrime.fyi/rag-api/health/live` (from this release on; before it, `/rag-api/health`) | The chat process is down. `live` has no dependencies, so a database outage won't cause restart loops |
 | Chat able to answer | Watch `https://nyccrime.fyi/rag-api/health/ready`. Alert only if it is not ready for more than 30 minutes | It goes 503 when the model quota runs out (expected daily on the free tier), the queue is full, or Postgres is down |
 | Nightly pipeline | Airflow's failure e-mail, or a dead-man's-switch ping at the end of the DAG (for example healthchecks.io) | A silent failure leaves the data stale. `/rag-api/health/ready` shows `graph_lag_days` |
 | Disk | `df -h /` in a cron that alerts above 85 % | Images and Postgres grow on one 100 GB disk |
+
+## 9. HSTS rollout
+
+HSTS tells browsers to refuse plain HTTP for `max-age` seconds, and a browser that has seen it
+cannot be told otherwise sooner. It is therefore raised in stages. The value lives in
+`frontend/worker/security-headers.js` (`HSTS`) and must match `frontend/public/_headers` and
+`frontend/nginx-security-headers.conf`; `frontend/tests/headers.test.mjs` fails if the three
+differ, use `preload` or skip a stage.
+
+| Stage | `max-age` | When |
+|---|---|---|
+| 1 | `86400` (1 day) | First release with HSTS (this one) |
+| 2 | `604800` (1 week) | After HTTPS is verified on `nyccrime.fyi` and every subdomain, and nothing depends on plain HTTP |
+| 3 | `31536000` (1 year) | After at least one stable week on stage 2 |
+
+`includeSubDomains` is kept because every known subdomain serves valid HTTPS. Today that is
+only `origin.nyccrime.fyi`, the tunnel, through Cloudflare. Check any new subdomain for HTTPS
+before it goes live. **No `preload`:** leaving the browsers' preload lists takes months. To
+advance a stage, change the constant, the two files and the test's expected stage in one PR.
+To back out, publish `max-age=0` (browsers drop the policy on their next HTTPS visit).
+
+`infra/Caddyfile`, the alternative self-hosted entry point for its own domain, uses the same
+staged `max-age` without `includeSubDomains`.

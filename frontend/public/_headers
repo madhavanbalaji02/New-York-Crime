@@ -2,7 +2,7 @@
 # Generated from worker/security-headers.js (PAGE_HEADERS); tests/headers.test.mjs checks
 # they match. API responses get theirs from worker/index.js.
 /*
-  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Strict-Transport-Security: max-age=86400; includeSubDomains
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()

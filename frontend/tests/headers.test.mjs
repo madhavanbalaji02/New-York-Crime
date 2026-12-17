@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { API_HEADERS, CSP, PAGE_HEADERS } from '../worker/security-headers.js'
+import { API_HEADERS, CSP, HSTS, PAGE_HEADERS } from '../worker/security-headers.js'
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const REQUIRED = [
@@ -19,7 +19,30 @@ test('page and API headers include every required header', () => {
     assert.ok(API_HEADERS[h], `api: ${h}`)
   }
   assert.equal(PAGE_HEADERS['X-Content-Type-Options'], 'nosniff')
-  assert.match(PAGE_HEADERS['Strict-Transport-Security'], /max-age=\d{7,}/)
+})
+
+// The first release stages HSTS at one day (deploy/RUNBOOK.md, "HSTS rollout"). Raising it is
+// a deliberate change to this constant, which every surface below must then follow.
+const STAGES = [86400, 604800, 31536000]
+
+test('HSTS: one staged value, identical in the Worker, static headers and nginx', () => {
+  const m = HSTS.match(/^max-age=(\d+); includeSubDomains$/)
+  assert.ok(m, `unexpected HSTS value: ${HSTS}`)
+  assert.ok(STAGES.includes(Number(m[1])), `max-age ${m[1]} is not a documented stage`)
+  assert.equal(Number(m[1]), 86400, 'first release must use the 1-day stage')
+  assert.ok(!/preload/i.test(HSTS), 'no preload')
+  assert.equal(PAGE_HEADERS['Strict-Transport-Security'], HSTS)
+  assert.equal(API_HEADERS['Strict-Transport-Security'], HSTS)
+  const staticHsts = read('public/_headers').match(/Strict-Transport-Security:\s*(.+)/)[1].trim()
+  assert.equal(staticHsts, HSTS, 'public/_headers')
+  const nginxHsts = read('nginx-security-headers.conf').match(
+    /add_header Strict-Transport-Security "([^"]+)" always;/,
+  )[1]
+  assert.equal(nginxHsts, HSTS, 'nginx-security-headers.conf')
+  for (const f of ['public/_headers', 'nginx-security-headers.conf']) {
+    assert.ok(!/preload/i.test(read(f)), `${f} must not preload`)
+    assert.ok(!/max-age=31536000; includeSubDomains/.test(read(f)), `${f}: 1-year HSTS too early`)
+  }
 })
 
 test('CSP: no eval, no inline script, no framing', () => {
