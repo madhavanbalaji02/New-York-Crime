@@ -7,6 +7,9 @@
 
 [![The forecast page on nyccrime.fyi](docs/screenshots/forecast.png)](https://nyccrime.fyi)
 
+**Production-oriented NYC crime intelligence platform with deterministic analytics,
+evidence-validated AI answers, ML forecasting and automated quality evaluation.**
+
 Forecasts, dashboards and a chat assistant for New York City's reported crime, built end to
 end on NYPD open data: an Airflow + Spark + Iceberg pipeline, LightGBM forecasts with likely
 ranges, a FastAPI backend, a LangGraph assistant, and a React site served from Cloudflare.
@@ -71,6 +74,81 @@ Why each piece is there, and what it costs, is in the
 pattern, `-[:ADJACENT_TO*1..2]-`; the [query and its result](https://nyccrime.fyi/case-study#graph)
 are on the case study.
 
+## The chat assistant
+
+**The problem.** A chatbot that writes its own SQL and then its own prose can be wrong in two
+ways that look the same: the query is quietly wrong, or the number in the answer was never in
+the result. Crime figures that are wrong but sound confident are worse than no answer.
+
+**Deterministic analytics, not text-to-SQL.** The model only *reads* the question: it fills in
+a structured plan (dataset, metric, areas, period, crime types, grouping, top-N). Code checks
+that plan and resolves its parts:
+
+- relative dates ("last month", "year to date") in New York time against the latest data date;
+- crime types against the NYPD catalog, with misspellings;
+- borough aliases;
+- places through a gazetteer, with ambiguous matches turned into a question back to the user.
+
+A compiler then turns the plan into one parameterised, read-only SELECT. No user text and no
+model-chosen identifier is spliced into SQL. The model writes SQL only for the rare plan the
+compiler declines, and that SQL passes a sqlglot guard and runs as a read-only role with a
+15-second timeout. Relationship questions ("areas bordering the 75th precinct") go to Neo4j
+through a read-only MCP server.
+
+**Evidence-validated answers.** The writer sees an evidence packet (the query, its parameters,
+the rows, an exact summary, caveats) and must return, after its prose, typed claims that point
+at a specific query, row and column. Code checks every claim against that cell: value, unit,
+area, period and crime type, plus rate parts, ranking order and ties, comparison direction and
+forecast bounds. Every number in the prose must belong to a checked claim. An answer that fails
+is regenerated once with the problems listed. If it fails again, the user gets a data-only
+answer assembled by code. "Safe/dangerous" labels, causal claims, probabilities of
+victimisation and individual risk are rejected in code. Details:
+[rag/DESIGN.md](rag/DESIGN.md).
+
+**Data:** NYPD complaints and arrests since 2006, shootings since 2006, subway ridership and
+2020 Census population, updated when the NYPD publishes, quarterly. "Recent" therefore means
+up to the latest release, which can be months old; every answer states the period it covers.
+
+**What you can ask** (English or Spanish):
+
+| Category | Example |
+|---|---|
+| Counts and trends | "How many robberies were there in Brooklyn in 2024?" · "Complaints by month in the 75th precinct in 2024" |
+| Rates and rankings | "What are the top 5 neighborhoods by crime rate in 2025?" · "Which neighborhood has the lowest crime rate?" |
+| Comparisons | "Compare Brooklyn and Queens in 2025" |
+| Shares | "What share of complaints in the Bronx were robberies in 2025?" |
+| Arrests, shootings, subway | "What was the arrest rate per 100 complaints in Manhattan in 2025?" · "How many shooting incidents were there in the Bronx in 2022?" · "Which subway stations have the most crime per million riders?" |
+| Forecasts | "Forecast crime in Brooklyn for next week" · "Forecast tomorrow for Brooklyn and Queens" |
+| Neighbors (graph) | "Which precincts border the 75th precinct?" |
+| Follow-ups | "What about 2023?" · "And robberies?" · "Same for Harlem" |
+
+Questions with no data-backed answer get an explanation, not a guess: "Is it safe to walk
+here?", "Why did crime rise?", or anything about a named person or an exact address.
+
+**Limitations.**
+
+- The model runs on Groq's free tier: roughly 40–60 questions a day for the whole site. Past
+  that, the chat says when it will work again.
+- The planner is still a language model. A misread question is possible. Checks catch
+  unsupported numbers, not every misreading.
+- Validation can reject a correct answer; the user then gets the plainer data-only answer.
+- The data is reported complaints, not all crime. Reporting and enforcement vary by
+  neighborhood. Rates use 2020 population and are not personal risk.
+- One process serves the chat, with 4 questions answered at once and 8 queued. Past that,
+  requests get a 503 with `Retry-After`.
+
+**Privacy and security.**
+
+- Questions about individuals are refused.
+- Compiled SQL never selects coordinates, and results are stripped of them.
+- Questions are logged for quality review (Langfuse) and visitors are told so; the answer
+  cache stores no question text.
+- The data path is read-only end to end: Postgres role `ai_agent` with
+  `default_transaction_read_only` and a statement timeout, and Neo4j through a read-only MCP
+  server. `rag/scripts/verify_readonly.py` checks the role.
+- Per-visitor rate limits in nginx; a strict script CSP.
+- The API image runs as a non-root user and contains no ML packages.
+
 ## Model evaluation
 
 The live model is scored nightly against two baselines on the same held-out data: forecasts
@@ -125,25 +203,33 @@ In Airflow, unpause the `nyc_crime_*` DAGs and trigger `nyc_crime_bronze_etl`. T
 downloads about 16 million NYPD rows (one to two hours), then builds forecasts and the chat's
 graph. Details: [docs/REFERENCE.md](docs/REFERENCE.md#running-it).
 
-## Tests
+## Tests and evaluation
 
 ```bash
 cd airflow  && uv run ruff check . && uv run pytest -q
 cd backend  && uv run ruff check . && uv run black --check . && uv run pytest -q
-cd rag      && uv run ruff check src tests && uv run pytest -q
-cd frontend && npm run lint && npm run build
+cd rag      && uv run ruff check src tests loadtest && uv run pytest -q
+cd rag      && uv run python -m nyc_crime_rag.evals.offline        # 196 deterministic cases
+cd frontend && npm run lint && npm test && npm run build
 ```
 
-GitHub Actions runs all four on every pull request, plus the Compose files' validation. The
-chat also has an accuracy suite of about 45 questions scored against answers computed from the
-database ([details](docs/REFERENCE.md#tests-and-linting)).
+GitHub Actions runs all of these on every pull request. It also validates the Compose files,
+builds and smoke-tests both backend images, audits dependencies and runs a short load
+invariant check. The chat has three separate suites ([rag/EVALS.md](rag/EVALS.md)):
+
+| Suite | What it shows | Latest result |
+|---|---|---|
+| Offline (196 cases, no model) | The code around the model routes, resolves, clarifies, compiles safe SQL and rejects unsupported claims as specified | 196/196 (2026-12-17). Written alongside the code, so this is a regression guarantee, not real-world accuracy |
+| Live (72 questions, real model and data) | End-to-end answer accuracy, latency, model calls | **Not run on the current version**; no live accuracy is claimed |
+| Load and failure (real API, fake model) | Overload, isolation, disconnects, failures, shutdown | Local, 2026-12-17: 40 simultaneous questions gave 12 answered and 28 refused with 503 + `Retry-After`; 0 cross-conversation leaks in 40 turns; 0 lost turns; cached answers start in 4.4 ms p95; 6 in-flight answers finished after SIGTERM, with exit at 14.2 s. These are harness numbers, not production latency ([rag/loadtest/README.md](rag/loadtest/README.md)) |
 
 ## Deployment
 
 The website is a Cloudflare Worker that GitHub Actions deploys on every merge to `main`. API,
 data and chat run in Docker and are reached through a Cloudflare Tunnel that opens no ports:
 [deploy/cloudflare.md](deploy/cloudflare.md). Running everything on one free cloud server
-instead: [deploy/README.md](deploy/README.md).
+instead: [deploy/README.md](deploy/README.md). Rolling out a change to the host, checking it and
+rolling it back: [deploy/RUNBOOK.md](deploy/RUNBOOK.md).
 
 ## More
 
