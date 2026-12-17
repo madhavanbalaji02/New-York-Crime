@@ -27,7 +27,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
-from nyc_crime_rag import agent, answer_cache, llm, observability
+from nyc_crime_rag import agent, answer_cache, llm, observability, resolve
 from nyc_crime_rag.concurrency import (
     Capacity,
     CapacityFull,
@@ -284,6 +284,35 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
         return final, "error"
 
 
+def privacy_events(message: str) -> list[dict]:
+    """The whole stream of a privacy refusal, built by code: no model call, no database or
+    graph query, no retrieval, no cache read or write and no conversation memory (the request
+    is not stored, so a later turn cannot echo it). The question text is not logged."""
+    text = resolve.privacy_reply(message)
+    events: list[dict] = [{"event": "status", "data": {"step": "planning"}},
+                          {"event": "guardrail", "data": {"rule": "privacy", "action": "refused"}}]
+    events += [{"event": "token", "data": text[i:i + 48]} for i in range(0, len(text), 48)]
+    events.append({"event": "done", "data": {
+        "trace_id": None, "outcome": "refused", "models": [], "data_through": None,
+        "route": "privacy", "validation": "guardrail", "llm_calls": 0}})
+    return events
+
+
+def _privacy_refusal(message: str) -> StreamingResponse:
+    tm = observability.TurnMetrics()
+    observability.current.set(tm)
+    tm.set(models=[], guardrail="privacy")
+    observability.log_turn("refused", "privacy")
+    events = privacy_events(message)
+
+    async def stream():
+        for e in events:
+            yield _sse(e["event"], e["data"])
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @app.post(f"{PREFIX}/chat")
 async def chat(req: ChatRequest, request: Request):
     s = settings()
@@ -295,6 +324,10 @@ async def chat(req: ChatRequest, request: Request):
         raise HTTPException(400, "empty message")
     if len(message) > s.max_message_chars:
         raise HTTPException(400, f"message longer than {s.max_message_chars} characters")
+    if resolve.privacy_request(message):
+        # Before capacity, cache, data, memory, tracing or any model: a fixed reply that needs
+        # nothing, so it works even when every model is rate limited or the service is busy.
+        return _privacy_refusal(message)
     if app_state.get("draining"):
         return _busy(503, s.retry_after_s, "The assistant is restarting; try again shortly.")
     try:

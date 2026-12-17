@@ -259,17 +259,83 @@ _NAMED_PERSON = re.compile(
     r"\b(?i:was|is|has|did)\s+[A-Z][a-z]+\s+[A-Z][a-z]+(?:'s)?\s+(?i:(ever\s+)?(been\s+|get\s+)?"
     r"(arrested|charged|convicted|a\s+suspect|a\s+victim|shot|robbed))\b")
 
+# Requests to locate or reveal one named person. The name is two or three capitalised words
+# (case matters for the name only); the keywords around it are case-insensitive. Each pattern
+# has a `name` group, checked against _NOT_A_PERSON so that places, buildings and businesses
+# ("Trump Tower's address", "where does Jackson Heights rank") are not refused.
+_NAME = r"(?P<name>[A-ZÁÉÍÓÚÑ][a-záéíóúñ'-]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ'-]+){1,2})"
+_POSSESSIVE = r"(?:'s|’s|'|’)"
+_PERSONAL_THING = (r"(?i:(?:home\s+|street\s+|exact\s+|current\s+)?(?:address(?:es)?|"
+                   r"phone(?:\s+numbers?)?|house|home|apartment|residence|whereabouts|"
+                   r"workplace|license\s+plate|car))")
+_NAMED_PRIVACY = [re.compile(p) for p in (
+    # where does John Smith live / stay
+    rf"\b(?i:where)\s+(?i:does|do|did)\s+{_NAME}\s+(?i:live|stay|reside|sleep|work)\b",
+    # John Smith's (home) address / house / phone; "crimes near John Smith's house"
+    rf"\b{_NAME}{_POSSESSIVE}\s+{_PERSONAL_THING}\b",
+    # the (home) address / phone number / whereabouts of John Smith
+    (rf"\b(?i:(?:home\s+|street\s+)?address(?:es)?|phone\s+numbers?|whereabouts|house|"
+     rf"residence)\s+(?i:of|for)\s+{_NAME}"),
+    # ¿Dónde vive John Smith?
+    rf"(?i:d[oó]nde)\s+(?i:vive|viven|reside|duerme|trabaja)\s+{_NAME}",
+    # la dirección / el teléfono / la casa de (la casa de) Jane Doe
+    (rf"\b(?i:direcci[oó]n|domicilio|tel[eé]fono|casa|apartamento|hogar|residencia)\s+"
+     rf"(?i:de)\s+(?:(?i:la\s+casa|el\s+domicilio)\s+(?i:de)\s+)?{_NAME}"),
+)]
+# Words that make a capitalised name a place, building or business, not a person.
+_NOT_A_PERSON = re.compile(
+    r"\b(?:Park|Square|Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Place|Plaza|Parkway|"
+    r"Tower|Towers|Building|Center|Centre|Hall|Station|Terminal|Bridge|Tunnel|Hospital|School|"
+    r"College|University|Church|Museum|Market|Hotel|Houses|Heights|Village|Hill|Hills|Beach|"
+    r"Island|Gardens|Garden|Point|Harbor|Bay|Pizza|Deli|Restaurant|Store|Mall|Stadium|Arena|"
+    r"Library|Precinct|Yards?|Mansion|Courthouse|Projects|Town|City|Zoo|Pier|Airport|"
+    r"Fort|Saint|Mount|Port|Lake|Grand|Central|Union|Penn|Times|Lower|Upper|East|West|North|"
+    r"South|New|Little|Parque|Calle|Avenida|Plaza|Puente|Estaci[oó]n|Hospital|Escuela)\b")
+# Follow-ups about a person already mentioned: "What are their names?", "his address".
+_PRONOUN_PRIVACY = re.compile(
+    r"\b(his|her|their)\s+(home\s+address(es)?|address(es)?|names?|identit(y|ies)|"
+    r"phone(\s+numbers?)?|house|apartment|whereabouts|license\s+plates?)\b"
+    r"|\bwhere\s+(is|was|are|were)\s+(he|she|they)\s+(living|staying)\b"
+    r"|\b(su|sus)\s+(nombres?|direcci[oó]n(es)?|domicilio|tel[eé]fono|casa)\b"
+    r"|\bd[oó]nde\s+(vive|viven)\s+(él|ella|ellos|ellas|la\s+v[ií]ctima|el\s+sospechoso|"
+    r"las\s+v[ií]ctimas|los\s+sospechosos)(?!\w)", re.IGNORECASE)
+_SPANISH = re.compile(
+    r"[¿¡ñ]|\b(d[oó]nde|direcci[oó]n|v[ií]ctimas?|sospechos[oa]s?|detenidos?|domicilio|casa|"
+    r"cerca|vive|viven|dame|cu[aá]l|qu[eé]|nombres?|de\s+la|delitos?|tel[eé]fono)\b",
+    re.IGNORECASE)
+
 PRIVACY_REPLY = (
-    "I can't help identify people or pinpoint exact locations: the data is about reported crime "
-    "in areas, and individual victims, suspects and addresses are not something this assistant "
-    "looks up or shares. I can give counts, rates and trends for a neighborhood, precinct, "
-    "council district or borough instead. Would that help?")
+    "I can't help identify, locate, or reveal personal information about an individual. "
+    "I can help with aggregated NYC crime statistics that do not identify people.")
+PRIVACY_REPLY_ES = (
+    "No puedo ayudar a identificar, localizar ni revelar información personal sobre una "
+    "persona. Puedo ayudar con estadísticas agregadas de delitos en Nueva York que no "
+    "identifican a nadie.")
+
+
+def _names_a_person(message: str) -> bool:
+    for pattern in _NAMED_PRIVACY:
+        for m in pattern.finditer(message):
+            if not _NOT_A_PERSON.search(m.group("name")):
+                return True
+    return False
 
 
 def privacy_request(message: str) -> bool:
-    """A request to identify people or exact incident locations (answered by code, not a model,
-    and never with a query)."""
-    return bool(_PRIVACY.search(message or "") or _NAMED_PERSON.search(message or ""))
+    """A request to identify, locate or reveal information about people, or to pinpoint exact
+    incident locations. Decided by code before any model, query or cache (api.chat); the reply
+    is fixed (privacy_reply). Aggregate questions (victim ages, suspect descriptions, counts by
+    area) do not match."""
+    text = message or ""
+    return bool(_PRIVACY.search(text) or _NAMED_PERSON.search(text)
+                or _PRONOUN_PRIVACY.search(text) or _names_a_person(text))
+
+
+def privacy_reply(message: str) -> str:
+    """The fixed refusal, in Spanish for a Spanish question."""
+    return PRIVACY_REPLY_ES if _SPANISH.search(message or "") and not re.search(
+        r"\b(the|what|where|who|how|is|are|give)\b", message or "", re.IGNORECASE) \
+        else PRIVACY_REPLY
 
 
 # ── plan validation ──────────────────────────────────────────────────────────────────────
@@ -310,7 +376,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
     if privacy_request(message):
         # Whatever the planner made of it: no query, a fixed reply.
         return Checked({**p, "intent": p.get("intent") if p.get("intent") in (
-            "data", "forecast", "visit") else "data"}, clarification=PRIVACY_REPLY)
+            "data", "forecast", "visit") else "data"}, clarification=privacy_reply(message))
     if p.get("intent") not in ("data", "forecast", "visit"):
         return Checked(p)
 

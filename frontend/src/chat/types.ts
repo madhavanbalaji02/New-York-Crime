@@ -53,7 +53,7 @@ export interface ChatMessage {
 
 export interface DoneEvent {
   trace_id: string | null
-  outcome: string // answered | clarify | off_topic | busy | rate_limited | error | ...
+  outcome: string // answered | clarify | refused | off_topic | busy | rate_limited | error | ...
   data_through: string | null
   route?: string
   validation?: string // passed | regenerated | data_only | not_needed

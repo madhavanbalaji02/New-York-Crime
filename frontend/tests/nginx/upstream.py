@@ -6,12 +6,14 @@ so nginx can start and every proxied request stays on the test machine. It never
 production.
 
 /rag-api/chat answers like the chat service: a text/event-stream whose events are sent with
-pauses, so the test can check that nginx passes a stream through to the end.
+pauses, so the test can check that nginx passes a stream through to the end. ?hold=N first
+keeps the stream open N seconds, to fill nginx's limit on simultaneous streams.
 """
 
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,7 +40,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
-        if self.path != "/rag-api/chat":
+        url = urlsplit(self.path)
+        if url.path != "/rag-api/chat":
             self._json(404, {"detail": "not found"})
             return
         self.send_response(200)
@@ -46,6 +49,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
+        # ?hold=N keeps the stream open N seconds (up to 30): the test fills nginx's limit on
+        # simultaneous answer streams with these to reach its 503.
+        hold = min(float((parse_qs(url.query).get("hold") or ["0"])[0]), 30.0)
+        if hold > 0:
+            self.wfile.write(b": held\n\n")
+            self.wfile.flush()
+            time.sleep(hold)
         for i in range(3):
             self.wfile.write(f"event: token\ndata: {json.dumps({'i': i})}\n\n".encode())
             self.wfile.flush()

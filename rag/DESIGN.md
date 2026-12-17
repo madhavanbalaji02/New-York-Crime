@@ -45,7 +45,7 @@ those changes, with what is still open, is in `docs/PRODUCTION_READINESS.md`.
 | Relative dates resolved by the planner model | **`resolve.check_plan`**: "last month", "past 90 days", "year to date", "este año"… resolved in code in New York time against the latest data date, shown to the user ("Read as: …") |
 | Crime types, boroughs and misspellings left to the model | Catalog crime types and borough aliases with fuzzy matching (difflib, cutoff 0.8–0.84), allowlists for every planner identifier, at most 6 areas and top-N ≤ 50 |
 | A close second place match silently lost | **Ambiguous places** (another neighborhood within 0.85× of the best match) become a clarification |
-| No privacy pre-check | Questions about named people, victims' identities or exact addresses are refused before planning |
+| No privacy pre-check | Questions about named people, victims' identities or exact addresses are refused by code in `api.chat`, before capacity, cache, memory, data or any model (zero model calls, no quota) |
 | One combined backend image | `api` (serving, no ML stack, non-root) and `training` targets; Airflow runs the training image |
 | Capacity checked at admission, claimed later | Capacity **reserved** at admission, so a burst gets 503 + Retry-After instead of an accepted stream that fails |
 | Tests only | Plus a 196-case offline eval in CI ([EVALS.md](EVALS.md)) and load/failure tests ([loadtest/README.md](loadtest/README.md)) |
@@ -144,7 +144,9 @@ relative periods are recomputed in New York time from `config.today_ny()` and cl
 latest data date (a window past it is shifted to end there, with a note shown to the user);
 crime types must be in the catalog (misspellings are matched to it); borough aliases ("BK",
 "the Bronx", "Staten Is") normalise; top-N is capped at 50 and areas at 6; requests about
-individuals (names, victims, exact addresses) get the privacy reply. A plan field that names
+individuals (names, victims, exact addresses) get the privacy reply. That check is a second line:
+`resolve.privacy_request` runs first in `api.chat`, so such a question never reaches the planner
+(see *Privacy refusals* in section 6). A plan field that names
 anything outside an allowlist is dropped or turned into a clarification. Planner identifiers
 never reach SQL: the compiler maps them to fixed column and table names and binds values as
 parameters.
@@ -307,15 +309,31 @@ Events, in order:
 | `table` | `{"columns": [...], "rows": [...≤1000], "truncated": bool}` |
 | `chart` | Vega-Lite spec (data inlined) |
 | `query` | `{"language": "cypher" \| "sql" \| "forecast", "text": "...", "source": "graph" \| "sql" \| "forecast"}` |
+| `guardrail` | `{"rule": "privacy", "action": "refused"}` (privacy refusals only) |
 | `done` | `{"trace_id", "outcome", "data_through": "2026-11-27", "route", "validation", "llm_calls"}` |
 | `error` | `{"message", "outcome"}` |
 
-`outcome` adds `clarify` (the assistant asked a question back) and `busy`. Comment lines
+**Privacy refusals** are deterministic and model independent. `api.chat` checks the message with
+`resolve.privacy_request` (named people, where someone lives, a person's address, phone or home,
+follow-ups such as "their names", exact coordinates; English and Spanish) before reserving
+capacity, reading the answer cache, the data context or the conversation, and before any
+model. The stream is code-built: `status` (`planning`), `guardrail`, the fixed reply as `token`
+events (Spanish for a Spanish question), then `done` with `outcome: "refused"`,
+`route: "privacy"`, `validation: "guardrail"`, `llm_calls: 0`, `models: []`. They use no model
+quota and work when every model is rate limited, at capacity or while draining. Nothing is
+stored (no cache entry, no conversation turn) and the log line has the outcome only, never the
+question. Aggregate questions (victim ages, suspect descriptions, counts by area, places named
+after people) are not refused (`tests/test_privacy_refusal.py`).
+
+`outcome` adds `clarify` (the assistant asked a question back), `refused` (privacy) and `busy`. Comment lines
 (`: ping`) are sent every 15 s while a turn is working (heartbeats for proxies); clients ignore
 them. **Backpressure:** `503` + `Retry-After` when the service is at capacity
 (`max_active_turns` running + `max_waiting_turns` queued) or draining for shutdown; `429` +
-`Retry-After` when the same conversation already has a turn running and one waiting. A client
-that disconnects stops receiving events, but its turn finishes so the conversation is saved.
+`Retry-After` when the same conversation already has a turn running and one waiting. In front,
+nginx answers its request-rate limits (3 questions a minute per visitor, 40 for everyone) with
+`429` + `Retry-After: 60` and a JSON `detail`, and more than 24 open streams with `503` +
+`Retry-After: 30`. Clients should wait at least `Retry-After` seconds before retrying; the
+website says how long. A client that disconnects stops receiving events, but its turn finishes so the conversation is saved.
 
 `POST /rag-api/feedback` `{trace_id, value: 1|0, comment?}` → Langfuse score `user_feedback`
 (one score per trace, updatable, exactly like `sql_chatbot`'s `/api/feedback`).

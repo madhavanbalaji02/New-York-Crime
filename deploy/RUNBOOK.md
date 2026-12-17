@@ -181,6 +181,10 @@ docker exec -i nyc_crime_rag python - < rag/scripts/verify_readonly.py
 # One real question (spends 3-5 model requests of the day's free quota)
 docker exec -i nyc_crime_rag python - deploy-smoke-01 "How many robberies were reported in Brooklyn in 2024?" \
   < rag/scripts/ask.py
+
+# A privacy refusal: decided by code, so it costs no model quota (expect llm_calls 0,
+# outcome refused, route privacy, and the fixed "I can't help identify, locate, or reveal" reply)
+docker exec -i nyc_crime_rag python - deploy-smoke-02 "Where does John Smith live?" < rag/scripts/ask.py
 ```
 
 From any machine, once the tunnel serves the VM:
@@ -189,6 +193,14 @@ From any machine, once the tunnel serves the VM:
 curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/api/stats/summary          # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/rag-api/health             # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://origin.nyccrime.fyi/api/stats/summary   # 403 (secret required)
+
+# The per-visitor chat limit. Invalid bodies are refused by the service with 422 before any
+# model runs, but nginx counts them: after about six, 429 with exactly one Retry-After: 60.
+# This limits your own address for a minute.
+for i in $(seq 1 8); do
+  curl -s -o /dev/null -D - -X POST -H 'Content-Type: application/json' -d '{}' \
+    https://nyccrime.fyi/rag-api/chat | grep -iE '^HTTP/|^retry-after:'
+done
 ```
 
 The next morning, check that the nightly `nyc_crime_predict_daily` run succeeded in Airflow.

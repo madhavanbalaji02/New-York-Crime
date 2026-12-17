@@ -20,6 +20,7 @@ import {
   startNewChat,
 } from '../chat/storage'
 import { ChatHttpError, streamChat } from '../chat/stream'
+import { busyMessage } from '../chat/retry'
 import type {
   ChartSpec,
   ChatMessage,
@@ -159,7 +160,7 @@ export function ChatPage() {
                 ...m,
                 error:
                   err instanceof ChatHttpError && err.busy
-                    ? `${err.message}${err.retryAfter ? ` (try again in about ${err.retryAfter} seconds)` : ''}`
+                    ? busyMessage(err.message, err.retryAfter)
                     : err instanceof ChatHttpError
                       ? `The assistant couldn't take that question (${err.message}).`
                       : 'The assistant is unreachable right now. Please try again in a moment.',
