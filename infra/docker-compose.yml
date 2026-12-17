@@ -37,7 +37,9 @@ x-pipeline-env: &pipeline-env
   SPARK_DRIVER_HOST: airflow-scheduler
   # DockerOperator tasks (backend ML, knowledge build) join the stack's network.
   DOCKER_NETWORK: nyc-crime-net
-  BACKEND_IMAGE: nyc-crime-backend:latest
+  # Training and the daily forecast run in the training image (the backend-training service
+  # below builds it), not the serving image.
+  BACKEND_IMAGE: nyc-crime-backend-training:latest
   RAG_IMAGE: nyc-crime-rag:latest
   MLFLOW_TRACKING_URI: http://mlflow:5000
   MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -231,10 +233,24 @@ services:
       minio:
         condition: service_started
 
+  # Build-only: the image Airflow's DockerOperator runs for training and the daily forecast
+  # (same code as the backend, plus the ml extra). Never started by `up`; build it with
+  #   docker compose --profile training build backend-training
+  backend-training:
+    build:
+      context: ../backend
+      target: training
+    image: nyc-crime-backend-training:latest
+    profiles: [training]
+    networks: [nyc-crime-net]
+    restart: "no"
+
   # ── serving ──────────────────────────────────────────────────────────────────────────
   backend:
-    build: ../backend
-    # A fixed tag: the predict_daily DAG runs this image with DockerOperator.
+    # The serving image: no MLflow, LightGBM, scikit-learn or PyArrow (backend/Dockerfile).
+    build:
+      context: ../backend
+      target: api
     image: nyc-crime-backend:latest
     container_name: nyc_crime_backend
     # exec: uvicorn replaces sh as PID 1, so it receives docker stop's SIGTERM and shuts down

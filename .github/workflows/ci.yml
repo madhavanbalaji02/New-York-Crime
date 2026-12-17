@@ -16,10 +16,43 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.12.17"
-      - run: uv sync --locked --dev
+      - run: uv sync --locked --dev --extra ml
       - run: uv run ruff check .
       - run: uv run black --check .
       - run: uv run pytest -q
+      # The API must not need the training-only extra (MLflow, LightGBM, scikit-learn, PyArrow).
+      - name: API imports without the ml extra
+        run: |
+          uv sync --locked --no-dev
+          cd /tmp && "$GITHUB_WORKSPACE/backend/.venv/bin/python" -c "
+          import importlib.util as u, nyc_crime_backend.main
+          missing = [p for p in ('mlflow', 'pyarrow', 'lightgbm', 'sklearn') if u.find_spec(p)]
+          assert not missing, missing
+          print('API imports without', 'mlflow, pyarrow, lightgbm, sklearn')"
+      - name: Audit the API and training dependency sets
+        run: |
+          uv export --frozen --no-hashes --no-dev --no-emit-project > /tmp/api.txt
+          uv export --frozen --no-hashes --no-dev --extra ml --no-emit-project > /tmp/training.txt
+          uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/all.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/api.txt -r /tmp/training.txt -r /tmp/all.txt
+
+  # The serving and training images are built from one Dockerfile; each gets a smoke test
+  # (the API starts and answers /health without any training package; training imports).
+  backend-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the API and training images
+        run: |
+          docker build --target api -t nyc-crime-backend:ci backend
+          docker build --target training -t nyc-crime-backend-training:ci backend
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep nyc-crime-backend
+      - name: Smoke-test both images
+        run: |
+          docker run --rm -v "$PWD/backend/scripts:/smoke:ro" nyc-crime-backend:ci \
+            python /smoke/image_smoke.py api
+          docker run --rm -v "$PWD/backend/scripts:/smoke:ro" nyc-crime-backend-training:ci \
+            python /smoke/image_smoke.py training
 
   airflow:
     runs-on: ubuntu-latest
@@ -49,6 +82,10 @@ jobs:
       - run: uv run pytest -q
         env:
           NYC_TEST_SPARK_JARS: /tmp/jars/iceberg.jar,/tmp/jars/sqlite.jar
+      - name: Audit dependencies
+        run: |
+          uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/req.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/req.txt
 
   rag:
     runs-on: ubuntu-latest
@@ -92,6 +129,10 @@ jobs:
         with:
           name: offline-eval
           path: /tmp/offline-eval.json
+      - name: Audit dependencies
+        run: |
+          uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/req.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/req.txt
 
   frontend:
     runs-on: ubuntu-latest

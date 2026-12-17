@@ -1,9 +1,9 @@
 """Total daily crime forecasts per area (backend ml/), written to the `predictions` table.
 
 Runs nightly at 23:00 New York time: "today" moves every day even when the data doesn't, and
-the forecast always has to reach forecast_days_ahead days past it. Runs inside the backend
-image (DockerOperator), so the model code that serves predictions is exactly the code that
-trains them.
+the forecast always has to reach forecast_days_ahead days past it. Runs inside the backend's
+training image (DockerOperator; the same source as the API plus the ml extra), so the model
+code that serves predictions is exactly the code that trains them.
 
     [retrain?] -> train -> predict           (train when triggered with {"retrain": true},
              \\-> predict                      e.g. by the ETL DAG after new data, or when no
@@ -19,7 +19,8 @@ from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.python import BranchPythonOperator
 from airflow.sdk import DAG, Param
 
-BACKEND_IMAGE = os.environ.get("BACKEND_IMAGE", "nyc-crime-backend:latest")
+# The training image (backend/Dockerfile, target training): the serving image has no ML packages.
+BACKEND_IMAGE = os.environ.get("BACKEND_IMAGE", "nyc-crime-backend-training:latest")
 NETWORK = os.environ.get("DOCKER_NETWORK", "nyc-crime-net")
 # Passed through from the Airflow container's own environment (infra/.env).
 ENV_KEYS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB", "MLFLOW_TRACKING_URI",
