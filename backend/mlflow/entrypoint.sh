@@ -15,7 +15,15 @@ if "mlflow" not in [b["Name"] for b in s3.list_buckets().get("Buckets", [])]:
     s3.create_bucket(Bucket="mlflow")
 PY
 
-exec mlflow server \
+# MLFLOW_WORKERS sets the number of server workers (each holds its own copy of MLflow, about
+# 0.5 GB). Unset, MLflow keeps its own default; a small server sets 1
+# (infra/proxmox/docker-compose.proxmox.yml).
+set --
+if [ -n "${MLFLOW_WORKERS:-}" ]; then
+  set -- --workers "$MLFLOW_WORKERS"
+fi
+
+exec mlflow server "$@" \
   --host 0.0.0.0 --port 5000 \
   --backend-store-uri "postgresql://${PG_USER}:${ENCODED_PASSWORD}@${PG_HOST:-postgres}:${PG_PORT:-5432}/mlflow" \
   --artifacts-destination s3://mlflow/ \

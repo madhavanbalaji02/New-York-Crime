@@ -1,0 +1,8 @@
+# Cutover only (infra/proxmox/README.md): the memory cap for the Cloudflare Tunnel connector.
+# Use it together with docker-compose.cloudflare.yml, after the Mac's connector is stopped:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.cloudflare.yml:proxmox/docker-compose.proxmox.yml:proxmox/docker-compose.proxmox-tunnel.yml
+
+services:
+  cloudflared:
+    mem_limit: 256m
