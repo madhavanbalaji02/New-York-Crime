@@ -1217,6 +1217,23 @@ select:focus-visible {
   text-align: left;
 }
 
+.table-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 12px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-pager .chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+  translate: none;
+}
+
 .chip-quiet:hover {
   background: var(--card-solid);
   box-shadow: var(--card-shadow);

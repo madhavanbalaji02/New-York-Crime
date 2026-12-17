@@ -18,6 +18,7 @@ FROM nginx:1.27-alpine
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-site.conf /etc/nginx/nyc-site.conf
+COPY nginx-security-headers.conf /etc/nginx/nyc-security-headers.conf
 # Runs at container start, before nginx: writes /etc/nginx/edge-secret.conf from ORIGIN_SECRET.
 COPY docker/40-edge-secret.sh /docker-entrypoint.d/40-edge-secret.sh
 

@@ -1,19 +1,32 @@
 import { Segmented } from '../components/Segmented'
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { lazy, Suspense, useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import { PageHeader } from '../shell/PageHeader'
 import type { AreaCollection, Granularity, StudioSnapshot, Trend } from '../api'
 import { endpoints, GRANULARITIES } from '../api'
 import { AlertsCard } from '../components/AlertsCard'
 import { CompstatCard } from '../components/CompstatCard'
 import type { SelectedArea } from '../components/CrimeMap'
-import { CrimeMap } from '../components/CrimeMap'
 import { CrimeTypeTable } from '../components/CrimeTypeTable'
 import { ForecastStrip } from '../components/ForecastStrip'
-import { TrendChart } from '../components/TrendChart'
 import { forecastDays, nyToday } from '../forecast'
 import { formatFullDate, formatShortDate, formatWeekday } from '../format'
 import { useApi } from '../useApi'
+
+// Leaflet (the map) and Recharts (the trend chart) are the largest libraries on this page:
+// they load after the page's own code, so the header, controls and tables paint first.
+const CrimeMap = lazy(() => import('../components/CrimeMap').then((m) => ({ default: m.CrimeMap })))
+const TrendChart = lazy(() =>
+  import('../components/TrendChart').then((m) => ({ default: m.TrendChart })),
+)
+
+function Loading({ what }: { what: string }) {
+  return (
+    <section className="card">
+      <p className="status">Loading {what}…</p>
+    </section>
+  )
+}
 
 const TREND_RANGES = [
   { days: 30, label: 'Last 30 days' },
@@ -133,17 +146,19 @@ export function ForecastPage() {
       </div>
 
       <div className="grid-2">
-        <CrimeMap
-          data={map.data}
-          dataUrl={map.dataUrl}
-          loading={map.loading}
-          error={map.error}
-          granularity={granularity}
-          date={mapDate}
-          selectedId={area?.id ?? null}
-          onSelect={setArea}
-          studioTotals={studioTotals.data}
-        />
+        <Suspense fallback={<Loading what="the map" />}>
+          <CrimeMap
+            data={map.data}
+            dataUrl={map.dataUrl}
+            loading={map.loading}
+            error={map.error}
+            granularity={granularity}
+            date={mapDate}
+            selectedId={area?.id ?? null}
+            onSelect={setArea}
+            studioTotals={studioTotals.data}
+          />
+        </Suspense>
         <CrimeTypeTable
           granularity={granularity}
           area={area}
@@ -164,13 +179,15 @@ export function ForecastPage() {
 
       <CompstatCard granularity={granularity} area={area} dataThrough={lastUpdated} />
 
-      <TrendChart
-        data={trend.data}
-        loading={trend.loading}
-        error={trend.error}
-        scopeLabel={areaLabel ?? 'Whole city'}
-        today={today}
-      />
+      <Suspense fallback={<Loading what="the trend chart" />}>
+        <TrendChart
+          data={trend.data}
+          loading={trend.loading}
+          error={trend.error}
+          scopeLabel={areaLabel ?? 'Whole city'}
+          today={today}
+        />
+      </Suspense>
 
       <AlertsCard />
     </main>

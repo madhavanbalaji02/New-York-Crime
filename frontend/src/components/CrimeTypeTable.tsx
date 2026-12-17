@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Granularity, StudioItem, StudioSnapshot } from '../api'
 import { endpoints, GRANULARITIES } from '../api'
 import { formatLongDate, formatPredicted, titleCase } from '../format'
@@ -20,6 +21,9 @@ function range(item: StudioItem): string {
 }
 
 const fmt = (n: number | null) => (n === null ? '—' : formatPredicted(n))
+
+// 262 neighborhoods would otherwise render as one very long table: show a page at a time.
+export const PAGE_SIZE = 20
 
 // Fed by GET /api/studio/{area_type}, the per-crime-type predictions written by
 // the separate gold_ml Spark pipeline (nyc_crime_gold_ml_dag).
@@ -48,6 +52,13 @@ export function CrimeTypeTable({
         (b.predicted_count ?? 0) - (a.predicted_count ?? 0)
       : (b.predicted_count ?? 0) - (a.predicted_count ?? 0),
   )
+  // Back to the first page whenever the selection changes (a new list, not the same one).
+  const selection = `${granularity}|${area?.id ?? ''}|${date ?? ''}`
+  const [paging, setPaging] = useState({ selection, page: 0 })
+  const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE))
+  const page = paging.selection === selection ? Math.min(paging.page, pageCount - 1) : 0
+  const goTo = (p: number) => setPaging({ selection, page: p })
+  const shown = items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
 
   return (
     <section className={`card crime-types${loading ? ' is-loading' : ''}`}>
@@ -89,7 +100,7 @@ export function CrimeTypeTable({
               )}
             </thead>
             <tbody>
-              {items.map((item) =>
+              {shown.map((item) =>
                 area ? (
                   <tr key={item.crime_type} className={`kind-${item.crime_type_kind}`}>
                     <td>{crimeTypeLabel(item)}</td>
@@ -116,6 +127,30 @@ export function CrimeTypeTable({
               )}
             </tbody>
           </table>
+          {pageCount > 1 && (
+            <nav className="table-pager" aria-label="Forecast table pages">
+              <button
+                type="button"
+                className="chip chip-quiet"
+                onClick={() => goTo(page - 1)}
+                disabled={page === 0}
+              >
+                Previous
+              </button>
+              <span aria-live="polite">
+                {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, items.length)} of{' '}
+                {items.length}
+              </span>
+              <button
+                type="button"
+                className="chip chip-quiet"
+                onClick={() => goTo(page + 1)}
+                disabled={page >= pageCount - 1}
+              >
+                Next
+              </button>
+            </nav>
+          )}
         </div>
       )}
     </section>
