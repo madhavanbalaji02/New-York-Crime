@@ -52,7 +52,9 @@ services:
     mem_limit: 5g
 
   mlflow:
-    mem_limit: 1g
+    # One web worker, but MLflow 3 also starts about ten background job-runner processes
+    # (huey consumers, 100-200 MB each): about 2 GB in all, which a 1 GB cap pushed into swap.
+    mem_limit: 2560m
     environment:
       MLFLOW_WORKERS: "1" # MLflow's default is 4, about 2 GB, for a server called nightly
 
