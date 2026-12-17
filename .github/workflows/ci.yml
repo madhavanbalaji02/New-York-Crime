@@ -74,11 +74,19 @@ jobs:
         with:
           version: "0.12.17"
       - run: uv sync --locked --dev
-      - run: uv run ruff check src tests
+      - run: uv run ruff check src tests loadtest
       - run: uv run pytest -q
       # The offline, deterministic eval suite (no model, no quota): scorecard + JSON artifact.
       - name: Offline evaluation
         run: uv run python -m nyc_crime_rag.evals.offline --json /tmp/offline-eval.json
+      # Load/failure invariants against the real API with a fake model (local, no quota):
+      # no lost turns, no leaks, overload refused with Retry-After. Timing is reported only.
+      - name: Load smoke (fake model)
+        run: |
+          uv run uvicorn loadtest.harness:app --host 127.0.0.1 --port 8765 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8765/rag-api/health/live && break; sleep 1; done
+          uv run python -m loadtest.run --check \
+            --only health same_thread overload disconnect failures leakage readiness
       - uses: actions/upload-artifact@v5
         if: always()
         with:

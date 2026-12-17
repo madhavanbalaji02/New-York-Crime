@@ -3,7 +3,21 @@
 
 export const RAG_API = '/rag-api'
 
-export class ChatHttpError extends Error {}
+export class ChatHttpError extends Error {
+  // 429 (this conversation is still answering) and 503 (the assistant is at capacity) come
+  // with Retry-After; the message is the server's own explanation.
+  constructor(
+    message: string,
+    readonly status = 0,
+    readonly retryAfter: number | null = null,
+  ) {
+    super(message)
+  }
+
+  get busy(): boolean {
+    return this.status === 429 || this.status === 503
+  }
+}
 
 export async function streamChat(
   body: { message: string; thread_id: string; user_id?: string },
@@ -24,7 +38,8 @@ export async function streamChat(
     } catch {
       /* not JSON */
     }
-    throw new ChatHttpError(detail)
+    const retry = Number(res.headers.get('Retry-After'))
+    throw new ChatHttpError(detail, res.status, Number.isFinite(retry) && retry > 0 ? retry : null)
   }
 
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
