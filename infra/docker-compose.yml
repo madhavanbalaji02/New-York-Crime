@@ -237,7 +237,9 @@ services:
     # A fixed tag: the predict_daily DAG runs this image with DockerOperator.
     image: nyc-crime-backend:latest
     container_name: nyc_crime_backend
-    command: sh -c "alembic upgrade head && uvicorn nyc_crime_backend.main:app --host 0.0.0.0 --port 8000"
+    # exec: uvicorn replaces sh as PID 1, so it receives docker stop's SIGTERM and shuts down
+    # cleanly; without it sh ignores the signal and the backend is killed when the timeout runs out.
+    command: sh -c "alembic upgrade head && exec uvicorn nyc_crime_backend.main:app --host 0.0.0.0 --port 8000"
     environment:
       PG_HOST: postgres
       PG_PORT: "5432"

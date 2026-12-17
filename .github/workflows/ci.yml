@@ -93,3 +93,6 @@ jobs:
           CLOUDFLARE_TUNNEL_TOKEN=x ORIGIN_SECRET=x docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml config --quiet
           docker compose -f docker-compose.yml -f proxmox/docker-compose.proxmox.yml config --quiet
           CLOUDFLARE_TUNNEL_TOKEN=x ORIGIN_SECRET=x docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml -f proxmox/docker-compose.proxmox.yml -f proxmox/docker-compose.proxmox-tunnel.yml config --quiet
+      - name: backend command execs uvicorn
+        working-directory: infra
+        run: python3 tests/check_backend_command.py
