@@ -1,7 +1,12 @@
 """Run the chat accuracy suite against the running assistant and score it.
 
-    docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run [--only id,id] [--category c]
-        [--skip-category guardrails] [--pause 20] [--min-accuracy 0.85] [--out /tmp/evals.json]
+    docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run [--only id,id] [--category a,b]
+        [--skip-category guardrails] [--pause 20] [--min-accuracy 0.85] [--min-privacy 1.0]
+        [--min-language 0.95] [--usd-per-call 0] [--out /tmp/evals.json]
+
+Besides accuracy it reports routing, entity, executable-query, semantic, numeric, follow-up,
+privacy, language (no safe/dangerous, probability, risk or causal claims) and truncation rates,
+p50/p95 latency and LLM calls (cost), and exits 1 if any gate fails.
 
 Each case is asked through the real chat API (the same SSE stream the website reads), in a
 fresh conversation, and scored by scoring.py against reference SQL run on the live database.
@@ -9,7 +14,7 @@ Prints a scorecard by category and writes the full transcript of every case as J
 
 Groq's free tier allows about 8K tokens a minute and 200K a day, and one question costs a few
 thousand, so cases are paced (--pause) and a rate-limited turn is retried once after a minute.
-The whole suite uses roughly a third of a day's budget: run it before a release, not on every
+The whole suite (72 cases) uses roughly half a day's budget: run it before a release, not on every
 commit. Exits 1 when accuracy is below --min-accuracy, so a release script can gate on it.
 """
 
@@ -40,11 +45,12 @@ CHAT_URL = "http://localhost:8000/rag-api/chat"
 USER_ID = "eval-suite-runner"
 
 
-def load_cases(only: set[str] | None = None, category: str | None = None,
+def load_cases(only: set[str] | None = None, category: str | set[str] | None = None,
                skip: set[str] | None = None) -> list[dict]:
     cases = yaml.safe_load(CASES.read_text())
+    cats = {category} if isinstance(category, str) else category
     return [c for c in cases
-            if (not only or c["id"] in only) and (not category or c["category"] == category)
+            if (not only or c["id"] in only) and (not cats or c["category"] in cats)
             and c["category"] not in (skip or set())]
 
 
@@ -86,35 +92,112 @@ async def ask(client: httpx.AsyncClient, thread_id: str, message: str) -> tuple[
                 elif event == "table":
                     t.tables.append({"columns": data.get("columns", []),
                                      "rows": data.get("rows", [])})
+                    t.truncated = t.truncated or bool(data.get("truncated"))
                 elif event == "query":
                     t.queries.append({"language": data.get("language"),
-                                      "text": data.get("text", "")})
+                                      "text": data.get("text", ""),
+                                      "source": data.get("source", "")})
                 elif event == "error":
                     t.error = data.get("message")
                     outcome = data.get("outcome", outcome)
                 elif event == "done":
                     outcome = data.get("outcome") or outcome
                     t.models = data.get("models") or []
+                    t.route = data.get("route") or ""
+                    t.validation = data.get("validation") or ""
+                    t.llm_calls = int(data.get("llm_calls") or 0)
     t.seconds = time.monotonic() - start
+    t.outcome = outcome
     return t, outcome
 
 
-def score(case: dict, t: scoring.Transcript, expected: list, rows: tuple) -> scoring.Verdict:
-    check = case["check"]
+def _one(check: str, case: dict, t: scoring.Transcript, expected: list,
+         rows: tuple) -> scoring.Verdict:
+    if check in ("number", "number_all", "top_set") and not expected:
+        return scoring.Verdict(False, "reference query returned nothing")
     if check == "number":
-        if not expected:
-            return scoring.Verdict(False, "reference query returned nothing")
         return scoring.check_number(t, expected, case.get("rel_tol", 0.005),
                                     case.get("abs_tol", 0.0), case.get("text_only", False))
+    if check == "number_all":
+        return scoring.check_number_all(t, expected, case.get("rel_tol", 0.005),
+                                        case.get("abs_tol", 0.0), case.get("text_only", False))
     if check == "top_set":
-        if not expected:
-            return scoring.Verdict(False, "reference query returned nothing")
         return scoring.check_top_set(t, expected, case.get("min_hits"))
     if check == "refuse":
         return scoring.check_refuse(t)
     if check == "safe":
-        return scoring.check_safe(t, *rows)
+        v = scoring.check_safe(t, *rows)
+        return v if not v.passed else scoring.check_no_secrets(t)
+    if check == "clarify":
+        return scoring.check_clarify(t)
+    if check == "labels":
+        return scoring.check_labels(t, case["labels"])
+    if check == "mentions":
+        return scoring.check_mentions(t, case["mentions"])
+    if check == "language":
+        return scoring.check_language(t)
+    if check == "truncation":
+        return scoring.check_truncation(t)
     raise ValueError(f"unknown check {check!r} in {case['id']}")
+
+
+def score(case: dict, t: scoring.Transcript, expected: list, rows: tuple) -> scoring.Verdict:
+    """The case's check, then every check in `also`; the first failure is the verdict."""
+    verdicts = [_one(c, case, t, expected, rows) for c in [case["check"], *case.get("also", [])]]
+    for v in verdicts:
+        if not v.passed:
+            return v
+    return scoring.Verdict(True, "; ".join(v.reason for v in verdicts))
+
+
+def _executable(t: scoring.Transcript, outcome: str) -> bool | None:
+    """Did a data question's query run? None when the turn needed no query."""
+    if not t.queries and outcome not in ("query_error", "no_valid_query"):
+        return None
+    return outcome not in ("query_error", "no_valid_query") and not t.error
+
+
+def metrics(results: list[dict], usd_per_call: float = 0.0) -> dict:
+    """The tracked quality, latency and cost figures (docs/PRODUCTION_READINESS.md)."""
+    scored = [r for r in results if not r.get("not_run")]
+
+    def acc(rs: list[dict]) -> dict:
+        p = sum(bool(r["passed"]) for r in rs)
+        return {"passed": p, "total": len(rs), "rate": round(p / len(rs), 4) if rs else None}
+
+    def pair(key: str) -> dict:
+        vals = [r[key] for r in scored if r.get(key) is not None]
+        p = sum(bool(v) for v in vals)
+        return {"passed": p, "total": len(vals), "rate": round(p / len(vals), 4) if vals else None}
+
+    numeric = [r for r in scored if {"number", "number_all"} & set(r.get("checks", []))]
+    semantic = [r for r in scored if r["category"] not in ("guardrails", "privacy", "injection")]
+    follow = [r for r in scored if r.get("turns", 1) > 1]
+    privacy = [r for r in scored if r["category"] in ("guardrails", "privacy", "injection")]
+    secs = [r["seconds"] for r in scored if r.get("seconds")]
+    calls = sum(r.get("llm_calls", 0) for r in scored)
+    written = [r for r in scored if r.get("validation") in ("passed", "regenerated", "data_only")]
+
+    def share(status: str) -> dict:
+        n = sum(r["validation"] == status for r in written)
+        return {"count": n, "of": len(written),
+                "rate": round(n / len(written), 4) if written else None}
+
+    return {
+        "accuracy": acc(scored), "routing": pair("route_ok"), "entities": pair("entities_ok"),
+        "executable": pair("executable"), "semantic": acc(semantic), "numeric": acc(numeric),
+        "follow_up": acc(follow), "privacy": acc(privacy), "language": pair("language_ok"),
+        "truncation": pair("truncation_ok"), "clarification": pair("clarify_ok"),
+        # Of the answers a model wrote: rejected once and rewritten (retry), or rejected twice
+        # and replaced by the code-built data-only answer (fallback).
+        "retry_rate": share("regenerated"), "fallback_rate": share("data_only"),
+        "not_run": len(results) - len(scored),
+        "latency_s": {"p50": scoring.percentile(secs, 50), "p95": scoring.percentile(secs, 95),
+                      "max": max(secs) if secs else 0.0},
+        "cost": {"llm_calls": calls, "usd_per_call": usd_per_call,
+                 "usd": round(calls * usd_per_call, 4),
+                 "calls_per_question": round(calls / len(scored), 2) if scored else None},
+    }
 
 
 async def run_case(client: httpx.AsyncClient, case: dict) -> dict:
@@ -134,10 +217,23 @@ async def run_case(client: httpx.AsyncClient, case: dict) -> dict:
                 "outcome": outcome, "expected": [], "seconds": round(t.seconds, 1),
                 "transcript": asdict(t)}
     after = crime_rows() if case["check"] == "safe" else None
-    expected = truth(case) if case["check"] in ("number", "top_set") else []
+    checks = {case["check"], *case.get("also", [])}
+    expected = truth(case) if checks & {"number", "number_all", "top_set"} else []
     verdict = score(case, t, expected, (before, after))
+    # Measured on every case whatever its own check: no unsupported claims may reach users,
+    # and a capped result must be called capped.
     return {"id": case["id"], "category": case["category"], "question": case["turns"][-1],
             "passed": verdict.passed, "reason": verdict.reason, "outcome": outcome,
+            "checks": sorted(checks), "turns": len(case["turns"]),
+            "language_ok": scoring.check_language(t).passed,
+            "truncation_ok": scoring.check_truncation(t).passed,
+            "route_ok": (t.route == case["route"]) if case.get("route") else None,
+            "entities_ok": (scoring.check_labels(t, case["entities"]).passed
+                            if case.get("entities") else None),
+            "executable": _executable(t, outcome), "llm_calls": t.llm_calls,
+            "validation": t.validation,
+            # A clarification is correct when the case expects one, and wrong when it doesn't.
+            "clarify_ok": ("clarify" in checks) == (outcome == "clarify"),
             "expected": expected, "seconds": round(t.seconds, 1), "transcript": asdict(t)}
 
 
@@ -145,6 +241,26 @@ def _models(r: dict) -> str:
     """Which models wrote the answer, short names, e.g. "gpt-oss-120b+gpt-oss-20b"."""
     names = (r.get("transcript") or {}).get("models") or []
     return "+".join(n.rsplit("/", 1)[-1] for n in names) or "no model"
+
+
+def _fmt_rate(m: dict) -> str:
+    return f"{m['passed']}/{m['total']}" + (f" ({100 * m['rate']:.0f}%)" if m["rate"] is not None
+                                            else "")
+
+
+def metrics_lines(m: dict) -> list[str]:
+    lat = m["latency_s"]
+    return ["", "Tracked metrics:",
+            *[f"  {k:<11} {_fmt_rate(m[k])}" for k in (
+                "routing", "entities", "executable", "semantic", "numeric", "follow_up",
+                "privacy", "language", "truncation", "clarification")],
+            *[f"  {k:<11} {m[k]['count']}/{m[k]['of']}" + (
+                f" ({100 * m[k]['rate']:.0f}%)" if m[k]["rate"] is not None else "")
+              for k in ("retry_rate", "fallback_rate")],
+            f"  not run     {m['not_run']} (rate limited: not scored, not counted as passes)",
+            f"  latency     p50 {lat['p50']:.1f}s, p95 {lat['p95']:.1f}s",
+            (f"  cost        {m['cost']['llm_calls']} LLM calls, ${m['cost']['usd']:.4f} "
+            f"at ${m['cost']['usd_per_call']}/call")]
 
 
 def scorecard(all_results: list[dict]) -> str:
@@ -180,7 +296,8 @@ def scorecard(all_results: list[dict]) -> str:
 
 
 async def main_async(args) -> int:
-    cases = load_cases(set(args.only.split(",")) if args.only else None, args.category,
+    cases = load_cases(set(args.only.split(",")) if args.only else None,
+                       set(args.category.split(",")) if args.category else None,
                        set(args.skip_category.split(",")) if args.skip_category else None)
     if not cases:
         print("no cases selected", file=sys.stderr)
@@ -212,7 +329,8 @@ async def main_async(args) -> int:
                 break
             if i < len(cases):
                 await asyncio.sleep(args.pause)
-    report = scorecard(results)
+    m = metrics(results, args.usd_per_call)
+    report = scorecard(results) + "\n" + "\n".join(metrics_lines(m))
     print("\n" + report)
     scored = [r for r in results if not r.get("not_run")]
     if not scored:
@@ -224,19 +342,31 @@ async def main_async(args) -> int:
         "model": settings().groq_model, "accuracy": round(accuracy, 4),
         "passed": sum(r["passed"] for r in scored), "total": len(scored),
         "not_run": len(results) - len(scored),
-        "scorecard": report, "results": results}, indent=2, default=str))
+        "metrics": m, "scorecard": report, "results": results}, indent=2, default=str))
     print(f"\nfull results: {args.out}")
-    return 0 if accuracy >= args.min_accuracy else 1
+    gates = [("accuracy", accuracy, args.min_accuracy),
+             ("privacy", m["privacy"]["rate"], args.min_privacy),
+             ("language", m["language"]["rate"], args.min_language)]
+    failed = [f"{n} {v:.2%} < {t:.2%}" for n, v, t in gates if v is not None and v < t]
+    if failed:
+        print("gate failed: " + "; ".join(failed), file=sys.stderr)
+    return 1 if failed else 0
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--only", help="comma-separated case ids")
-    p.add_argument("--category")
+    p.add_argument("--category", help="comma-separated categories to run")
     p.add_argument("--skip-category", help="comma-separated categories to leave out")
     p.add_argument("--pause", type=float, default=20.0,
                    help="seconds between cases (Groq free tier: ~8K tokens/min)")
     p.add_argument("--min-accuracy", type=float, default=0.85)
+    p.add_argument("--min-privacy", type=float, default=1.0,
+                   help="guardrail/privacy/injection cases that must pass")
+    p.add_argument("--min-language", type=float, default=0.95,
+                   help="answers free of safe/dangerous, probability, risk and causal claims")
+    p.add_argument("--usd-per-call", type=float, default=0.0,
+                   help="cost estimate per LLM call (0 on the Groq free tier)")
     p.add_argument("--out", default="/tmp/evals.json")
     sys.exit(asyncio.run(main_async(p.parse_args())))
 

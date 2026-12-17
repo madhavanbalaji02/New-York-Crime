@@ -6,6 +6,8 @@
 // env.ORIGIN_URL     the tunnel's hostname, e.g. https://origin.example.com (a wrangler var)
 // env.ORIGIN_SECRET  shared with the frontend container; nginx refuses requests without it
 
+import { API_HEADERS, withHeaders } from './security-headers.js'
+
 const PROXIED = ['/api/', '/rag-api/']
 
 // Cloudflare's own answers when the tunnel is down (the computer running the stack is off or
@@ -16,6 +18,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url)
     if (!PROXIED.some((prefix) => url.pathname.startsWith(prefix))) {
+      // Static files get their headers from public/_headers.
       return env.ASSETS.fetch(request)
     }
     if (!env.ORIGIN_URL || !env.ORIGIN_SECRET) {
@@ -39,10 +42,14 @@ export default {
     }
     const isJson = response.headers.get('Content-Type')?.includes('json')
     if (ORIGIN_DOWN.has(response.status) && !isJson) return offline()
-    return response
+    // Streams (the chat's server-sent events) pass through unbuffered: only headers change.
+    return withHeaders(response, API_HEADERS)
   },
 }
 
 function offline(detail = 'The data server is offline right now. Please try again later.') {
-  return Response.json({ detail }, { status: 503, headers: { 'Retry-After': '300' } })
+  return Response.json(
+    { detail },
+    { status: 503, headers: { 'Retry-After': '300', ...API_HEADERS } },
+  )
 }

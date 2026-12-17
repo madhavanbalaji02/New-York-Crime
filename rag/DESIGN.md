@@ -18,17 +18,50 @@ agent pipeline, API contract, limits and guards are unchanged. What differs for 
 - **Window:** `GRAPH_WINDOW_YEARS` (default 5) is one env var read by both the graph sync and
   this service.
 
-Sections below are the original design text with Chicago names updated where they matter.
+Sections below are the original design text with Chicago names updated where they matter,
+revised on 2026-12-17 for production readiness (deterministic semantic plans and SQL, evidence
+validation, versioned caches, concurrency limits, readiness checks). The operational view of
+those changes, with what is still open, is in `docs/PRODUCTION_READINESS.md`.
+
+### What changed on 2026-12-17 (summary)
+
+| Before | Now |
+|---|---|
+| Graph by default for recent data; SQL for older dates | **PostgreSQL by default**; the graph only for relationship questions (adjacent / bordering areas) |
+| Every data query written by the LLM | **Deterministic, parameterised SQL compiler** for the semantic plan; the guarded LLM SQL writer is a fallback for plans the compiler declines |
+| Exact summary summed every numeric column and counted a missing month as zero | **Metric-aware summary**: counts add, rates/shares/bounds never do, missing periods are reported as missing, truncation is stated |
+| Answer streamed straight from the model | Answer **validated against an evidence packet** (numbers, area, period, crime type, no safe/dangerous, probability, causal or individual-risk claims); regenerated once, else a code-built data-only answer |
+| Follow-ups re-read the shortened previous answer | Follow-ups **modify the stored structured plan**, entities, parameters and dataset version |
+| One forecast area | Every requested area forecast and labelled, or a clarification above 6 areas |
+| Answer cache keyed by question and day; any answered turn | Caches keyed by **plan/query hash + dataset, prompt and model versions**; results separate from prose; only validated answers; no question text stored |
+| Bare background tasks, unbounded queue | Global capacity (503 + Retry-After), one turn per conversation (429), task registry, bounded SSE channel with heartbeats, drain on shutdown |
+| One health endpoint | `/health` (compatible), `/health/live`, `/health/ready` (DB, memory, graph + freshness, embeddings, model, PG/Neo4j version agreement, queue depth) |
+
+### What changed in the second round (also 2026-12-17)
+
+| Before | Now |
+|---|---|
+| Validation traced each number in the prose to *some* value in the evidence (lexical) | **Typed claims bound to a cell.** The writer returns the answer, then `<<<META>>>` and JSON claims; each claim names its query, row and column and is checked for metric, value, unit, dimensions, rate parts, ranking order and ties, comparisons, periods and forecast bounds (`claims.py`). Every number in the prose must belong to a checked claim or to the question's context |
+| Relative dates resolved by the planner model | **`resolve.check_plan`**: "last month", "past 90 days", "year to date", "este año"… resolved in code in New York time against the latest data date, shown to the user ("Read as: …") |
+| Crime types, boroughs and misspellings left to the model | Catalog crime types and borough aliases with fuzzy matching (difflib, cutoff 0.8–0.84), allowlists for every planner identifier, at most 6 areas and top-N ≤ 50 |
+| A close second place match silently lost | **Ambiguous places** (another neighborhood within 0.85× of the best match) become a clarification |
+| No privacy pre-check | Questions about named people, victims' identities or exact addresses are refused before planning |
+| One combined backend image | `api` (serving, no ML stack, non-root) and `training` targets; Airflow runs the training image |
+| Capacity checked at admission, claimed later | Capacity **reserved** at admission, so a burst gets 503 + Retry-After instead of an accepted stream that fails |
+| Tests only | Plus a 196-case offline eval in CI ([EVALS.md](EVALS.md)) and load/failure tests ([loadtest/README.md](loadtest/README.md)) |
 
 ## 1. Decisions already made (not reopened here)
 
-Neo4j GraphRAG over a rolling 5-full-years window (2021-01-01 onward in 2026), with the graph
-agent reaching Neo4j **through the MCP server**. Questions touching any earlier date go
-**whole** to SQL with `sql_chatbot`'s SQL prompt. Forecasts are read from Postgres. LLM: Groq
+Neo4j holds a rolling 5-full-years window (2021-01-01 onward in 2026), reached **through the
+MCP server**. Since 2026-12-17 data questions go to **PostgreSQL by default** (it has every year
+from 2006, and the deterministic compiler covers the common questions); the graph is used only
+for questions that need graph relationships (areas adjacent to or bordering an area).
+Forecasts are read from Postgres. LLM: Groq
 `openai/gpt-oss-120b`, same key as `sql_chatbot`. Charts are Vega-Lite specs rendered in the
 browser, with data attached by the backend, never typed by the LLM. Memory is per browser tab,
 expiring after 24 h of inactivity. Tracing mirrors `sql_chatbot`, in the new Langfuse project
-`nyc_crime_project`. Public, no rate limits for now. Local embeddings (bge-base, TEI).
+`nyc_crime_project`. Public, rate limited per visitor and globally (nginx) and by the
+service's own capacity limits. Local embeddings (bge-base, TEI).
 Place names are resolved by lookup first.
 
 ## 2. The constraint that shapes everything: Groq's free-tier budget
@@ -40,9 +73,11 @@ a chart agent, then an answer writer, with reasoning tokens) is 8–12K tokens, 
 question per minute and ~20 a day** for both bots combined.
 
 Design response, regardless of plan:
-- **At most 3 LLM calls per question** on the common path (plan → write query → answer), and
-  only 2 for definition/forecast questions. Routing, place-name resolution, retrieval, query
-  validation, chart *assembly* and window checks are **code, not LLM calls**.
+- **Two LLM calls per question** on the common path (plan → answer): the compiled SQL needs no
+  model. The LLM writes a query only on the graph path or when the compiler declines a plan
+  (up to 3 attempts), and a rejected answer is regenerated once. Routing, place-name
+  resolution, retrieval, query compilation and validation, answer validation, chart *assembly*
+  and window checks are **code, not LLM calls**.
 - Compact prompts: a hand-written graph schema (~600 tokens) instead of the raw
   `get_neo4j_schema` dump; the top 3 retrieved examples, not 32.
 - `reasoning_effort`: `low` for planning and answering, `medium` for query writing.
@@ -53,8 +88,8 @@ Design response, regardless of plan:
   busy, reply with the real wait ("try again in about 14 minutes"; "in a minute" for short
   waits) and outcome `rate_limited`.
 
-Even so, the free tier supports a handful of users. **Recommendation: move to Groq's Developer
-plan before the page is announced publicly** (see question Q1).
+Even so, the free tier supports a handful of users: **it is suitable for a portfolio demo
+only**. Move to Groq's Developer plan (or another paid model API) before any real public use.
 
 ## 3. Architecture
 
@@ -64,12 +99,15 @@ Browser /chat ── POST /rag-api/chat (SSE) ──► nginx (frontend containe
                                                                                    │
     ┌──────────────────────────────── LangGraph StateGraph (per tab = thread_id) ──┴──────────────┐
     │                                                                                              │
-    │  ① contextualize+plan (LLM)  ──► ② route (code) ──┬─► graph_analyst  (LLM: Cypher) ── MCP ──► Neo4j
-    │     intent, places, time range,                   ├─► sql_analyst    (LLM: SQL, sql_chatbot prompt) ─► Postgres (ai_agent)
-    │     crime types, metric, chart need               ├─► forecast_analyst (code: fixed queries) ─► Postgres
-    │                                                   └─► knowledge       (code: vector search) ──► Neo4j (TEI embeddings)
+    │  ① plan (LLM) + semantic    ──► ② route (code) ──┬─► compiled_analyst (code: SQL compiler) ─► Postgres (ai_agent)
+    │     normalise / follow-up merge                   │        └─ declined ─► sql_analyst (LLM: SQL fallback) ─► Postgres
+    │     (code, from the stored plan)                  ├─► graph_analyst  (LLM: Cypher; relationships only) ── MCP ──► Neo4j
+    │                                                   ├─► forecast_analyst (code: fixed queries, every area) ─► Postgres
+    │                                                   ├─► visit / knowledge (code)
+    │                                                   └─► clarify (no data access)
     │                                                                  │
-    │                                       ③ answer + chart spec (LLM) ┘ ──► Vega-Lite assembled in code
+    │   ③ evidence packet (code) → answer (LLM) → validator (code) ──┘ ──► regenerate once / data-only answer
+    │                                                                 ──► Vega-Lite assembled in code
     └──────────────────────────────────────────────────────────────────────────────────────────────┘
        checkpoints → Postgres nyc_crime_chat (AsyncPostgresSaver)     traces → Langfuse (OTel)
 ```
@@ -80,7 +118,38 @@ paying an LLM call per hand-off.
 
 ## 4. Nodes
 
-### ① `plan` (LLM, structured output)
+### ① `plan` (LLM, structured output, then code)
+
+Since 2026-12-17 the plan also carries structured **semantic fields** (`semantic.SemanticFields`):
+`dataset` (complaints | arrests | shootings | demographics | subway | compstat | forecast |
+glossary), `metric` (count | trend | ranking | share | rate_per_100k | percent_change |
+arrests_per_100_complaints | per_million_riders | forecast), `dimensions`, `time_grain`,
+`comparison`, `top_n`, `sort`, `requires_graph_relationships`, fixed-vocabulary filters
+(law category, completed, subway premises, role, age group, sex, shooting measure) and
+`clarification`. `semantic.normalize()` then applies deterministic rules the model is never
+trusted with: shootings and "people shot" go to the shootings dataset, "per capita", "crime
+rate", "safest" and "most dangerous" become a population-adjusted rate, "lowest/fewest" sort
+ascending, "adjacent/bordering" sets `requires_graph_relationships`, "same period last year" and
+"percent change" set the comparison.
+
+**Follow-ups** ("what about 2023?", "and robberies?", "same for Brooklyn", "by month") are
+merged into the **previous turn's stored plan** (`state.last.semantic`) by
+`semantic.merge_follow_up()`: only the fields the message changes are replaced, and when the
+places didn't change the previous turn's resolved entities are reused exactly (no
+re-resolution). `last` also stores the bound parameters, the dataset version and a result
+reference.
+
+**Code checks on every plan** (`resolve.check_plan`, before and after the follow-up merge):
+relative periods are recomputed in New York time from `config.today_ny()` and clamped to the
+latest data date (a window past it is shifted to end there, with a note shown to the user);
+crime types must be in the catalog (misspellings are matched to it); borough aliases ("BK",
+"the Bronx", "Staten Is") normalise; top-N is capped at 50 and areas at 6; requests about
+individuals (names, victims, exact addresses) get the privacy reply. A plan field that names
+anything outside an allowlist is dropped or turned into a clarification. Planner identifiers
+never reach SQL: the compiler maps them to fixed column and table names and binds values as
+parameters.
+
+Original planner output (still produced, alongside the semantic fields):
 Input: the new message plus the last 5 turns of this thread (question, short answer, query
 used), as `sql_chatbot` does. Output (JSON schema, Groq structured outputs):
 ```json
@@ -95,17 +164,33 @@ used), as `sql_chatbot` does. Output (JSON schema, Groq structured outputs):
 Replaces `sql_chatbot`'s separate relevance and contextualize calls (one call instead of two).
 Off-topic and greeting questions get a short polite reply in node ③ with no data access.
 
-### ② `route` (code)
-- Resolve every place via `knowledge.lookup.resolve_place` (primary + candidates). Unresolved
-  places make the answer say so instead of guessing.
-- **Window rule:** if any part of `time` is before `window_start` (Jan 1 of the current
-  New York year − GRAPH_WINDOW_YEARS), use `sql_analyst` for the whole question; otherwise `graph_analyst`. No
-  time given → the graph, latest data.
-- `forecast` → `forecast_analyst`; `definition` → `knowledge`.
-- **Fallback:** if Neo4j or MCP is unhealthy, data questions go to `sql_analyst` (Postgres has
-  every year), and the answer carries no visible difference except the query language.
+### ② `route` (code, `semantic.route`)
+- Resolve up to 8 places via `knowledge.lookup.resolve_place` (primary + candidates); names
+  that don't resolve are tried as buildings/addresses. **Any unresolved place turns the turn
+  into a clarification** (never an answer for fewer places than were asked about).
+- greeting / off-topic → `none`; a plan with `clarification` → `clarify`; definition →
+  `knowledge`; forecast → `forecast`; visit → `visit`.
+- Data questions: `graph` **only** when `requires_graph_relationships` and the graph is up;
+  otherwise `compiled` (PostgreSQL). The old window rule is gone: Postgres has every year.
 
-### `graph_analyst` (LLM, up to 3 attempts)
+### `compiled_analyst` (code, the default data path)
+`compiler.compile_plan()` turns the semantic plan into **one parameterised SELECT** (psycopg
+`%(pN)s` parameters: no user text is ever spliced into SQL) plus the result's metric semantics:
+- counts, rankings (ORDER BY/LIMIT with a deterministic direction) and trends; a single period
+  dimension generates its full domain (`generate_series`) so zero periods are real rows and the
+  summary knows the domain is complete;
+- `rate_per_100k`: 2020 Census residents; areas under 1,000 residents and non-residential
+  NTAs (parks, cemeteries, airports, Rikers Island) are excluded from rankings;
+- shares (target age group/sex, or by a dimension), period comparisons with percent change,
+  arrests per 100 complaints, subway complaints per million riders, CompStat;
+- several areas → one labelled block per area (`area` column), at most 6, else clarification;
+- periods clamped to 2006-01-01 … latest data; a period with no data → clarification.
+Results are cached by (SQL, parameters, dataset version). A plan the compiler declines goes to
+`sql_analyst`, marked `llm_sql` (the long tail). The 45 original eval questions all compile;
+CI executes every compiled query on a scratch Postgres and compares it with the eval's
+reference SQL.
+
+### `graph_analyst` (LLM, up to 3 attempts; relationship questions only)
 Prompt = compact graph schema + conventions (exact names, Title-Case types, `c.year`, latest
 date from `Date` nodes, ADJACENT_TO undirected, counts not rates) + resolved places (exact
 stored names) + **top-3 retrieved examples** (vector search on the standalone question) + top-2
@@ -115,9 +200,11 @@ DROP|LOAD CSV|FOREACH|CALL {…} IN TRANSACTIONS`, `CALL` anything but `db.index
 `LIMIT 1000` if a row-returning query has none. Defence in depth: the MCP server is read-only
 and Neo4j rejects writes in READ mode (verified in Phase 0). Executed via the MCP tool
 `read_neo4j_cypher` (`langchain-mcp-adapters`, streamable HTTP). On a Neo4j error, the error
-goes back to the LLM for a corrected query (max 3 attempts → outcome `no_valid_query`).
+goes back to the LLM for a corrected query (max 3 attempts → outcome `no_valid_query`). When
+the graph's latest date lags the complaint records (`graph_stale`), the answer carries that
+caveat; a timeout or an unavailable graph falls back to SQL.
 
-### `sql_analyst` (LLM, up to 3 attempts): `sql_chatbot`'s pipeline, ported to Python
+### `sql_analyst` (LLM, up to 3 attempts): fallback only, `sql_chatbot`'s pipeline
 - **Same SQL-writing prompt, copied verbatim** (`SYSTEM_PROMPT` in `sql_chatbot/web/.../route.ts`),
   the same user-message layout (schema, earlier SQL in the thread, question, last error) and
   the same validate → `EXPLAIN` → retry loop.
@@ -128,7 +215,11 @@ goes back to the LLM for a corrected query (max 3 attempts → outcome `no_valid
 - `sql_chatbot` itself stays untouched and live.
 
 ### `forecast_analyst` (code only, no LLM-written SQL)
-Fixed, parameterised queries; the planner's fields fill the parameters:
+Fixed, parameterised queries; the planner's fields fill the parameters. **Every requested area**
+is forecast and each row carries an `area` label (citywide when none); more than 6 areas →
+clarification; areas with no rows are named in a caveat; a period outside the forecast window
+is clamped (and said) or refused with the available range. Interval bounds are marked
+non-additive.
 - **Totals** (`predictions`): per area and date range; borough and citywide sum neighborhoods.
 - **Per crime type** (`nyc_crime_analytics.studio_area_snapshot`): freshest row
   per (area, target_date, crime_type) via `DISTINCT ON … ORDER BY process_date DESC`, served by
@@ -141,11 +232,39 @@ Vector search (TEI, with the bge query prefix) over `GlossaryEntry` (top 3) and 
 (resolved place first, otherwise top 2). Used alone for definition questions and as context for
 the others.
 
-### ③ `answer` (LLM, streamed)
-Input: standalone question, what was run (Cypher/SQL or forecast parameters), ≤30 result rows +
-counts, relevant glossary caveats, resolved places, latest data date. Output, streamed: the
-answer text (states the period used, "year-to-date", per-victim homicides, counts-not-rates,
-etc. when relevant). Then a small JSON tail:
+### ③ `answer` (evidence → LLM → validator)
+Code first builds an **evidence packet** (`evidence.Evidence`): dataset and data version,
+resolved entities, the exact period, the query and its bound parameters, ≤30 result rows plus
+the row count and truncation flag, each column's metric semantics, the exact summary
+(`metrics.summarize`) and the caveats (rates are not risk; victims published through 2024;
+year-to-date; stale graph; clamped forecasts). The model writes the answer **from the packet
+only and does no arithmetic**.
+
+The packet gives every result a `query_id` (a hash of the SQL and its parameters) and every
+row a `row_id`. The writer returns the answer, a line `<<<META>>>` and one line of JSON:
+`{"claims": [...], "chart": ...}`. Each claim has a type (`metric_value`, `rate`, `share`,
+`change`, `ranking`, `comparison`, `forecast`, `period`) and evidence references
+`{query_id, row_id, column}`. `claims.check_claims()` then verifies each claim against the cell
+it names:
+
+- the value at the precision written;
+- the unit family (count, per 100k, per million riders, per 100 complaints, percent);
+- the row's dimensions (area, crime type, period);
+- for rates, the numerator and denominator;
+- for rankings, the order, ties and whether the list was truncated;
+- for comparisons, the direction and magnitude;
+- for forecasts, which bound;
+- for periods, the dates.
+
+Then `evidence.validate_answer()` binds the prose to the checked claims. Every number in the
+text must be a checked claim's value, or come from the question or packet context (the period,
+parameters, row labels, small integers, row counts). A sentence that names one row while
+quoting another row's number is flagged `wrong_row`, and a truncated result must say so.
+Boroughs and crime types must be in the evidence. "Safe/safer/safest/dangerous", probabilities
+of victimisation, individual risk and causal claims are rejected. On failure the answer is regenerated once with the violations
+listed; if that fails too, a **data-only answer** assembled by code is sent. Only then is the
+text streamed to the page (in small chunks), with the validation status in the turn's state.
+Clarifications are sent without any model call. Then a small JSON tail:
 ```json
 { "chart": null | {"mark": "bar|line|area|point|rect|arc", "x": "month", "y": "thefts",
                    "color": "community_area", "title": "...", "x_type": "temporal|ordinal|quantitative|nominal"} }
@@ -164,8 +283,16 @@ numeric x. Charts reuse the dashboard's palette and dark theme.
   Langfuse traces are kept. Follow-up suggestions were removed (2026-12-09).
 - LangGraph `AsyncPostgresSaver` on DB `nyc_crime_chat` (role `chat_checkpointer`, URI from
   Vault). State per thread: turns (question, standalone question, route, query, row count,
-  short answer) plus the **last result rows (capped)**, so "chart that by month" and "only
-  arrests" can reuse or modify the previous query.
+  short answer), the last result rows (capped at 200) and **`last`**: the previous answered
+  turn's structured plan, resolved entities, query, bound parameters, dataset version and a
+  result reference, which follow-ups modify deterministically.
+- **Caches** (`answer_cache.py`, table `chat_cache`): query results by (SQL, parameters,
+  dataset version); plans by (normalised question, New York date, dataset, prompt and model
+  versions) → plan hash; answers by (plan hash, dataset, prompt and model versions). Only
+  answers that passed validation are stored, only a conversation's first question is replayed,
+  and no entry holds the question text or coordinates. A new data load, a prompt change or a
+  model change invalidates entries by key. The legacy `answer_cache` table is no longer
+  written (kept, pruned).
 - **Expiry (24 h):** the service keeps `chat_threads(thread_id, last_seen)`; a background task
   every 15 min calls the checkpointer's `adelete_thread` for threads idle more than 24 h.
 - Langfuse traces are kept independently of chat memory (that's the point of tracing).
@@ -180,12 +307,24 @@ Events, in order:
 | `table` | `{"columns": [...], "rows": [...≤1000], "truncated": bool}` |
 | `chart` | Vega-Lite spec (data inlined) |
 | `query` | `{"language": "cypher" \| "sql" \| "forecast", "text": "...", "source": "graph" \| "sql" \| "forecast"}` |
-| `done` | `{"trace_id", "outcome", "data_through": "2026-11-27"}` |
+| `done` | `{"trace_id", "outcome", "data_through": "2026-11-27", "route", "validation", "llm_calls"}` |
 | `error` | `{"message", "outcome"}` |
+
+`outcome` adds `clarify` (the assistant asked a question back) and `busy`. Comment lines
+(`: ping`) are sent every 15 s while a turn is working (heartbeats for proxies); clients ignore
+them. **Backpressure:** `503` + `Retry-After` when the service is at capacity
+(`max_active_turns` running + `max_waiting_turns` queued) or draining for shutdown; `429` +
+`Retry-After` when the same conversation already has a turn running and one waiting. A client
+that disconnects stops receiving events, but its turn finishes so the conversation is saved.
 
 `POST /rag-api/feedback` `{trace_id, value: 1|0, comment?}` → Langfuse score `user_feedback`
 (one score per trace, updatable, exactly like `sql_chatbot`'s `/api/feedback`).
-`GET /rag-api/health` → checks Neo4j/MCP, Postgres, TEI and the checkpointer.
+`GET /rag-api/health` → checks Neo4j/MCP, Postgres, TEI and the checkpointer (200 while
+Postgres and the memory answer; the container healthcheck). `GET /rag-api/health/live` →
+process liveness, no dependencies. `GET /rag-api/health/ready` → 200 only when Postgres, the
+memory, the model quota, the queue and acceptance of new turns are all OK; also reports graph
+health and freshness (lag in days), whether Postgres and Neo4j hold the same data version,
+embeddings, capacity and running tasks.
 
 ## 7. Observability (Langfuse, mirroring `sql_chatbot`)
 - One trace per question, name `chat`; `session_id` = `thread_id`; `user_id` = optional
@@ -197,6 +336,12 @@ Events, in order:
   db_unavailable | error`, filterable in Langfuse.
 - SDK: `langfuse` (v5, OTel) with the LangChain/LangGraph callback; flush on shutdown (SIGTERM),
   as `sql_chatbot` does.
+- **Per-stage logs** (`observability.py`): one JSON line per question with the duration,
+  outcome and run count of each stage (planner, entity_resolution, retrieval,
+  query_compilation, query_execution, answer_generation, validation), the route, cache hits,
+  follow-up, validation status, LLM call count and dataset version. Never the question,
+  prompts, parameters, coordinates or secrets; error messages are passed through `redact()`
+  (quoted literals, coordinates and URL queries removed).
 
 ## 8. Safety
 - Input: ≤1,000 chars, control characters stripped; the message is data for the planner, which
@@ -207,7 +352,10 @@ Events, in order:
   20 s Cypher).
 - Output: Markdown rendered with no raw HTML in the browser; chart specs built by code only.
 - Responsible use: the answer prompt refuses to profile individuals or addresses beyond block
-  level, and keeps the "reported ≠ actual" and "counts, not rates" caveats.
+  level, and keeps the "reported ≠ actual" and "counts, not rates" caveats. The answer
+  validator (section 4 ③) enforces the wording rules in code: no safe/dangerous labels, no
+  probabilities of victimisation, no individual risk and no causal claims. Compiled SQL never
+  selects coordinates, and `strip_locations` removes them from any result.
 - The page states that questions are processed by Groq and logged for quality (Langfuse).
 
 ## 9. Deployment
@@ -222,12 +370,30 @@ Events, in order:
   code caps what the LLM sees.
 
 ## 10. Testing
-- Unit: window router, Cypher guard, SQL guard (sqlglot), chart assembly, forecast mapping,
-  lookup, SSE framing, thread expiry.
-- Integration against the real stack (Neo4j, MCP, TEI, Postgres; Groq mocked where possible).
-- **Answer-accuracy eval** (Phase 4 gate): ~40 questions with ground truth computed by SQL
-  (graph and pre-window), run end to end, scored for the number in the answer. Plus the
-  existing `eval_retrieval.py`.
+- Unit: router, Cypher guard, SQL guard (sqlglot), chart assembly, forecast mapping, lookup,
+  SSE framing, thread expiry; semantic normalisation and routing for all 45 original eval
+  questions; the compiler (parameters only, no coordinates, clamping, clarifications); metric
+  summaries (the June-August average, missing months, rates, shares, bounds, truncation);
+  the evidence validator; multi-turn follow-ups; multi-area forecasts; the validate →
+  regenerate → data-only loop; capacity, locks, the SSE channel, 429/503 with Retry-After,
+  liveness/readiness; cache keys and invalidation; log redaction; a two-turn run of the whole
+  graph with fakes.
+- Claims (`tests/test_claims.py`): wrong row, wrong unit, rate parts, reversed rankings, ties,
+  truncated rankings, comparisons, periods, forecast bounds, unsupported claim types, extra keys.
+  Resolution (`tests/test_resolve.py`): relative periods in New York time, aliases,
+  misspellings, ambiguity, privacy, Spanish.
+- **Offline eval** (196 deterministic cases, CI): see [EVALS.md](EVALS.md).
+- **Load and failure tests** (`loadtest/`, the real API with a fake model): overload,
+  isolation, disconnects, model 429/timeouts, readiness, graceful shutdown. A short invariant
+  check runs in CI. See [loadtest/README.md](loadtest/README.md).
+- **Compiled SQL on PostgreSQL** (`tests/test_compiled_sql_postgres.py`, needs
+  `RAG_TEST_PG_DSN`; CI provides a scratch database): every compiled eval query is executed on
+  synthetic data and compared with the eval's reference SQL. No model quota is used.
+- **Answer-accuracy eval** (`evals/`, 72 cases): run against the live stack through the chat
+  API; scores accuracy plus routing, entities, executable rate, semantic, numeric, follow-up,
+  privacy, language and truncation rates, p50/p95 latency and LLM calls. Run manually or by
+  the scheduled `Chat eval` workflow on a self-hosted runner (never on pull requests); the
+  deploy workflow can gate on its latest result. Plus the existing `eval_retrieval.py`.
 
 ## 11. Build order (Phase 2)
 1. Service skeleton: FastAPI, settings from env, health, Dockerfile, compose, nginx route.

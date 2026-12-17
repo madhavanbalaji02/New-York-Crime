@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { mapCandidate } from '../../chat/mapDetect'
+import { resolvedText } from '../../chat/resolved'
 import { sendFeedback } from '../../chat/stream'
 import type { ChatMessage, Step } from '../../chat/types'
 import { ChatMap } from './ChatMap'
@@ -35,7 +36,7 @@ const STEP_LABEL: Record<Step, string> = {
 
 const SOURCE_LABEL: Record<string, string> = {
   graph: 'crime graph (last five years)',
-  sql: 'full crime records (since 2001)',
+  sql: 'full crime records (since 2006)',
   forecast: 'forecast models',
 }
 
@@ -74,6 +75,9 @@ export function AssistantMessage({ message: m, onExpand, onFeedback }: Props) {
           <span className="dot-pulse" aria-hidden="true" />
           {m.step ? STEP_LABEL[m.step] : 'Thinking…'}
         </p>
+      )}
+      {m.resolved && resolvedText(m.resolved) && (
+        <p className="msg-resolved">Read as: {resolvedText(m.resolved)}</p>
       )}
       {m.content && (
         <div className="msg-body">

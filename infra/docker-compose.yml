@@ -37,7 +37,9 @@ x-pipeline-env: &pipeline-env
   SPARK_DRIVER_HOST: airflow-scheduler
   # DockerOperator tasks (backend ML, knowledge build) join the stack's network.
   DOCKER_NETWORK: nyc-crime-net
-  BACKEND_IMAGE: nyc-crime-backend:latest
+  # Training and the daily forecast run in the training image (the backend-training service
+  # below builds it), not the serving image.
+  BACKEND_IMAGE: nyc-crime-backend-training:latest
   RAG_IMAGE: nyc-crime-rag:latest
   MLFLOW_TRACKING_URI: http://mlflow:5000
   MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -231,10 +233,24 @@ services:
       minio:
         condition: service_started
 
+  # Build-only: the image Airflow's DockerOperator runs for training and the daily forecast
+  # (same code as the backend, plus the ml extra). Never started by `up`; build it with
+  #   docker compose --profile training build backend-training
+  backend-training:
+    build:
+      context: ../backend
+      target: training
+    image: nyc-crime-backend-training:latest
+    profiles: [training]
+    networks: [nyc-crime-net]
+    restart: "no"
+
   # ── serving ──────────────────────────────────────────────────────────────────────────
   backend:
-    build: ../backend
-    # A fixed tag: the predict_daily DAG runs this image with DockerOperator.
+    # The serving image: no MLflow, LightGBM, scikit-learn or PyArrow (backend/Dockerfile).
+    build:
+      context: ../backend
+      target: api
     image: nyc-crime-backend:latest
     container_name: nyc_crime_backend
     # exec: uvicorn replaces sh as PID 1, so it receives docker stop's SIGTERM and shuts down
@@ -318,11 +334,18 @@ services:
       - "127.0.0.1:9540:8000"   # for `npm run dev` (frontend/vite.config.ts)
     networks: [nyc-crime-net]
     restart: unless-stopped
+    # SIGTERM: uvicorn stops accepting connections and lets open answer streams finish (20s),
+    # then the app drains its running turns so their conversations are saved (up to 20s more).
+    # Docker's default 10s would kill it mid-drain.
+    stop_grace_period: 45s
     depends_on:
       postgres:
         condition: service_healthy
       neo4j-mcp:
         condition: service_started
+    # /rag-api/health stays the container healthcheck (200 while Postgres and the conversation
+    # memory answer). /rag-api/health/ready is stricter (model quota, graph freshness, queue
+    # depth) and is meant for monitoring and the eval workflow, not for restarts.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/rag-api/health', timeout=10).status == 200 else 1)"]
       interval: 30s

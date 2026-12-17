@@ -1,4 +1,4 @@
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router'
 import { LINKS } from './links'
 
 // Who built this and where to read more, on every page but the chat (whose composer sits at

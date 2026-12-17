@@ -15,6 +15,13 @@ export interface QueryInfo {
   source: 'graph' | 'sql' | 'forecast' | ''
 }
 
+// How the assistant read the question: the resolved period and places (shown before the answer).
+export interface ResolvedInfo {
+  period: string | null
+  note: string | null
+  places: { mentioned: string | null; name: string; type: string }[]
+}
+
 export type Step =
   | 'planning'
   | 'searching_graph'
@@ -35,6 +42,7 @@ export interface ChatMessage {
   table?: TableData
   chart?: ChartSpec
   query?: QueryInfo
+  resolved?: ResolvedInfo
   traceId?: string | null
   outcome?: string
   dataThrough?: string | null
@@ -45,6 +53,9 @@ export interface ChatMessage {
 
 export interface DoneEvent {
   trace_id: string | null
-  outcome: string
+  outcome: string // answered | clarify | off_topic | busy | rate_limited | error | ...
   data_through: string | null
+  route?: string
+  validation?: string // passed | regenerated | data_only | not_needed
+  llm_calls?: number
 }

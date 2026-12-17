@@ -10,7 +10,11 @@ Output: nyc_crime_analytics.studio_area_snapshot, one row per
     predicted_count        expected complaints that day (Poisson model)
     predicted_count_low    10th percentile (quantile model)
     predicted_count_high   90th percentile (quantile model)
-    safety_score           0-100 across areas of the same type that day; 100 = fewest predicted
+    safety_score           DEPRECATED, kept for compatibility (not shown on the website): 0-100
+                           percentile of predicted complaints across areas of the same type that
+                           day; 100 = fewest predicted. It is NOT a safety measure: parks,
+                           cemeteries, airports and Rikers Island score near 100 because few
+                           complaints are reported there.
     top_crime_1..3         the largest rollups that day; top_specific_crime_1..3 likewise
     count_7d, violent_count_7d   actual complaints in the 7 days up to process_date
     process_date           the last day of real data the features were built from
@@ -320,7 +324,8 @@ def snapshot_rows(scored: pd.DataFrame, cube: Cube, area_type: str, names: dict[
     df = scored.copy()
     df["crime_type_kind"] = df["crime_type"].map(KIND)
     totals = df[df["crime_type"] == "total_count"][["area_id", "target_date", "predicted_count"]]
-    # 100 = fewest predicted complaints among this area type's areas that day.
+    # Deprecated column (kept so the table and API stay compatible): 100 = fewest predicted
+    # complaints among this area type's areas that day. Not a safety measure.
     totals["safety_score"] = 100 * (1 - totals.groupby("target_date")["predicted_count"]
                                     .rank(pct=True, method="average"))
     df = df.merge(totals[["area_id", "target_date", "safety_score"]],

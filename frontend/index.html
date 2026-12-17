@@ -9,15 +9,9 @@
     <title>NYC Crime Forecast</title>
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f3f6fa" />
-    <script>
-      // Apply the saved theme before the first paint, so the page never flashes
-      try {
-        if (localStorage.getItem('theme') === 'dark') {
-          document.documentElement.setAttribute('data-theme', 'dark')
-          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0b1519')
-        }
-      } catch (e) {}
-    </script>
+    <!-- Applies the saved theme before the first paint (a classic, blocking script, so the page
+         never flashes). External rather than inline so the CSP allows scripts from 'self' only. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

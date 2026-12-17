@@ -172,9 +172,11 @@
   title: Crime rates per resident
   text: >-
     Every precinct, neighborhood and council district carries its 2020 Census population
-    (8,804,190 residents citywide), so crime can be given per 100,000 residents. Rates are
-    fairer than raw counts for "safest" or "most dangerous" comparisons, with one caveat:
-    they divide by residents, not by the people present, so busy commercial and tourist areas
+    (8,804,190 residents citywide), so crime can be given per 100,000 residents. Questions
+    phrased as "safest" or "most dangerous" are answered with these rates (lowest or highest
+    reported complaints per 100,000 residents); a rate describes reported complaints, not
+    safety or anyone's personal risk. One caveat: rates divide by residents, not by the
+    people present, so busy commercial and tourist areas
     such as Midtown, where few people live but millions pass through, still rank very high.
     Parks, airports and cemeteries, with under 1,000 residents, have no meaningful rate, and
     neither does Rikers Island, whose census residents are jail inmates.

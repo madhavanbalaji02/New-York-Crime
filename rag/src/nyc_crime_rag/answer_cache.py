@@ -1,12 +1,21 @@
-"""Reuse answers to repeated opening questions, so the example questions on the chat page (and
-any question asked again the same day) answer instantly without spending the free AI quota,
-and keep working when it has run out.
+"""Versioned caches: query results, plans and validated answers.
 
-Only a conversation's FIRST question is cached: a follow-up depends on what came before. A hit
-replays the stored stream (status, query, table, chart, answer tokens) and writes the stored
-turn into the new conversation's memory, so follow-ups still have their context. Entries are
-keyed on the normalised question and today's New York date: the forecasts and the data change
-overnight, so nothing is reused across days. Only answered questions are stored.
+Three kinds of entry in one table (`chat_cache`), each keyed so that a change in the data, the
+prompts or the model can never serve a stale answer:
+
+* result  key = hash(SQL, bound parameters, dataset version). Rows of a compiled query, so a
+          repeated or re-phrased question that compiles to the same query skips the database.
+* plan    key = hash(normalised question, New York date, dataset version, prompt version,
+          model). Stores only the semantic plan's hash, never the question text.
+* answer  key = hash(plan hash, dataset version, prompt version, model). The replayable stream
+          of a turn whose answer PASSED evidence validation. Turns answered with the
+          data-only fallback, errors and clarifications are not stored.
+
+Only a conversation's first question is replayed from the answer cache: a follow-up depends on
+the conversation. No entry stores the question text or other raw user input; the stored turn
+has its question removed and gets the asker's own question on replay. The legacy
+`answer_cache` table (keyed by question and day) is no longer written; it is kept (not dropped)
+for compatibility and pruned as its rows age out.
 """
 
 from __future__ import annotations
@@ -17,18 +26,39 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from nyc_crime_rag import prompts
+
 NY = ZoneInfo("America/New_York")
 _SPACE = re.compile(r"\s+")
 _TRAILING = re.compile(r"[\s?.!]+$")
+TTL = "2 days"
 
-TABLE_DDL = """CREATE TABLE IF NOT EXISTS answer_cache (
-    key        text PRIMARY KEY,
-    question   text NOT NULL,
-    events     jsonb NOT NULL,
-    turn       jsonb NOT NULL,
+TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
+    kind       text NOT NULL,
+    key        text NOT NULL,
+    value      jsonb NOT NULL,
     hits       integer NOT NULL DEFAULT 0,
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, key)
 )"""
+
+# Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
+CACHE_SCHEMA = "3"
+PLAN_FIELDS = ("intent", "dataset", "metric", "dimensions", "time_grain", "comparison", "top_n",
+               "sort", "requires_graph_relationships", "law_category", "completed",
+               "subway_premises", "role", "age_group", "sex", "shooting_measure", "crime_types",
+               "time_start", "time_end", "wants_chart", "about_arrests", "about_people",
+               "other_dataset")
+
+
+def _h(*parts) -> str:
+    return hashlib.sha256("\x1f".join(json.dumps(p, sort_keys=True, default=str)
+                                      for p in parts).encode()).hexdigest()
+
+
+def prompt_version() -> str:
+    text = f"{CACHE_SCHEMA}{prompts.PLAN_SYSTEM}{prompts.ANSWER_SYSTEM}{prompts.SQL_SYSTEM_PROMPT}{prompts.CYPHER_SYSTEM}{prompts.VISIT_INSTRUCTIONS}"
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def normalize(question: str) -> str:
@@ -36,13 +66,41 @@ def normalize(question: str) -> str:
     return _TRAILING.sub("", _SPACE.sub(" ", question).strip().lower())
 
 
-def key(question: str, now: datetime | None = None) -> str:
-    day = (now or datetime.now(NY)).astimezone(NY).date().isoformat()
-    return hashlib.sha256(f"{day}\n{normalize(question)}".encode()).hexdigest()
+def ny_day(now: datetime | None = None) -> str:
+    return (now or datetime.now(NY)).astimezone(NY).date().isoformat()
 
 
-def cacheable(outcome: str, events: list[dict], turn: dict | None) -> bool:
-    return outcome == "answered" and bool(turn) and any(e["event"] == "token" for e in events)
+def plan_hash(plan: dict, places: list[dict]) -> str:
+    """The semantic plan without its free text, plus the resolved entities."""
+    fields = {k: plan.get(k) for k in PLAN_FIELDS}
+    ents = [(p.get("primary") or {}).get("profile_id") for p in places]
+    points = [(round(p["point"]["lat"], 4), round(p["point"]["lon"], 4))
+              for p in places if p.get("point") and "lat" in p["point"]]
+    return _h(fields, ents, points)
+
+
+def plan_key(question: str, dataset_version: str, model: str, now: datetime | None = None) -> str:
+    return _h("plan", normalize(question), ny_day(now), dataset_version, prompt_version(), model)
+
+
+def answer_key(phash: str, dataset_version: str, model: str) -> str:
+    return _h("answer", phash, dataset_version, prompt_version(), model)
+
+
+def result_key(sql: str, params: dict, dataset_version: str) -> str:
+    return _h("result", sql, params, dataset_version)
+
+
+def result_ref(columns: list[str], rows: list[dict]) -> str:
+    return _h(columns, rows)[:16]
+
+
+def cacheable(outcome: str, validation: dict | None, events: list[dict],
+              turn: dict | None) -> bool:
+    """Only answered turns whose text passed evidence validation (first or second try)."""
+    return (outcome == "answered" and bool(turn)
+            and (validation or {}).get("status") in ("passed", "regenerated")
+            and any(e["event"] == "token" for e in events))
 
 
 def compact(events: list[dict]) -> list[dict]:
@@ -56,24 +114,81 @@ def compact(events: list[dict]) -> list[dict]:
     return out
 
 
-async def get(pool, question: str) -> tuple[list[dict], dict] | None:
+def scrub_turn(turn: dict) -> dict:
+    """The turn without the asker's words."""
+    return {k: v for k, v in turn.items() if k not in ("question", "standalone_question")}
+
+
+def scrub_last(last: dict) -> dict:
+    sem = {k: v for k, v in (last.get("semantic") or {}).items() if k != "standalone_question"}
+    # No user wording and no coordinates: a geocoded address keeps only its area entities.
+    places = [{k: v for k, v in p.items() if k not in ("mentioned", "point")}
+              for p in last.get("places", [])]
+    return {**last, "semantic": sem, "places": places}
+
+
+async def _get(pool, kind: str, key: str):
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "UPDATE answer_cache SET hits = hits + 1 WHERE key = %s RETURNING events, turn",
-            (key(question),))
+            "UPDATE chat_cache SET hits = hits + 1 WHERE kind = %s AND key = %s "
+            f"AND created_at > now() - interval '{TTL}' RETURNING value", (kind, key))
         row = await cur.fetchone()
-    return (row["events"], row["turn"]) if row else None
+    return row["value"] if row else None
 
 
-async def put(pool, question: str, events: list[dict], turn: dict) -> None:
+async def _put(pool, kind: str, key: str, value) -> None:
     async with pool.connection() as conn:
         await conn.execute(
-            "INSERT INTO answer_cache (key, question, events, turn) VALUES (%s, %s, %s, %s) "
-            "ON CONFLICT (key) DO NOTHING",
-            (key(question), question[:500], json.dumps(compact(events), default=str),
-             json.dumps(turn, default=str)))
+            "INSERT INTO chat_cache (kind, key, value) VALUES (%s, %s, %s) "
+            "ON CONFLICT (kind, key) DO UPDATE SET value = EXCLUDED.value, created_at = now()",
+            (kind, key, json.dumps(value, default=str)))
+
+
+# The pool is set by the API at startup; the analysts call through these helpers.
+_pool = None
+
+
+def set_pool(pool) -> None:
+    global _pool
+    _pool = pool
+
+
+async def get_result(sql: str, params: dict, dataset_version: str):
+    if _pool is None:
+        return None
+    v = await _get(_pool, "result", result_key(sql, params, dataset_version))
+    return (v["columns"], v["rows"], v["truncated"]) if v else None
+
+
+async def put_result(sql: str, params: dict, dataset_version: str, columns: list[str],
+                     rows: list[dict], truncated: bool) -> None:
+    if _pool is not None:
+        await _put(_pool, "result", result_key(sql, params, dataset_version),
+                   {"columns": columns, "rows": rows, "truncated": truncated})
+
+
+async def get_answer(pool, question: str, dataset_version: str, model: str):
+    """(events, turn, last) for a first question answered and validated before, or None."""
+    ref = await _get(pool, "plan", plan_key(question, dataset_version, model))
+    if not ref:
+        return None
+    hit = await _get(pool, "answer", answer_key(ref["plan_hash"], dataset_version, model))
+    return (hit["events"], hit["turn"], hit.get("last") or {}) if hit else None
+
+
+async def put_answer(pool, question: str, dataset_version: str, model: str, phash: str,
+                     events: list[dict], turn: dict, last: dict) -> None:
+    await _put(pool, "answer", answer_key(phash, dataset_version, model),
+               {"events": compact(events), "turn": scrub_turn(turn), "last": scrub_last(last)})
+    await _put(pool, "plan", plan_key(question, dataset_version, model), {"plan_hash": phash})
 
 
 async def prune(pool) -> None:
     async with pool.connection() as conn:
-        await conn.execute("DELETE FROM answer_cache WHERE created_at < now() - interval '2 days'")
+        await conn.execute(f"DELETE FROM chat_cache WHERE created_at < now() - interval '{TTL}'")
+        # Legacy question-keyed table: nothing writes to it any more; its rows age out.
+        cur = await conn.execute("SELECT to_regclass('answer_cache') IS NOT NULL AS present")
+        row = await cur.fetchone()
+        if row and row["present"]:
+            await conn.execute(
+                "DELETE FROM answer_cache WHERE created_at < now() - interval '2 days'")

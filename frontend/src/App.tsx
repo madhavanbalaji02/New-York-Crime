@@ -1,21 +1,30 @@
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
 import { lazy, Suspense, useLayoutEffect } from 'react'
-import { Route, Routes, useLocation } from 'react-router-dom'
-import { AnalyticsPage } from './pages/AnalyticsPage'
-import { AreaPage } from './pages/AreaPage'
-import { ArchitecturePage } from './pages/ArchitecturePage'
-import { CaseStudyPage } from './pages/CaseStudyPage'
+import { Route, Routes, useLocation } from 'react-router'
 import { ForecastPage } from './pages/ForecastPage'
-import { ShootingsPage } from './pages/ShootingsPage'
-import { SubwayPage } from './pages/SubwayPage'
 import { Footer } from './shell/Footer'
 import { Navigation } from './shell/Navigation'
 import { Sky } from './shell/Sky'
 import { useReveal } from './shell/useReveal'
 
-// Lazy: the chat page pulls in Vega and Markdown rendering, which the dashboard pages
-// shouldn't have to download.
+// Every page but the landing page is its own chunk, so a first visit downloads only the
+// forecast page (whose map and trend chart load lazily too). The chat page pulls in Vega and
+// Markdown rendering; the other pages pull in Recharts and Leaflet only when opened.
 const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })))
+const AreaPage = lazy(() => import('./pages/AreaPage').then((m) => ({ default: m.AreaPage })))
+const AnalyticsPage = lazy(() =>
+  import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })),
+)
+const ShootingsPage = lazy(() =>
+  import('./pages/ShootingsPage').then((m) => ({ default: m.ShootingsPage })),
+)
+const SubwayPage = lazy(() => import('./pages/SubwayPage').then((m) => ({ default: m.SubwayPage })))
+const ArchitecturePage = lazy(() =>
+  import('./pages/ArchitecturePage').then((m) => ({ default: m.ArchitecturePage })),
+)
+const CaseStudyPage = lazy(() =>
+  import('./pages/CaseStudyPage').then((m) => ({ default: m.CaseStudyPage })),
+)
 
 // Apple's standard "ease out" for things arriving on screen
 const EASE_OUT = [0.22, 1, 0.36, 1] as const
@@ -40,23 +49,18 @@ export default function App() {
           exit={{ opacity: 0, y: -8, transition: { duration: 0.16, ease: 'easeIn' } }}
         >
           <ScrollToTop />
-          <Routes location={location}>
-            <Route path="/" element={<ForecastPage />} />
-            <Route path="/area" element={<AreaPage />} />
-            <Route path="/analytics" element={<AnalyticsPage />} />
-            <Route path="/shootings" element={<ShootingsPage />} />
-            <Route path="/subway" element={<SubwayPage />} />
-            <Route path="/architecture" element={<ArchitecturePage />} />
-            <Route path="/case-study" element={<CaseStudyPage />} />
-            <Route
-              path="/chat"
-              element={
-                <Suspense fallback={<p className="status page">Loading…</p>}>
-                  <ChatPage />
-                </Suspense>
-              }
-            />
-          </Routes>
+          <Suspense fallback={<p className="status page">Loading…</p>}>
+            <Routes location={location}>
+              <Route path="/" element={<ForecastPage />} />
+              <Route path="/area" element={<AreaPage />} />
+              <Route path="/analytics" element={<AnalyticsPage />} />
+              <Route path="/shootings" element={<ShootingsPage />} />
+              <Route path="/subway" element={<SubwayPage />} />
+              <Route path="/architecture" element={<ArchitecturePage />} />
+              <Route path="/case-study" element={<CaseStudyPage />} />
+              <Route path="/chat" element={<ChatPage />} />
+            </Routes>
+          </Suspense>
           <Footer />
         </motion.div>
       </AnimatePresence>

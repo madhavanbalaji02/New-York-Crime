@@ -16,10 +16,43 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.12.17"
-      - run: uv sync --locked --dev
+      - run: uv sync --locked --dev --extra ml
       - run: uv run ruff check .
       - run: uv run black --check .
       - run: uv run pytest -q
+      # The API must not need the training-only extra (MLflow, LightGBM, scikit-learn, PyArrow).
+      - name: API imports without the ml extra
+        run: |
+          uv sync --locked --no-dev
+          cd /tmp && "$GITHUB_WORKSPACE/backend/.venv/bin/python" -c "
+          import importlib.util as u, nyc_crime_backend.main
+          missing = [p for p in ('mlflow', 'pyarrow', 'lightgbm', 'sklearn') if u.find_spec(p)]
+          assert not missing, missing
+          print('API imports without', 'mlflow, pyarrow, lightgbm, sklearn')"
+      - name: Audit the API and training dependency sets
+        run: |
+          uv export --frozen --no-hashes --no-dev --no-emit-project > /tmp/api.txt
+          uv export --frozen --no-hashes --no-dev --extra ml --no-emit-project > /tmp/training.txt
+          uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/all.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/api.txt -r /tmp/training.txt -r /tmp/all.txt
+
+  # The serving and training images are built from one Dockerfile; each gets a smoke test
+  # (the API starts and answers /health without any training package; training imports).
+  backend-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the API and training images
+        run: |
+          docker build --target api -t nyc-crime-backend:ci backend
+          docker build --target training -t nyc-crime-backend-training:ci backend
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep nyc-crime-backend
+      - name: Smoke-test both images
+        run: |
+          docker run --rm -v "$PWD/backend/scripts:/smoke:ro" nyc-crime-backend:ci \
+            python /smoke/image_smoke.py api
+          docker run --rm -v "$PWD/backend/scripts:/smoke:ro" nyc-crime-backend-training:ci \
+            python /smoke/image_smoke.py training
 
   airflow:
     runs-on: ubuntu-latest
@@ -49,20 +82,57 @@ jobs:
       - run: uv run pytest -q
         env:
           NYC_TEST_SPARK_JARS: /tmp/jars/iceberg.jar,/tmp/jars/sqlite.jar
+      - name: Audit dependencies
+        run: |
+          uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/req.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/req.txt
 
   rag:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: rag
+    # A scratch PostgreSQL (synthetic data only) so every compiled eval query is executed and
+    # compared with its reference SQL on each PR, without any model call.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-scratch-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      RAG_TEST_PG_DSN: postgresql://postgres:ci-scratch-only@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.12.17"
       - run: uv sync --locked --dev
-      - run: uv run ruff check src tests
+      - run: uv run ruff check src tests loadtest
       - run: uv run pytest -q
+      # The offline, deterministic eval suite (no model, no quota): scorecard + JSON artifact.
+      - name: Offline evaluation
+        run: uv run python -m nyc_crime_rag.evals.offline --json /tmp/offline-eval.json
+      # Load/failure invariants against the real API with a fake model (local, no quota):
+      # no lost turns, no leaks, overload refused with Retry-After. Timing is reported only.
+      - name: Load smoke (fake model)
+        run: |
+          uv run uvicorn loadtest.harness:app --host 127.0.0.1 --port 8765 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8765/rag-api/health/live && break; sleep 1; done
+          uv run python -m loadtest.run --check \
+            --only health same_thread overload disconnect failures leakage readiness
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: offline-eval
+          path: /tmp/offline-eval.json
+      - name: Audit dependencies
+        run: |
+          uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/req.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/req.txt
 
   frontend:
     runs-on: ubuntu-latest
@@ -78,7 +148,9 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm test
       - run: npm run build
+      - run: npm audit --omit=dev
 
   compose:
     runs-on: ubuntu-latest

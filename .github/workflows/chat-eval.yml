@@ -1,0 +1,64 @@
+name: Chat eval
+
+# The live chat accuracy suite (rag/src/nyc_crime_rag/evals). It asks the RUNNING assistant
+# every case through its chat API and checks the answers against reference SQL on the live
+# database, so it must run on the host that serves the stack, on a self-hosted runner labelled
+# `nyc-crime`.
+#
+# It never runs on pull requests: each case spends Groq quota (the whole suite uses about
+# half of a free-tier day). Scheduled runs only happen once the repository variable
+# CHAT_EVAL_ENABLED is "true" (Settings → Secrets and variables → Actions → Variables), so
+# without a registered runner the workflow is a no-op instead of a queue of stuck jobs.
+#
+# The result JSON is uploaded as the `chat-eval` artifact; deploy.yml can gate on the latest
+# one (CHAT_EVAL_GATE).
+
+on:
+  schedule:
+    - cron: "30 15 * * 1" # Mondays 15:30 UTC, after the 14:00 compstat load
+  workflow_dispatch:
+    inputs:
+      categories:
+        description: "Only these categories (comma-separated; empty = all)"
+        required: false
+        default: ""
+      min_accuracy:
+        description: "Fail below this accuracy"
+        required: false
+        default: "0.85"
+
+concurrency:
+  group: chat-eval
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    if: github.event_name == 'workflow_dispatch' || vars.CHAT_EVAL_ENABLED == 'true'
+    runs-on: [self-hosted, nyc-crime]
+    timeout-minutes: 120
+    steps:
+      - name: Assistant is ready
+        run: |
+          docker exec nyc_crime_rag python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/rag-api/health/ready', timeout=20).status == 200 else 1)"
+      - name: Run the suite
+        env:
+          CATEGORIES: ${{ inputs.categories }}
+          MIN_ACCURACY: ${{ inputs.min_accuracy || '0.85' }}
+        run: |
+          args=(--min-accuracy "$MIN_ACCURACY" --out /tmp/chat-eval.json)
+          if [ -n "$CATEGORIES" ]; then args+=(--category "$CATEGORIES"); fi
+          set +e
+          docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run "${args[@]}"
+          status=$?
+          docker cp nyc_crime_rag:/tmp/chat-eval.json "$RUNNER_TEMP/chat-eval.json" || true
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: chat-eval
+          path: ${{ runner.temp }}/chat-eval.json
+          if-no-files-found: ignore
+          retention-days: 30

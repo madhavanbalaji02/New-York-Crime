@@ -117,14 +117,18 @@ or `config.py`), pointed at the databases the stack publishes on localhost.
 ```bash
 cd airflow  && uv run ruff check . && uv run pytest -q    # Spark tests need NYC_TEST_SPARK_JARS
 cd backend  && uv run ruff check . && uv run black --check . && uv run pytest -q
-cd rag      && uv run ruff check src tests && uv run pytest -q
-cd frontend && npm run lint && npm run build
+cd rag      && uv run ruff check src tests loadtest && uv run pytest -q
+cd rag      && uv run python -m nyc_crime_rag.evals.offline    # 196 deterministic cases, no model
+cd frontend && npm run lint && npm test && npm run build
 ```
 
-CI runs all of these plus `docker compose config` (`.github/workflows/ci.yml`).
+CI runs all of these plus `docker compose config`, both backend images' smoke tests,
+dependency audits and a load invariant check (`.github/workflows/ci.yml`). The three chat
+suites (offline, live, load) are described in [rag/EVALS.md](../rag/EVALS.md).
 
-The chat assistant also has an accuracy suite: about 45 questions whose right answer is
-computed from the database at run time, scored on the numbers and names in the answer
+The chat assistant also has a live accuracy suite of 72 questions. For data questions the right
+answer is computed from the database at run time and scored on the numbers and names in the
+answer; guardrail, privacy and clarification cases are scored on the behaviour
 (`rag/src/nyc_crime_rag/evals/`). It asks the live chat service, so it spends Groq quota and
 is paced for the free tier:
 
@@ -136,7 +140,7 @@ docker exec nyc_crime_rag python -m nyc_crime_rag.evals.run --pause 15
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/health` | Service health |
+| `GET /health` | Service health (on the backend's own port, 8000; not under `/api`, so not reachable through the website) |
 | `GET /api/stats/summary` | Record counts and date range |
 | `GET /api/map/{granularity}` | GeoJSON areas with crime counts or forecasts (`neighborhood`, `precinct`, `council_district`) |
 | `GET /api/trend/{granularity}` | Actual vs. predicted daily counts, citywide or one area |

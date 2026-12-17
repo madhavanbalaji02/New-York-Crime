@@ -56,6 +56,20 @@ class Settings(BaseSettings):
     history_turns: int = 5  # earlier turns given to the planner / SQL writer
     max_query_attempts: int = 3
 
+    # Concurrency and backpressure (per process). The free model quota is the real limit:
+    # beyond max_active_turns + max_waiting_turns a question is refused with 503 + Retry-After
+    # rather than queued behind work the quota could never serve.
+    max_active_turns: int = Field(default=4, ge=1)
+    max_waiting_turns: int = Field(default=8, ge=0)
+    slot_wait_s: float = 45.0  # longest a queued question waits for a slot
+    max_pending_per_thread: int = Field(default=2, ge=1)  # one running + one waiting
+    retry_after_s: int = 30
+    sse_queue_size: int = 256
+    sse_heartbeat_s: float = 15.0
+    shutdown_grace_s: float = 20.0  # drain running turns before cancelling them
+    # Readiness: the graph may lag the complaint records by at most this many days.
+    graph_max_lag_days: int = 10
+
     # Langfuse (SDK reads LANGFUSE_* itself; these only gate behaviour)
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None

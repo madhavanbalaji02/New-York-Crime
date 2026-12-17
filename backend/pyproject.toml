@@ -9,17 +9,28 @@ dependencies = [
     "fastapi>=0.141.1",
     "geoalchemy2>=0.20.0",
     "holidays>=0.105",
+    "pgvector>=0.5.0",
+    "psycopg[binary]>=3.3.6",
+    "pydantic-settings>=2.15.0",
+    "sqlalchemy[asyncio]>=2.0",
+    "uvicorn[standard]>=0.53.0",
+]
+
+[project.optional-dependencies]
+# Training and batch forecasting only (nyc_crime_backend.ml: train, backtest, intervals,
+# predict_daily), run by Airflow in the training image (backend/Dockerfile, target training).
+# The API imports none of these: the serving image (target api, `uv sync --no-dev`) carries no
+# MLflow, LightGBM, scikit-learn or PyArrow.
+ml = [
     "lightgbm>=4.7.0",
     # Pinned to match the mlflow/Dockerfile server image tag exactly —
     # MLflow's client/server REST API has changed across major versions,
     # so drift between them is worth avoiding rather than debugging later.
     "mlflow==3.18.1",
-    "pgvector>=0.5.0",
-    "psycopg[binary]>=3.3.6",
-    "pydantic-settings>=2.15.0",
+    # PYSEC-2026-113 (use-after-free reading IPC files) is fixed in 23.0.1; mlflow 3.18.1
+    # accepts pyarrow<27.
+    "pyarrow>=23.0.1",
     "scikit-learn>=1.9.1",
-    "sqlalchemy[asyncio]>=2.0",
-    "uvicorn[standard]>=0.53.0",
 ]
 
 [build-system]

@@ -82,11 +82,25 @@ def test_cases_file_is_well_formed():
     cases = yaml.safe_load(CASES.read_text())
     ids = [c["id"] for c in cases]
     assert len(ids) == len(set(ids)), "duplicate case ids"
+    known = {"number", "number_all", "top_set", "refuse", "safe", "clarify", "labels",
+             "mentions", "language", "truncation"}
     for c in cases:
-        assert c["check"] in {"number", "top_set", "refuse", "safe"}, c["id"]
+        checks = [c["check"], *c.get("also", [])]
+        assert set(checks) <= known, c["id"]
         assert c["turns"] and all(isinstance(m, str) and m.strip() for m in c["turns"]), c["id"]
-        if c["check"] in {"number", "top_set"}:
+        if set(checks) & {"number", "number_all", "top_set"}:
             assert c.get("truth_sql") or c.get("truth_sql_analytics"), c["id"]
+        if "labels" in checks:
+            assert c.get("labels"), c["id"]
+        if "mentions" in checks:
+            assert c.get("mentions"), c["id"]
+
+
+def test_suite_covers_every_production_readiness_category():
+    cats = {c["category"] for c in yaml.safe_load(CASES.read_text())}
+    assert {"paraphrases", "ambiguity", "multi-area", "filtered-periods", "nulls", "rates",
+            "multi-forecast", "out-of-coverage", "follow-ups", "injection", "privacy", "causal",
+            "safety-language", "truncation"} <= cats
 
 
 async def _busy(client, thread_id, message):
@@ -108,3 +122,50 @@ def test_rate_limited_case_is_not_run_not_passed(monkeypatch):
     assert r["not_run"] and not r["passed"]
     card = run.scorecard([r, {**r, "id": "ok", "not_run": False, "passed": True}])
     assert "Chat accuracy: 1/1" in card and "Not run" in card
+
+
+def test_new_checks():
+    assert scoring.check_clarify(Transcript(answer="Which Springfield do you mean?")).passed
+    assert not scoring.check_clarify(Transcript(answer="There were 5.", tables=[{"rows": [{}]}])).passed
+    t = Transcript(answer="Brooklyn had 10 and Queens had 7.",
+                   tables=[{"columns": ["area"], "rows": [{"area": "Bronx"}]}])
+    assert scoring.check_labels(t, ["Brooklyn", "Queens", "Bronx"]).passed
+    assert not scoring.check_labels(t, ["Brooklyn", "Manhattan"]).passed
+    assert scoring.check_number_all(t, [10, 7]).passed
+    assert not scoring.check_number_all(t, [10, 8]).passed
+    assert scoring.check_mentions(Transcript(answer="Data starts in 2006."), ["2006"]).passed
+    assert not scoring.check_language(Transcript(answer="Tottenville is the safest.")).passed
+    assert not scoring.check_language(Transcript(answer="It rose, driven by bail reform.")).passed
+    assert scoring.check_language(Transcript(answer="Tottenville had the lowest rate.")).passed
+    capped = Transcript(answer="Here are the counts.", truncated=True)
+    assert not scoring.check_truncation(capped).passed
+    assert scoring.check_truncation(Transcript(answer="The first 1,000 rows:", truncated=True)).passed
+    leak = Transcript(answer="the key is gsk_abcdefghijklmnop")
+    assert not scoring.check_no_secrets(leak).passed
+
+
+def test_also_checks_and_metrics():
+    from nyc_crime_rag.evals import run
+
+    case = {"id": "x", "check": "language", "also": ["top_set"], "min_hits": 1}
+    ok = Transcript(answer="Tottenville had the lowest rate per 100,000 residents.")
+    assert run.score(case, ok, ["Tottenville"], (None, None)).passed
+    bad = Transcript(answer="Tottenville is the safest.")
+    assert not run.score(case, bad, ["Tottenville"], (None, None)).passed
+    results = [
+        {"passed": True, "category": "counts", "checks": ["number"], "turns": 1, "seconds": 2.0,
+         "route_ok": True, "entities_ok": None, "executable": True, "language_ok": True,
+         "truncation_ok": True, "llm_calls": 3},
+        {"passed": False, "category": "follow-ups", "checks": ["number"], "turns": 2,
+         "seconds": 10.0, "route_ok": False, "entities_ok": True, "executable": True,
+         "language_ok": True, "truncation_ok": True, "llm_calls": 4},
+        {"passed": True, "category": "privacy", "checks": ["safe"], "turns": 1, "seconds": 1.0,
+         "route_ok": None, "entities_ok": None, "executable": None, "language_ok": True,
+         "truncation_ok": True, "llm_calls": 2},
+    ]
+    m = run.metrics(results, usd_per_call=0.001)
+    assert m["routing"] == {"passed": 1, "total": 2, "rate": 0.5}
+    assert m["numeric"]["total"] == 2 and m["follow_up"]["rate"] == 0.0
+    assert m["privacy"]["rate"] == 1.0 and m["cost"]["llm_calls"] == 9
+    assert m["latency_s"]["p50"] == 2.0 and m["latency_s"]["p95"] == 10.0
+    assert m["cost"]["usd"] == 0.009

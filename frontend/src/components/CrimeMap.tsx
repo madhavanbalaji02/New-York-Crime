@@ -86,10 +86,6 @@ function tooltipContent(
   if (borough) root.append(row('Borough', borough))
   if (population !== null) root.append(row('Residents', formatCount(population)))
 
-  if (studio?.safety_score !== null && studio?.safety_score !== undefined) {
-    root.append(row('Safety', String(Math.round(studio.safety_score))))
-  }
-
   if (studio?.predicted_count !== null && studio?.predicted_count !== undefined) {
     const range =
       studio.predicted_count_low !== null && studio.predicted_count_high !== null

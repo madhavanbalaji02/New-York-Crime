@@ -73,7 +73,12 @@ export interface StudioItem {
   predicted_count: number | null
   predicted_count_low: number | null
   predicted_count_high: number | null
-  safety_score: number | null
+  /**
+   * @deprecated Percentile rank of predicted complaints, still returned by the API for
+   * compatibility. Not shown: it is not a measure of safety (parks, cemeteries, airports and
+   * Rikers Island score highest because few complaints are reported there). Do not display it.
+   */
+  safety_score?: number | null
   // Broad categories ("property_count", "violent_count", ...).
   top_crime_1: string | null
   top_crime_2: string | null

@@ -20,7 +20,15 @@ import {
   startNewChat,
 } from '../chat/storage'
 import { ChatHttpError, streamChat } from '../chat/stream'
-import type { ChartSpec, ChatMessage, DoneEvent, QueryInfo, Step, TableData } from '../chat/types'
+import type {
+  ChartSpec,
+  ChatMessage,
+  DoneEvent,
+  QueryInfo,
+  ResolvedInfo,
+  Step,
+  TableData,
+} from '../chat/types'
 
 // The /chat page: a streamed conversation with the crime-data assistant (rag/ service), with
 // past chats in a sidebar. The server keeps each chat's context; this page keeps the
@@ -120,6 +128,9 @@ export function ChatPage() {
               case 'query':
                 patch(botId, (m) => ({ ...m, query: data as QueryInfo }))
                 break
+              case 'resolved':
+                patch(botId, (m) => ({ ...m, resolved: data as ResolvedInfo }))
+                break
               case 'error':
                 patch(botId, (m) => ({ ...m, error: (data as { message: string }).message }))
                 break
@@ -147,9 +158,11 @@ export function ChatPage() {
             : {
                 ...m,
                 error:
-                  err instanceof ChatHttpError
-                    ? `The assistant couldn't take that question (${err.message}).`
-                    : 'The assistant is unreachable right now. Please try again in a moment.',
+                  err instanceof ChatHttpError && err.busy
+                    ? `${err.message}${err.retryAfter ? ` (try again in about ${err.retryAfter} seconds)` : ''}`
+                    : err instanceof ChatHttpError
+                      ? `The assistant couldn't take that question (${err.message}).`
+                      : 'The assistant is unreachable right now. Please try again in a moment.',
               },
         )
       } finally {

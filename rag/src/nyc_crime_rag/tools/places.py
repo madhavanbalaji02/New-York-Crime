@@ -98,7 +98,10 @@ async def _get(path: str, params: dict):
             r.raise_for_status()
             return r.json()
     except httpx.HTTPError as exc:
-        log.warning("place lookup %s failed: %s", path, exc)
+        # Never the exception text: it holds the URL, whose query is an address or a point.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        log.warning("place lookup %s failed: %s%s", path, type(exc).__name__,
+                    f" (HTTP {status})" if status else "")
         raise PlaceServiceUnavailable(str(exc)) from exc
 
 
