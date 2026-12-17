@@ -1,0 +1,72 @@
+# Proxmox server overlay (infra/proxmox/README.md), layered on the main file. From infra/:
+#
+#   COMPOSE_FILE=docker-compose.yml:proxmox/docker-compose.proxmox.yml
+#
+# The server is an Intel VM with 4 vCPUs, 16 GB of memory and an 8 GB swap file. The stack
+# idles at about 7.5 GB with MLflow on one worker. These caps stop one service from starving
+# the rest; their sum is larger than the memory on purpose, because the nightly jobs (Spark,
+# LightGBM training in the scheduler) peak while the serving side stays near idle.
+#
+# The Cloudflare Tunnel is not part of this file: until the cutover, the server runs without
+# it, so the tunnel never runs on two machines at once. At the cutover, add
+# docker-compose.cloudflare.yml and proxmox/docker-compose.proxmox-tunnel.yml to COMPOSE_FILE.
+#
+# Every port in docker-compose.yml is already published on 127.0.0.1 only. Docker's daemon.json
+# on the server also sets "ip": "127.0.0.1", so a port added later without an address stays
+# private too.
+
+services:
+  # Both databases get two minutes to shut down cleanly. Docker's default is 10 seconds,
+  # after which it kills the process: Neo4j routinely needs longer than that to flush its
+  # page cache, and then has to run recovery on the next start.
+  postgres:
+    mem_limit: 2g # shared_buffers=512MB, max_connections=200 (docker-compose.yml)
+    stop_grace_period: 2m
+  neo4j:
+    mem_limit: 3g # 1 GB heap + 1 GB page cache (docker-compose.yml) + JVM overhead
+    stop_grace_period: 2m
+  minio:
+    mem_limit: 1g
+
+  airflow-init:
+    mem_limit: 1g # one-off `airflow db migrate`
+  airflow-apiserver:
+    mem_limit: 1g
+  airflow-scheduler:
+    # LocalExecutor runs the tasks here: the Spark driver (spark.driver.memory 2g), the
+    # Socrata download and the LightGBM training.
+    mem_limit: 6g
+  airflow-dag-processor:
+    mem_limit: 1g
+  airflow-triggerer:
+    mem_limit: 768m
+
+  spark-master:
+    mem_limit: 1g
+  spark-worker:
+    # 3 GB for executors (SPARK_EXECUTOR_MEMORY must stay at or below it), plus the worker's
+    # own JVM and the Python processes mapInPandas starts outside the JVM heap.
+    command: >-
+      bash -c "spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+      --cores ${SPARK_WORKER_CORES:-2} --memory 3g --webui-port 8081"
+    mem_limit: 5g
+
+  mlflow:
+    # One web worker, but MLflow 3 also starts about ten background job-runner processes
+    # (huey consumers, 100-200 MB each): about 2 GB in all, which a 1 GB cap pushed into swap.
+    mem_limit: 2560m
+    environment:
+      MLFLOW_WORKERS: "1" # MLflow's default is 4, about 2 GB, for a server called nightly
+
+  backend:
+    mem_limit: 1g
+  rag:
+    mem_limit: 1g
+  neo4j-mcp:
+    mem_limit: 256m
+  embeddings:
+    # The Intel build: the Mac's .env pins cpu-arm64-1.9, which has no amd64 image.
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+    mem_limit: 1536m
+  frontend:
+    mem_limit: 256m
