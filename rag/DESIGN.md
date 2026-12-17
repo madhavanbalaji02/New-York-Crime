@@ -329,8 +329,11 @@ after people) are not refused (`tests/test_privacy_refusal.py`).
 (`: ping`) are sent every 15 s while a turn is working (heartbeats for proxies); clients ignore
 them. **Backpressure:** `503` + `Retry-After` when the service is at capacity
 (`max_active_turns` running + `max_waiting_turns` queued) or draining for shutdown; `429` +
-`Retry-After` when the same conversation already has a turn running and one waiting. A client
-that disconnects stops receiving events, but its turn finishes so the conversation is saved.
+`Retry-After` when the same conversation already has a turn running and one waiting. In front,
+nginx answers its request-rate limits (3 questions a minute per visitor, 40 for everyone) with
+`429` + `Retry-After: 60` and a JSON `detail`, and more than 24 open streams with `503` +
+`Retry-After: 30`. Clients should wait at least `Retry-After` seconds before retrying; the
+website says how long. A client that disconnects stops receiving events, but its turn finishes so the conversation is saved.
 
 `POST /rag-api/feedback` `{trace_id, value: 1|0, comment?}` → Langfuse score `user_feedback`
 (one score per trace, updatable, exactly like `sql_chatbot`'s `/api/feedback`).

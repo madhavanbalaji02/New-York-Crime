@@ -1,17 +1,21 @@
 // Client for POST /rag-api/chat (text/event-stream). EventSource only does GET, so this reads
 // the response body stream and splits it into `event:` / `data:` blocks itself.
 
+import { parseRetryAfter } from './retry.ts'
+
 export const RAG_API = '/rag-api'
 
 export class ChatHttpError extends Error {
-  // 429 (this conversation is still answering) and 503 (the assistant is at capacity) come
-  // with Retry-After; the message is the server's own explanation.
-  constructor(
-    message: string,
-    readonly status = 0,
-    readonly retryAfter: number | null = null,
-  ) {
+  // 429 (too many questions from this visitor, or this conversation is still answering) and
+  // 503 (the assistant is at capacity or restarting) come with Retry-After; the message is the
+  // server's own explanation. No parameter properties: tests import this file type-stripped.
+  readonly status: number
+  readonly retryAfter: number | null
+
+  constructor(message: string, status = 0, retryAfter: number | null = null) {
     super(message)
+    this.status = status
+    this.retryAfter = retryAfter
   }
 
   get busy(): boolean {
@@ -38,8 +42,7 @@ export async function streamChat(
     } catch {
       /* not JSON */
     }
-    const retry = Number(res.headers.get('Retry-After'))
-    throw new ChatHttpError(detail, res.status, Number.isFinite(retry) && retry > 0 ? retry : null)
+    throw new ChatHttpError(detail, res.status, parseRetryAfter(res.headers.get('Retry-After')))
   }
 
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()

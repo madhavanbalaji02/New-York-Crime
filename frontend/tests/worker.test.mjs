@@ -50,6 +50,36 @@ test('429 and 503 from the chat service pass through with Retry-After', async ()
   assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff')
 })
 
+test("nginx's per-visitor 429 keeps its single Retry-After: 60 and JSON body", async () => {
+  const body =
+    '{"detail": "You have asked several questions in a short time. Please wait a minute and try again."}'
+  globalThis.fetch = async () =>
+    new Response(body, {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '60' },
+    })
+  const res = await worker.fetch(
+    new Request('https://nyccrime.fyi/rag-api/chat', { method: 'POST', body: '{}' }),
+    ENV,
+  )
+  assert.equal(res.status, 429)
+  assert.equal(res.headers.get('Retry-After'), '60') // one value: Headers.get joins duplicates
+  assert.equal(res.headers.get('Content-Type'), 'application/json')
+  assert.equal(await res.text(), body)
+  for (const [k, v] of Object.entries(API_HEADERS)) assert.equal(res.headers.get(k), v, k)
+})
+
+test('a streamed chat answer gets no Retry-After', async () => {
+  globalThis.fetch = async () =>
+    new Response('event: done\ndata: {}\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+  const res = await worker.fetch(
+    new Request('https://nyccrime.fyi/rag-api/chat', { method: 'POST', body: '{}' }),
+    ENV,
+  )
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('Retry-After'), null)
+})
+
 test('origin offline: JSON 503 with Retry-After and security headers', async () => {
   globalThis.fetch = async () => {
     throw new Error('tunnel down')

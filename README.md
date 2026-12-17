@@ -147,7 +147,7 @@ here?", "Why did crime rise?", or anything about a named person or an exact addr
 - The data path is read-only end to end: Postgres role `ai_agent` with
   `default_transaction_read_only` and a statement timeout, and Neo4j through a read-only MCP
   server. `rag/scripts/verify_readonly.py` checks the role.
-- Per-visitor rate limits in nginx; a strict script CSP.
+- Per-visitor rate limits in nginx (429 with `Retry-After: 60`); a strict script CSP.
 - The API image runs as a non-root user and contains no ML packages.
 
 ## Model evaluation

@@ -123,8 +123,10 @@ graph freshness): the assistant answers from Postgres without them.
 | `SHUTDOWN_GRACE_S` | 20 | drain time for running turns (compose `stop_grace_period: 45s` covers uvicorn's 20 s plus this) |
 | `GRAPH_MAX_LAG_DAYS` | 10 | readiness: graph may lag Postgres by this much |
 
-In front of the service, nginx allows 3 questions a minute per visitor (burst 5 → 429) and 40 a
-minute plus 24 open streams for everyone together (→ 503 + Retry-After).
+In front of the service, nginx allows 3 questions a minute per visitor (burst 5) and 40 a minute
+for everyone together; past either it answers 429 with `Retry-After: 60`. More than 24 open
+streams together get 503 with `Retry-After: 30`. Clients should wait `Retry-After` seconds
+before retrying.
 
 ### Logs
 

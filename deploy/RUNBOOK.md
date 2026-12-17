@@ -193,6 +193,14 @@ From any machine, once the tunnel serves the VM:
 curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/api/stats/summary          # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://nyccrime.fyi/rag-api/health             # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://origin.nyccrime.fyi/api/stats/summary   # 403 (secret required)
+
+# The per-visitor chat limit. Invalid bodies are refused by the service with 422 before any
+# model runs, but nginx counts them: after about six, 429 with exactly one Retry-After: 60.
+# This limits your own address for a minute.
+for i in $(seq 1 8); do
+  curl -s -o /dev/null -D - -X POST -H 'Content-Type: application/json' -d '{}' \
+    https://nyccrime.fyi/rag-api/chat | grep -iE '^HTTP/|^retry-after:'
+done
 ```
 
 The next morning, check that the nightly `nyc_crime_predict_daily` run succeeded in Airflow.

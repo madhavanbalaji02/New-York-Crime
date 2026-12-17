@@ -5,6 +5,9 @@
 # ORIGIN_SECRET unset and with a fake 48-character secret. The 2026-12-17 rollout failed only
 # when the secret was set (docs/incidents/2026-12-17-origin-nginx-startup.md), so every
 # frontend image is checked both ways.
+# With the secret it also checks the chat rate limits: the per-visitor 429 (exactly one
+# Retry-After: 60, JSON body, security headers) and the 503 past 24 open streams
+# (Retry-After: 30).
 #
 #   bash tests/nginx-image.sh <image>        # e.g. nyc-crime-frontend:ci
 #
@@ -158,7 +161,63 @@ for MODE in unset secret; do
     check "chat stream: events arrive as sent (first ${sse_first}s, done ${sse_last}s)" \
         'awk -v f="$sse_first" -v t="$sse_last" "BEGIN { exit !(f < 0.3 && t - f >= 0.6) }"'
 
-    # 7. Still up after the requests, and nothing fatal or secret in its log
+    # 7. Rate limits (secret mode only: once is enough, and it takes ~10 s). Port 80 trusts
+    #    X-Forwarded-For from Docker's networks, so each test visitor gets its own address and
+    #    the per-visitor limit is isolated from the requests above.
+    if [ "$MODE" = secret ]; then
+        rl_dir=$(mktemp -d)
+        chat_post() {  # chat_post <visitor ip> <file prefix> [query]: headers to .h, body to .b
+            curl -s -m 40 -D "$rl_dir/$2.h" -o "$rl_dir/$2.b" -X POST -H "X-Forwarded-For: $1" \
+                -H 'Content-Type: application/json' -d '{}' "http://$P80/rag-api/chat${3:-}" || true
+            tr -d '\r' < "$rl_dir/$2.h" > "$rl_dir/$2.hh"
+        }
+        status_of() { head -n1 "$rl_dir/$1.hh" | cut -d' ' -f2; }
+        hcount() { grep -ciE "^$2:" "$rl_dir/$1.hh" || true; }
+        limited=
+        for i in 1 2 3 4 5 6 7 8; do
+            chat_post 198.51.100.10 "v$i"
+            if [ "$(status_of "v$i")" = 429 ]; then limited=v$i; break; fi
+        done
+        check "429: the per-visitor limit answers 429 within 7 requests (at ${limited:-none})" \
+            '[ -n "$limited" ] && [ "${limited#v}" -le 7 ]'
+        limited=${limited:-v8}
+        LIMITED_BODY='{"detail": "You have asked several questions in a short time. Please wait a minute and try again."}'
+        check "429: JSON content type" 'grep -qix "content-type: application/json" "$rl_dir/$limited.hh"'
+        check "429: the expected JSON body" '[ "$(cat "$rl_dir/$limited.b")" = "$LIMITED_BODY" ]'
+        check "429: exactly one Retry-After, 60 (found $(hcount "$limited" retry-after))" \
+            '[ "$(hcount "$limited" retry-after)" = 1 ] && grep -qix "retry-after: 60" "$rl_dir/$limited.hh"'
+        for h in strict-transport-security content-security-policy x-frame-options x-content-type-options referrer-policy permissions-policy; do
+            check "429: $h exactly once" '[ "$(hcount "$limited" "$h")" = 1 ]'
+        done
+        check "a normal chat stream (before the limit) has no Retry-After" \
+            '[ "$(status_of v1)" = 200 ] && grep -qi "^content-type: text/event-stream" "$rl_dir/v1.hh" && [ "$(hcount v1 retry-after)" = 0 ]'
+        chat_post 198.51.100.11 other
+        check "another visitor is not limited (isolated per address)" '[ "$(status_of other)" = 200 ] && [ "$(hcount other retry-after)" = 0 ]'
+        api_h=$(curl -s -m 10 -D - -o /dev/null "http://$P80/api/stats/summary" | tr -d '\r' || true)
+        check "other API responses have no Retry-After" '! grep -qi "^retry-after:" <<<"$api_h"'
+
+        # 503: more than 24 open answer streams (limit_conn chat_streams) site-wide. Held
+        # streams from distinct visitors, started as fast as the site-wide rate allows.
+        busy=; pids=()
+        for i in $(seq 1 60); do
+            ( chat_post "198.51.100.$((100 + i))" "c$i" "?hold=25" ) &
+            pids+=("$!")
+            sleep 0.5
+            busy=$(grep -lE "^HTTP/[0-9.]+ 503" "$rl_dir"/c*.hh 2>/dev/null | head -n1 || true)
+            [ -n "$busy" ] && break
+        done
+        check "503: more than 24 simultaneous streams are refused with 503" '[ -n "$busy" ]'
+        if [ -n "$busy" ]; then
+            b=$(basename "$busy" .hh)
+            check "503: exactly one Retry-After, 30" '[ "$(hcount "$b" retry-after)" = 1 ] && grep -qix "retry-after: 30" "$rl_dir/$b.hh"'
+            check "503: JSON body with retry_after 30" 'grep -q "\"retry_after\": 30" "$rl_dir/$b.b"'
+        fi
+        kill "${pids[@]}" 2>/dev/null || true
+        wait 2>/dev/null || true
+        rm -rf "$rl_dir"
+    fi
+
+    # 8. Still up after the requests, and nothing fatal or secret in its log
     state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$fe" || true)
     check "nginx still running after the requests (state: $state)" '[ "$state" = "true 0" ]'
     logs=$(docker logs "$fe" 2>&1)
