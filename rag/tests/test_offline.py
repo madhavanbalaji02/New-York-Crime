@@ -95,8 +95,9 @@ def test_prompts_render():
     assert "(:Precinct {id: 75})" in cy and "{{" not in cy
     ans = prompts.ANSWER_SYSTEM.format(data_through="2026-11-27", data_year="2026",
                                        wants_chart="auto")
-    meta = ans.split(prompts.META_MARKER + " followed by ONE line of JSON:\n")[1]
-    assert meta.startswith('{"chart": null or {"mark"') and "{{" not in ans
+    meta = ans.split(prompts.META_MARKER + " followed by ONE line of JSON (no other text):\n")[1]
+    assert meta.startswith('{"claims": [<claim>, ...], "chart": null or {"mark"')
+    assert "{{" not in ans and '"query_id": "summary"' in ans
     assert prompts.SQL_SYSTEM_PROMPT.startswith("You are a PostgreSQL expert.")
 
 
@@ -174,18 +175,24 @@ def test_knowledge_files_are_consistent():
 
 
 @pytest.mark.asyncio
-async def test_arrest_questions_route_to_sql():
+async def test_postgres_is_the_default_route_and_graph_only_for_relationships():
     from nyc_crime_rag import agent
 
-    plan = {"intent": "data", "places": [], "about_arrests": True, "time_start": "2024-01-01"}
+    plan = {"intent": "data", "places": [], "about_arrests": True, "time_start": "2024-01-01",
+            "standalone_question": "Arrests in 2024"}
     out = await agent.route_node({"plan": plan, "context": CTX})
-    assert out["route"] == "sql"
+    assert out["route"] == "compiled"
     out = await agent.route_node({"plan": {**plan, "about_arrests": False}, "context": CTX})
-    assert out["route"] == "graph"
+    assert out["route"] == "compiled"  # PostgreSQL by default, not the graph
     for flag in ("about_people", "other_dataset"):
         out = await agent.route_node({"plan": {**plan, "about_arrests": False, flag: True},
                                       "context": CTX})
-        assert out["route"] == "sql", flag
+        assert out["route"] == "compiled", flag
+    rel = {**plan, "about_arrests": False, "requires_graph_relationships": True}
+    assert (await agent.route_node({"plan": rel, "context": CTX}))["route"] == "graph"
+    # Graph unavailable: relationships fall back to PostgreSQL rather than failing.
+    down = {**CTX, "graph_ok": False}
+    assert (await agent.route_node({"plan": rel, "context": down}))["route"] == "compiled"
 
 
 # ── exact summary (the LLM once summed a 12-month series to 735 instead of 638) ──
@@ -197,17 +204,18 @@ def test_summary_is_exact():
     assert s["homicides"]["total"] == 638 and s["homicides"]["max"] == 73
     assert s["homicides"]["max_at"] == 6 and s["homicides"]["min_at"] == 3
     gappy = [r for r in rows if r["month"] != 9]
-    assert summarize(["month", "homicides"], gappy)["months_with_zero"] == [9]
+    assert summarize(["month", "homicides"], gappy)["missing_months"] == [9]
     named = [{"area": "Greenpoint", "n": 353}, {"area": "Williamsburg", "n": 229}]
     assert summarize(["area", "n"], named)["n"]["max_at"] == "Greenpoint"
 
 
-def test_summary_average_counts_zero_months():
+def test_summary_does_not_treat_a_missing_month_as_zero():
+    """Previously a missing month was counted as 0 and dragged the average down."""
     from nyc_crime_rag.agent import summarize
     rows = [{"month": m, "homicides": 4} for m in range(1, 13) if m != 9]  # 11 rows, total 44
     s = summarize(["month", "homicides"], rows)
-    assert s["homicides"]["average"] == round(44 / 12, 2)
-    assert s["homicides"]["min"] == 0 and s["homicides"]["min_at"] == [9]
+    assert s["homicides"]["average"] == 4.0 and s["homicides"]["min"] == 4
+    assert s["missing_months"] == [9] and "not the same as zero" in s["missing_months_note"]
 
 
 def test_month_axis_names_and_safe_types():

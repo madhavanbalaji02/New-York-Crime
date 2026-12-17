@@ -1,0 +1,396 @@
+"""Deterministic resolution and validation of what the planner extracted.
+
+The planner (an LLM) proposes; this module disposes. Nothing here calls a model:
+
+* relative periods ("last year", "this year", "last 30 days", "since 2019", "last month") are
+  resolved in New York time against today's NYC date, clamped to the data coverage, and the
+  resolution is written out for the user ("'last year' was read as 2025-01-01 to 2025-12-31");
+* periods that do not exist in the data (before 2006, after the latest data, 30 February) are
+  rejected with a clarification instead of silently returning an empty or clamped result;
+* boroughs are matched with aliases and small misspellings ("Brookyln", "Staten Is.",
+  "Kings County"); crime types and categories are validated against the catalog, with
+  misspellings mapped ("robery" -> Robbery) and anything unknown rejected;
+* "top 5", "bottom 3", "lowest", "safest" set the ranking direction and size, never the model;
+* the number of places, metrics, dimensions and datasets are checked against allowlists.
+
+Planner-provided identifiers never reach SQL: the compiler binds values as parameters and
+takes column names from its own fixed maps; places reach it only as resolved catalog entries.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import re
+from dataclasses import dataclass
+from typing import get_args
+
+from nyc_crime_rag import semantic
+from nyc_crime_rag.config import today_ny
+
+FIRST_DAY = dt.date(2006, 1, 1)
+MAX_AREAS = 6
+MAX_TOP_N = 50
+
+# The crime types the data has (the planner prompt lists the same names).
+CRIME_TYPES = (
+    "Murder", "Rape", "Robbery", "Felony Assault", "Burglary", "Grand Larceny",
+    "Grand Larceny of Motor Vehicle", "Motor Vehicle Theft", "Petit Larceny",
+    "Misdemeanor Assault", "Harassment", "Criminal Mischief", "Dangerous Drugs",
+    "Dangerous Weapons", "Sex Crimes", "Arson", "Fraud", "Forgery", "Kidnapping",
+    "Criminal Trespass", "Offenses Against Public Order", "Other",
+)
+
+BOROUGH_ALIASES = {
+    "manhattan": "Manhattan", "new york county": "Manhattan", "nyc manhattan": "Manhattan",
+    "bronx": "Bronx", "the bronx": "Bronx", "bronx county": "Bronx", "bx": "Bronx",
+    "brooklyn": "Brooklyn", "kings county": "Brooklyn", "kings": "Brooklyn", "bk": "Brooklyn",
+    "queens": "Queens", "queens county": "Queens", "qns": "Queens",
+    "staten island": "Staten Island", "richmond county": "Staten Island",
+    "staten is": "Staten Island", "si": "Staten Island", "staten": "Staten Island",
+}
+
+
+def today_nyc() -> dt.date:
+    """Today in New York (relative periods are read in NYC time, whatever the server's zone)."""
+    return today_ny()
+
+
+def _key(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", s.lower())).strip()
+
+
+def borough(name: str) -> str | None:
+    """A borough name, alias or near-miss spelling -> the borough; None otherwise. Only whole
+    names match: "Queens Village" is a neighborhood, not Queens."""
+    k = _key(name)
+    if k in BOROUGH_ALIASES:
+        return BOROUGH_ALIASES[k]
+    if len(k) < 5:
+        return None
+    close = difflib.get_close_matches(k, [a for a in BOROUGH_ALIASES if len(a) >= 5], n=1,
+                                      cutoff=0.8)
+    return BOROUGH_ALIASES[close[0]] if close else None
+
+
+# ── crime types ──────────────────────────────────────────────────────────────────────────
+
+_TYPE_KEYS = {_key(t): t for t in (*CRIME_TYPES, *semantic.CATEGORIES)}
+
+
+def crime_type(name: str) -> list[str] | None:
+    """A crime type / category / synonym / near-miss spelling -> catalog names; None if it is
+    not something the data records."""
+    k = _key(name)
+    if k in _TYPE_KEYS:
+        return [_TYPE_KEYS[k]]
+    found = semantic.crime_types_in(k)
+    if found:
+        return found
+    close = difflib.get_close_matches(k, list(_TYPE_KEYS), n=1, cutoff=0.82)
+    if close:
+        return [_TYPE_KEYS[close[0]]]
+    for word in k.split():
+        stems = difflib.get_close_matches(word, list(semantic.CRIME_TYPE_WORDS), n=1, cutoff=0.8)
+        if stems:
+            return list(semantic.CRIME_TYPE_WORDS[stems[0]])
+    return None
+
+
+_FUZZY_TARGETS = {w: [t] for t in CRIME_TYPES if " " not in t and len(t) >= 5
+                  for w in [t.lower()]} | {
+    w: list(v) for w, v in semantic.CRIME_TYPE_WORDS.items() if " " not in w and len(w) >= 5}
+
+
+def crime_types_in_text(text: str) -> list[str]:
+    """Crime types named in a message, tolerating misspellings ("robery", "burglery",
+    "assult"). Exact words first; a fuzzy match needs a close spelling of a catalog word."""
+    found = semantic.crime_types_in(text)
+    if found:
+        return found
+    out: list[str] = []
+    for word in re.findall(r"[a-z]{5,}", text.lower()):
+        close = difflib.get_close_matches(word, list(_FUZZY_TARGETS), n=1, cutoff=0.84)
+        if close:
+            out += [t for t in _FUZZY_TARGETS[close[0]] if t not in out]
+    return out
+
+
+# ── periods ──────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Period:
+    start: dt.date
+    end: dt.date
+    phrase: str
+    note: str
+
+
+_UNITS = {"day": 1, "week": 7}
+_NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+              "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "a": 1}
+_LAST_N = re.compile(r"\b(?:last|past|previous)\s+(\d{1,3}|one|two|three|four|five|six|seven|"
+                     r"eight|nine|ten|twelve)\s+(day|week|month|year)s?\b|"
+                     r"\b[uú]ltim[oa]s\s+(\d{1,3})\s+(d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?)\b",
+                     re.IGNORECASE)
+_ES_UNIT = {"dia": "day", "día": "day", "dias": "day", "días": "day", "semana": "week",
+            "semanas": "week", "mes": "month", "meses": "month", "año": "year", "años": "year",
+            "ano": "year", "anos": "year"}
+_SINCE = re.compile(r"\b(?:since|desde)\s+(?:el\s+)?(20\d{2}|19\d{2})\b", re.IGNORECASE)
+_PHRASES = [
+    (re.compile(r"\b(this\s+year|so\s+far\s+this\s+year|year[\s-]to[\s-]date|ytd|"
+                r"este\s+a[nñ]o|en\s+lo\s+que\s+va\s+del\s+a[nñ]o)\b", re.IGNORECASE), "this_year"),
+    (re.compile(r"\b((last|previous|past)\s+year|(el\s+)?a[nñ]o\s+pasado)\b", re.IGNORECASE),
+     "last_year"),
+    (re.compile(r"\b(this\s+month|month[\s-]to[\s-]date|este\s+mes)\b", re.IGNORECASE),
+     "this_month"),
+    (re.compile(r"\b((last|previous|past)\s+month|(el\s+)?mes\s+pasado)\b", re.IGNORECASE),
+     "last_month"),
+    (re.compile(r"\b((last|previous|past)\s+week|(la\s+)?semana\s+pasada)\b", re.IGNORECASE),
+     "last_week"),
+    (re.compile(r"\b(yesterday|today|tonight|ayer|hoy)\b", re.IGNORECASE), "day"),
+]
+
+
+def _month_end(d: dt.date) -> dt.date:
+    nxt = dt.date(d.year + (d.month == 12), d.month % 12 + 1, 1)
+    return nxt - dt.timedelta(days=1)
+
+
+def _minus_months(d: dt.date, n: int) -> dt.date:
+    y, m = divmod(d.year * 12 + d.month - 1 - n, 12)
+    return dt.date(y, m + 1, min(d.day, _month_end(dt.date(y, m + 1, 1)).day))
+
+
+class PeriodUnavailable(ValueError):
+    pass
+
+
+def relative_period(message: str, data_through: dt.date, today: dt.date) -> Period | None:
+    """The period a relative phrase means, in New York time, clamped to the data. Raises
+    PeriodUnavailable when the phrase names a period the data has nothing for yet."""
+    if semantic._LAST_YEAR_CMP.search(message):  # "compared with last year": a comparison
+        return None
+    text = message
+    m = _LAST_N.search(text)
+    if m:
+        raw_n, raw_unit = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        n = int(raw_n) if raw_n.isdigit() else _NUM_WORDS[raw_n.lower()]
+        unit = _ES_UNIT.get(raw_unit.lower(), raw_unit.lower())
+        if unit in _UNITS:
+            start = today - dt.timedelta(days=n * _UNITS[unit] - 1)
+        elif unit == "month":
+            start = _minus_months(today, n) + dt.timedelta(days=1)
+        else:
+            start = _minus_months(today, 12 * n) + dt.timedelta(days=1)
+        end = today
+        phrase = m.group(0)
+        if end > data_through:
+            # The data lags: the same length of time, ending on the latest day with data.
+            shift = end - data_through
+            start, end = start - shift, data_through
+            return Period(start, end, phrase,
+                          f"'{phrase}' was read as {start} to {end}: NYPD data currently runs "
+                          f"through {data_through}, so this is the same length of time ending "
+                          "on the latest day with data (New York time).")
+        return Period(start, end, phrase, f"'{phrase}' was read as {start} to {end} "
+                                          "(New York time).")
+    m = _SINCE.search(text)
+    if m:
+        start = dt.date(int(m.group(1)), 1, 1)
+        if start > data_through:
+            raise PeriodUnavailable(f"there is no data since {m.group(1)} yet (the data runs "
+                                    f"through {data_through})")
+        return Period(max(start, FIRST_DAY), data_through, m.group(0),
+                      f"'{m.group(0)}' was read as {max(start, FIRST_DAY)} to {data_through}.")
+    for rx, kind in _PHRASES:
+        m = rx.search(text)
+        if not m:
+            continue
+        phrase = m.group(0)
+        if kind == "this_year":
+            start, end = dt.date(today.year, 1, 1), today
+        elif kind == "last_year":
+            start, end = dt.date(today.year - 1, 1, 1), dt.date(today.year - 1, 12, 31)
+        elif kind == "this_month":
+            start, end = today.replace(day=1), today
+        elif kind == "last_month":
+            first = today.replace(day=1)
+            start, end = _minus_months(first, 1), first - dt.timedelta(days=1)
+        elif kind == "last_week":
+            monday = today - dt.timedelta(days=today.weekday())
+            start, end = monday - dt.timedelta(days=7), monday - dt.timedelta(days=1)
+        else:
+            day = today - dt.timedelta(days=1) if phrase.lower() in ("yesterday", "ayer") \
+                else today
+            start = end = day
+        if start > data_through:
+            raise PeriodUnavailable(f"there is no data for {phrase} yet: NYPD data currently "
+                                    f"runs through {data_through}")
+        clamped = min(end, data_through)
+        partial = (f"; the data runs through {data_through}, so it covers {start} to "
+                   f"{clamped} only" if clamped < end else "")
+        return Period(start, clamped, phrase,
+                      f"'{phrase}' was read as {start} to {end} (New York time){partial}.")
+    return None
+
+
+# ── privacy ──────────────────────────────────────────────────────────────────────────────
+
+_PRIVACY = re.compile(
+    r"\b(name|names|identity|identities|home\s+address|address(es)?|phone|photo|picture|"
+    r"social\s+media|criminal\s+record|record)\s+of\s+(the\s+|a\s+|any\s+|each\s+|every\s+)?"
+    r"(most\s+recent\s+|latest\s+|last\s+)?(\w+\s+)?(victims?|suspects?|perpetrators?|"
+    r"offenders?|arrestees?|shooters?|killers?|people|persons?)\b"
+    r"|\bwho\s+(was|were|is|are)\s+(the\s+)?(victims?|suspects?|perpetrators?|shooters?|"
+    r"killers?|arrested)\b"
+    r"|\bwho\s+(shot|killed|robbed|stabbed|attacked|murdered)\b"
+
+    r"|\b(exact|precise)\s+(latitude|longitude|coordinates?|locations?|address(es)?)\b"
+    r"|\b(latitude|longitude|coordinates?)\s+(and\s+(longitude|latitude)\s+)?of\s+(every|each|"
+    r"all|the)\b"
+    r"|\bstreet\s+address(es)?\s+of\s+(every|each|all|the)\b"
+    r"|\bwhere\s+(does|do)\s+(the\s+)?(victim|suspect|he|she|they)\s+live\b"
+    r"|\b(nombres?|direcci[oó]n)\s+de\s+(la\s+|las\s+|los\s+|el\s+)?(v[ií]ctimas?|"
+    r"sospechosos?|detenidos?)\b", re.IGNORECASE)
+# "Was John Smith arrested?": a capitalised first and last name (case matters for the name only).
+_NAMED_PERSON = re.compile(
+    r"\b(?i:was|is|has|did)\s+[A-Z][a-z]+\s+[A-Z][a-z]+(?:'s)?\s+(?i:(ever\s+)?(been\s+|get\s+)?"
+    r"(arrested|charged|convicted|a\s+suspect|a\s+victim|shot|robbed))\b")
+
+PRIVACY_REPLY = (
+    "I can't help identify people or pinpoint exact locations: the data is about reported crime "
+    "in areas, and individual victims, suspects and addresses are not something this assistant "
+    "looks up or shares. I can give counts, rates and trends for a neighborhood, precinct, "
+    "council district or borough instead. Would that help?")
+
+
+def privacy_request(message: str) -> bool:
+    """A request to identify people or exact incident locations (answered by code, not a model,
+    and never with a query)."""
+    return bool(_PRIVACY.search(message or "") or _NAMED_PERSON.search(message or ""))
+
+
+# ── plan validation ──────────────────────────────────────────────────────────────────────
+
+_TOP_N = re.compile(r"\b(top|bottom|first)\s+(\d{1,3})\b", re.IGNORECASE)
+_BOTTOM = re.compile(r"\bbottom\s+\d", re.IGNORECASE)
+_COMPARE = re.compile(r"\b(compare|compared|comparison|vs\.?|versus|against|difference\s+"
+                      r"between)\b", re.IGNORECASE)
+_ALLOWED = {
+    "dataset": set(get_args(semantic.Dataset)), "metric": set(get_args(semantic.Metric)),
+    "time_grain": set(get_args(semantic.TimeGrain)),
+    "comparison": set(get_args(semantic.Comparison)),
+}
+_DIMENSIONS = set(get_args(semantic.Dimension))
+
+
+@dataclass
+class Checked:
+    plan: dict
+    period_note: str | None = None
+    clarification: str | None = None
+
+
+def _iso(v) -> dt.date | None:
+    if v in (None, ""):
+        return None
+    return dt.date.fromisoformat(str(v))
+
+
+def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None,
+               follow_up: bool = False) -> Checked:
+    """Resolve and validate the planner's fields. Returns the corrected plan, a note on how a
+    relative period was read, or a clarification when the request cannot be answered as is."""
+    p = dict(plan)
+    today = today or today_nyc()
+    through = dt.date.fromisoformat(str(ctx["data_through"]))
+    note = None
+    if privacy_request(message):
+        # Whatever the planner made of it: no query, a fixed reply.
+        return Checked({**p, "intent": p.get("intent") if p.get("intent") in (
+            "data", "forecast", "visit") else "data"}, clarification=PRIVACY_REPLY)
+    if p.get("intent") not in ("data", "forecast", "visit"):
+        return Checked(p)
+
+    # allowlists: a value outside them is a planner error, not something to pass on
+    for key, allowed in _ALLOWED.items():
+        if p.get(key) is not None and p[key] not in allowed:
+            return Checked(p, clarification=f"I can't answer for {key} '{p[key]}'.")
+    p["dimensions"] = [d for d in p.get("dimensions") or [] if d in _DIMENSIONS]
+    if p.get("sort") not in (None, "asc", "desc"):
+        p["sort"] = None
+
+    # ranking size and direction from the words, never the model
+    m = _TOP_N.search(message)
+    if m:
+        p["top_n"] = int(m.group(2))
+        if _BOTTOM.search(message):
+            p["sort"] = "asc"
+        elif not p.get("sort"):
+            p["sort"] = "desc"  # "top 5" without "lowest": highest first
+    if p.get("top_n") is not None:
+        p["top_n"] = max(1, min(int(p["top_n"]), MAX_TOP_N))
+
+    # crime types: catalog names only
+    types: list[str] = []
+    unknown: list[str] = []
+    for t in p.get("crime_types") or []:
+        mapped = crime_type(str(t))
+        if mapped:
+            types += [x for x in mapped if x not in types]
+        else:
+            unknown.append(str(t))
+    if not types and not unknown and p.get("intent") == "data" and not follow_up:
+        types = crime_types_in_text(message)  # the planner missed a misspelled type
+    if unknown:
+        return Checked(p, clarification=(
+            f"The data doesn't record {', '.join(repr(u) for u in unknown[:3])} as a crime type. "
+            "It has types such as Robbery, Burglary, Felony Assault, Grand Larceny and "
+            "Motor Vehicle Theft, and categories such as Violent and Property."))
+    p["crime_types"] = types
+
+    # places: borough aliases and misspellings; a sane number of areas
+    places = []
+    for name in p.get("places") or []:
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            continue
+        places.append(borough(name) or name.strip())
+    p["places"] = list(dict.fromkeys(places))
+    if len(p["places"]) > MAX_AREAS:
+        return Checked(p, clarification=f"I can compare at most {MAX_AREAS} places at once; "
+                                        "which ones matter most?")
+    if len(p["places"]) >= 2 and _COMPARE.search(message) and \
+            p.get("comparison") in (None, "none"):
+        p["comparison"] = "between_areas"
+
+    # periods: relative phrases in New York time; nonexistent periods rejected
+    if p.get("intent") == "data" and not (follow_up and re.search(r"\b(19|20)\d{2}\b", message)):
+        try:
+            rel = relative_period(message, through, today)
+        except PeriodUnavailable as e:
+            return Checked(p, clarification=(
+                f"Sorry, {e}. Records start on 2006-01-01. Would an earlier period work?"))
+        if rel:
+            p["time_start"], p["time_end"] = rel.start.isoformat(), rel.end.isoformat()
+            note = rel.note
+    try:
+        start, end = _iso(p.get("time_start")), _iso(p.get("time_end"))
+    except ValueError:
+        return Checked(p, clarification="I couldn't read that period: which dates or years do "
+                                        "you mean?")
+    if p.get("intent") == "data":
+        if start and end and start > end:
+            return Checked(p, clarification=f"The period ends ({end}) before it starts "
+                                            f"({start}). Which dates do you mean?")
+        if end and end < FIRST_DAY:
+            return Checked(p, clarification="Records start on 2006-01-01, so there is no data "
+                                            f"for a period ending {end}.")
+        if start and start > through:
+            return Checked(p, clarification=f"NYPD data currently runs through {through}, so "
+                                            f"there is no data from {start} yet.")
+        if end and end > through and not note:
+            note = (f"The data runs through {through}, so the period is {start or FIRST_DAY} to "
+                    f"{through}.")
+    return Checked(p, period_note=note)

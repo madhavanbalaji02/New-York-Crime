@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class StudioAreaSnapshotItem(BaseModel):
@@ -12,7 +12,16 @@ class StudioAreaSnapshotItem(BaseModel):
     predicted_count: float | None
     predicted_count_low: float | None
     predicted_count_high: float | None
-    safety_score: float | None
+    # Kept (deprecated) so existing API clients don't break; the website no longer shows it.
+    safety_score: float | None = Field(
+        default=None,
+        deprecated=True,
+        description=(
+            "Deprecated. Percentile rank of predicted complaints among areas of the same type. "
+            "It is not a safety measure (parks, cemeteries, airports and Rikers Island rank "
+            "high because few complaints are reported there); do not present it as one."
+        ),
+    )
     top_crime_1: str | None
     top_crime_2: str | None
     top_crime_3: str | None

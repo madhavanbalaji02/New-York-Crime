@@ -2,7 +2,11 @@
 
     sudo docker exec -i nyc_crime_rag python - <thread_id> "question" ["follow-up" ...] < rag/scripts/ask.py
 """
-import json, sys, time, urllib.request
+import json
+import sys
+import time
+import urllib.request
+
 thread = sys.argv[1]
 for q in sys.argv[2:]:
     t0 = time.time()

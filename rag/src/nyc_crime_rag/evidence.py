@@ -1,0 +1,227 @@
+"""Evidence packets and the answer validator.
+
+Before the answer is written, everything the answer may rely on is collected into one evidence
+packet: dataset and data version, resolved entities, the exact period, the query and its bound
+parameters, the result rows, each column's metric semantics, the deterministic summary and the
+relevant caveats. The answer model gets the packet; it never computes anything.
+
+After generation, `validate()` checks the answer against the packet:
+
+* the model's structured claims (see `claims.py`) are checked field by field: each one points
+  at one query, row and column, and its metric, value, unit and dimensions must match that cell;
+* every number in the text must be bound to a validated claim (at the precision written) or come
+  from the context (question, period, parameters, caveats, row labels); a result figure found
+  "somewhere in the evidence" is no longer enough, and a figure in a sentence about a different
+  area, year or category than its row is rejected;
+* years, crime types and boroughs must be ones the plan or the results contain;
+* claims the data cannot support are rejected: "safe"/"dangerous" labels, probabilities of
+  victimisation, causal explanations and individual risk.
+
+On failure the agent regenerates once with the violations listed, and if that also fails it
+returns `data_only_answer()`, a short answer assembled from the packet by code.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from nyc_crime_rag import claims as claim_rules
+from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
+
+_BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
+
+# Claims the data cannot support. Reported complaints are not a measure of safety or risk.
+_UNSUPPORTED = [
+    (re.compile(r"\b(safest|safer|unsafe|most\s+dangerous|least\s+dangerous|dangerous)\b", re.IGNORECASE),
+     ("calls an area or time safe/dangerous; say what was measured (reported complaints, per "
+     "100,000 residents where rates were computed)")),
+    (re.compile(r"(?<!not\s)(?<!never\s)\b(is|are|it's|feels?|seems?)\s+(very\s+|quite\s+|relatively\s+)?safe\b",
+                re.IGNORECASE),
+     "calls an area or time safe"),
+    (re.compile(r"\b(probability|chances?)\s+of\s+(being|becoming|getting)\b|\blikely\s+to\s+be\s+"
+                r"(a\s+)?victim|\brisk\s+of\s+(being|becoming)\b", re.IGNORECASE),
+     "states a probability of victimisation, which reported counts cannot give"),
+    (re.compile(r"\b(your|you'?ll|you\s+will|you\s+are)\b.{0,40}\b(risk|victim|robbed|attacked|safe)\b",
+                re.IGNORECASE),
+     "gives individual risk advice"),
+    (re.compile(r"\b(caused\s+by|driven\s+by|because\s+of|as\s+a\s+result\s+of|is\s+responsible\s+"
+                r"for|leads?\s+to\s+(more|fewer|less|higher|lower))\b", re.IGNORECASE),
+     "makes a causal claim the data cannot support"),
+    # Spanish
+    (re.compile(r"\b(m[aá]s\s+segur[oa]s?|menos\s+segur[oa]s?|insegur[oa]s?|peligros[oa]s?|"
+                r"(es|son|est[aá]n?)\s+(muy\s+|bastante\s+)?segur[oa]s?)\b", re.IGNORECASE),
+     "calls an area or time safe/dangerous (Spanish); say what was measured"),
+    (re.compile(r"\b(probabilidad(es)?|riesgo)\s+de\s+(ser|sufrir)\b", re.IGNORECASE),
+     "states a probability of victimisation (Spanish)"),
+    (re.compile(r"\b(debido\s+a|a\s+causa\s+de|causad[oa]s?\s+por|provocad[oa]s?\s+por|"
+                r"como\s+resultado\s+de)\b", re.IGNORECASE),
+     "makes a causal claim the data cannot support (Spanish)"),
+    # Exact positions: two coordinates with 3+ decimals, or a coordinate next to its name.
+    (re.compile(r"-?\b\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}\b|"
+                r"\b(lat(itude)?|lon(gitude)?|lng)\s*[:=]?\s*-?\d{1,3}\.\d{3,}", re.IGNORECASE),
+     "gives exact coordinates"),
+]
+
+
+@dataclass
+class Evidence:
+    question: str
+    intent: str
+    dataset: str | None = None
+    data_version: str | None = None
+    entities: list[str] = field(default_factory=list)
+    period: str | None = None
+    query_language: str | None = None
+    query: str | None = None
+    params: dict = field(default_factory=dict)
+    columns: list[str] = field(default_factory=list)
+    rows: list[dict] = field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+    semantics: dict = field(default_factory=dict)
+    summary: dict = field(default_factory=dict)
+    caveats: list[str] = field(default_factory=list)
+    crime_types: list[str] = field(default_factory=list)
+    extra: dict = field(default_factory=dict)  # visit lookups, forecast coverage, ...
+
+    def for_prompt(self, max_rows: int) -> str:
+        shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
+        packet = {
+            "dataset": self.dataset, "data_version": self.data_version,
+            "entities": self.entities, "period": self.period,
+            "query": {"query_id": claim_rules.query_id(self.query, self.params),
+                      "language": self.query_language, "parameters": self.params},
+            "result": {"columns": self.columns, "row_count": self.row_count,
+                       "truncated": self.truncated, "rows_shown": len(shown), "rows": shown},
+            "metric_semantics": self.semantics, "exact_summary": self.summary,
+            "caveats": self.caveats, **({"details": self.extra} if self.extra else {}),
+        }
+        return json.dumps(packet, default=str, ensure_ascii=False)
+
+    def text_blob(self) -> str:
+        """Everything a number in the answer may legitimately come from."""
+        return " ".join([
+            self.question, self.period or "", self.data_version or "", " ".join(self.entities),
+            json.dumps(self.params, default=str), json.dumps(self.rows, default=str),
+            json.dumps(self.summary, default=str), " ".join(self.caveats),
+            json.dumps(self.extra, default=str),
+        ])
+
+
+def _types_in(text: str) -> set[str]:
+    low = text.lower()
+    found: set[str] = set()
+    for word in sorted(CRIME_TYPE_WORDS, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(word)}", low):
+            low = re.sub(rf"\b{re.escape(word)}\w*", " ", low)
+            found |= set(CRIME_TYPE_WORDS[word])
+    return found
+
+
+def validate_answer(answer: str, ev: Evidence, claims: list | None = None
+                    ) -> tuple[list[str], list[claim_rules.Checked]]:
+    """(violations, validated claims). An empty violation list means the answer may be shown."""
+    problems: list[str] = []
+    table = claim_rules.Table.from_evidence(ev)
+    checked, claim_problems = claim_rules.check_claims(table, claims)
+    problems += claim_problems
+    problems += claim_rules.bind_text(answer, checked, ev, table)
+    for rx, why in _UNSUPPORTED:
+        m = rx.search(answer)
+        if m:
+            problems.append(f"'{m.group(0)}': {why}")
+    blob = ev.text_blob()
+    for borough in _BOROUGHS:
+        if re.search(rf"\b{borough}\b", answer) and borough not in blob:
+            problems.append(f"mentions {borough}, which is not part of this question or result")
+    mentioned = _types_in(answer)
+    if mentioned and ev.crime_types:
+        evidence_types = _types_in(blob) | set(ev.crime_types)
+        extra = sorted(mentioned - evidence_types)
+        if extra:
+            problems.append("mentions crime types the question and result don't cover: "
+                            + ", ".join(extra))
+    return problems, checked
+
+
+def validate(answer: str, ev: Evidence, claims: list | None = None) -> list[str]:
+    """Violations of the evidence contract (empty list = valid)."""
+    return validate_answer(answer, ev, claims)[0]
+
+
+def _fmt(v) -> str:
+    if isinstance(v, bool) or v is None:
+        return str(v)
+    if isinstance(v, int) or (isinstance(v, float) and v.is_integer()):
+        return f"{int(v):,}"
+    if isinstance(v, float):
+        return f"{v:,.2f}".rstrip("0").rstrip(".")
+    return str(v)
+
+
+def cell_claim(ev: Evidence, i: int, column: str) -> dict:
+    """The claim for one result cell, as code (not the model) would write it."""
+    row = ev.rows[i]
+    kinds = {c: ((ev.semantics.get("columns", {}).get(c) or {}).get("kind", "non_additive"))
+             for c in ev.columns}
+    unit = claim_rules.column_unit(column, kinds.get(column, "non_additive"))
+    role = claim_rules.forecast_role(column)
+    claim: dict = {"claim_type": "metric_value", "metric": column, "value": row.get(column),
+                   "unit": unit if unit != "ratio" else "percent",
+                   "dimensions": {c: row[c] for c in ev.columns
+                                  if kinds.get(c) == "dimension" and row.get(c) is not None},
+                   "evidence": {"query_id": claim_rules.query_id(ev.query, ev.params),
+                                "row_id": f"r{i}", "column": column}}
+    if role in ("lower", "upper") or (role == "prediction" and ev.dataset == "forecast"):
+        claim |= {"claim_type": "forecast", "bound": role}
+    elif kinds.get(column) == "ratio" and unit != "percent":
+        claim["claim_type"] = "rate"
+    elif "change" in column:
+        claim["claim_type"] = "change"
+    elif kinds.get(column) == "ratio":
+        claim["claim_type"] = "share"
+    return claim
+
+
+def _metric_cols(ev: Evidence) -> list[str]:
+    return [c for c in ev.columns
+            if (ev.semantics.get("columns", {}).get(c, {}) or {}).get("kind") != "dimension"]
+
+
+def data_only_claims(ev: Evidence) -> list[dict]:
+    """Claims for every figure `data_only_answer` quotes (so it passes the same validator)."""
+    return [cell_claim(ev, i, c) for i in range(min(5, len(ev.rows))) for c in _metric_cols(ev)
+            if isinstance(ev.rows[i].get(c), int | float)
+            and not isinstance(ev.rows[i].get(c), bool)]
+
+
+def data_only_answer(ev: Evidence) -> str:
+    """A short, code-built answer used when the written answer fails validation."""
+    head = []
+    if ev.period:
+        head.append(f"Period: {ev.period}")
+    if ev.entities:
+        head.append("Area: " + "; ".join(ev.entities))
+    if ev.crime_types:
+        head.append("Crime types: " + ", ".join(ev.crime_types))
+    lines = [("Here are the figures from the data (a written summary could not be verified, so "
+             "only the exact results are shown).")]
+    if head:
+        lines.append(" · ".join(head) + ".")
+    if not ev.rows:
+        lines.append("No records matched this question.")
+        return "\n\n".join(lines)
+    metric_cols = _metric_cols(ev)
+    dim_cols = [c for c in ev.columns if c not in metric_cols]
+    for r in ev.rows[:5]:
+        label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
+        values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
+        lines.append(f"- {label + ' — ' if label else ''}{values}")
+    if ev.row_count > 5:
+        lines.append(f"({ev.row_count:,} rows in total; see the table.)")
+    if ev.truncated:
+        lines.append("The result was capped, so the table is not the complete result.")
+    lines += [f"Note: {c}" for c in ev.caveats[:2]]
+    return "\n".join(lines)

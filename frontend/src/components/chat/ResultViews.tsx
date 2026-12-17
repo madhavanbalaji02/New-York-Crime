@@ -5,7 +5,7 @@ import type { QueryInfo, TableData } from '../../chat/types'
 
 const LANGUAGE_LABEL: Record<QueryInfo['language'], string> = {
   cypher: 'Cypher (crime graph, last five years)',
-  sql: 'SQL (full history since 2001)',
+  sql: 'SQL (full history since 2006)',
   forecast: 'Forecast lookup',
 }
 

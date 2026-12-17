@@ -23,7 +23,7 @@ async def profile(
     lon: float = Query(ge=-180, le=180),
     session: AsyncSession = Depends(get_async_db),
 ) -> PlaceProfile:
-    """Safety profile of the neighborhood around a point."""
+    """Reported-crime profile of the neighborhood around a point."""
     if not place_service.in_nyc(lat, lon):
         raise HTTPException(422, "That point is outside New York City.")
     return await place_service.get_profile(session, lat, lon)

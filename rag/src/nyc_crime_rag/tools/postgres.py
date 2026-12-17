@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import decimal
 import logging
+import re
 from contextlib import asynccontextmanager
 
 from psycopg import AsyncConnection
@@ -74,6 +75,27 @@ async def fetch(conn: AsyncConnection, sql: str, params=None, max_rows: int | No
     truncated = len(rows) > max_rows
     rows = [{k: jsonable(v) for k, v in r.items()} for r in rows[:max_rows]]
     return columns, rows, truncated
+
+
+def render(sql: str, params: dict | None) -> str:
+    """The query with its parameters written in, for DISPLAY only (the "query" event and the
+    evidence packet). Execution always binds parameters; this text is never run."""
+    if not params:
+        return sql
+
+    def lit(v) -> str:
+        if isinstance(v, bool):
+            return "TRUE" if v else "FALSE"
+        if isinstance(v, int | float):
+            return repr(v)
+        if isinstance(v, list | tuple):
+            return "ARRAY[" + ", ".join(lit(x) for x in v) + "]"
+        if isinstance(v, dt.date):
+            return f"DATE '{v.isoformat()}'"
+        return "'" + str(v).replace("'", "''") + "'"
+
+    return re.sub(r"%\((\w+)\)s", lambda m: lit(params[m.group(1)]) if m.group(1) in params
+                  else m.group(0), sql)
 
 
 # ── SQL agent support (sql_chatbot's fetchSchema + EXPLAIN validation) ──────────────────

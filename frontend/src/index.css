@@ -2331,6 +2331,12 @@ tr.is-selected:hover td {
   font-size: 14px;
 }
 
+.msg-resolved {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
 .dot-pulse {
   width: 8px;
   height: 8px;

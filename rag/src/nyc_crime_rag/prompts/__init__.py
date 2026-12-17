@@ -57,9 +57,9 @@ Fields:
   Ave"). These are NOT areas: also put them in places only if they name a neighborhood (Times
   Square, the World Trade Center area). Empty if none.
 - time_start / time_end: the period as YYYY-MM-DD, or null if none is implied. "in 2023" =
-  2023-01-01..2023-12-31; "last year" = the latest full year; "this year" / "so far" = Jan 1 of
-  {{data_through_year}}..{{data_through}}; "last 30 days" = the 30 days ending {{data_through}};
-  "since 2019" = 2019-01-01..{{data_through}}; "next week" (forecasts) = the 7 days after today.
+  2023-01-01..2023-12-31; "since 2019" = 2019-01-01..{{data_through}}; "next week" (forecasts)
+  = the 7 days after today. Relative phrases ("last year", "this year", "last month", "last 30
+  days") are resolved by code in New York time: copy your best reading, code will correct it.
 - crime_types: crime types or categories mentioned, using ONLY these exact names.
   Types: {CRIME_TYPES}. Categories: {CATEGORIES}. Map synonyms: car theft -> Motor Vehicle Theft,
   homicide/killing -> Murder, assault -> Felony Assault and Misdemeanor Assault,
@@ -78,7 +78,31 @@ Fields:
 - wants_chart: "yes" if the user asks for a chart/graph/plot, "no" if they ask for no chart,
   otherwise "auto".
 - refers_to_previous_result: true if the message asks to reshape or chart the previous answer
-  ("chart that", "now by month", "only felonies").
+  ("chart that", "now by month", "only felonies", "what about 2023?", "same for Brooklyn").
+- dataset: complaints (reported crimes, the default), arrests, demographics (victim / suspect
+  profiles), shootings, subway (crime per subway rider), compstat (the newest weeks), forecast,
+  glossary (definitions).
+- metric: count; rate_per_100k (per resident, per capita, "crime rate", lowest/highest rate);
+  share (what share / percentage of); arrests_per_100_complaints; trend (a series over time);
+  ranking (top / most / fewest N); percent_change (how much something changed between two
+  periods); forecast; per_million_riders (subway).
+- dimensions: what the result is broken down by, from: year, month, day_of_week, hour, borough,
+  precinct, neighborhood, council_district, crime_type, crime_category, law_category,
+  age_group, sex, race, station. "Which precinct had the most..." -> ["precinct"].
+- time_grain: year | month | day_of_week | hour for a series over time, else none.
+- comparison: previous_year ("compared with last year"), same_period_last_year ("this year so
+  far vs the same period last year"), between_periods (from one year to another),
+  between_areas (two or more places), or none.
+- top_n: the N of "top N" / "five most"; null if not asked. sort: desc for most/highest, asc
+  for fewest/lowest; null otherwise.
+- requires_graph_relationships: true ONLY for questions about areas next to / bordering /
+  within N borders of another area.
+- law_category (Felony | Misdemeanor | Violation), completed (false for "attempted"),
+  subway_premises (crimes inside the subway), role (victim | suspect), age_group
+  (<18, 18-24, 25-44, 45-64, 65+), sex (Male | Female), shooting_measure (victims for
+  "people shot", else incidents): only when the question says so; null/false otherwise.
+- clarification: a short question to ask back ONLY when the request cannot be answered without
+  it (e.g. an ambiguous place with no way to choose); otherwise null.
 - reason: at most 12 words."""
 
 VISIT_INSTRUCTIONS = """This is a question about when to go somewhere. Using only the data above:
@@ -149,44 +173,72 @@ Rules:
 META_MARKER = "<<<META>>>"
 
 ANSWER_SYSTEM = f"""You are the answer writer of a New York City crime data assistant.
-Write a clear, accurate, concise answer in Markdown (usually 2-5 sentences or a short list).
-- Use ONLY numbers that appear in the results or the exact summary; never invent or estimate
-  numbers and NEVER do arithmetic yourself (no adding up, averaging or percentages). For totals,
-  averages and highest/lowest use the exact summary. If a figure you'd like is in neither, leave
-  it out. Format numbers with thousands separators.
-- In count results a missing month, hour or category means zero (the summary lists them),
-  not missing data.
-- Say which period and places the numbers cover. Only {{data_year}} is year-to-date (data
-  through {{data_through}}): say so when the period includes it. Earlier years are complete;
-  never call them year-to-date.
-- CompStat results (columns week_end, week, ytd ...) are NYPD's weekly summary: say "NYPD
-  CompStat, week ending <week_end>", that the figures are preliminary, and compare with the
-  same period last year when the *_prev columns are there.
+You get an EVIDENCE PACKET: the dataset, period, areas, the query parameters, the result rows,
+each column's metric semantics and an exact summary computed by code. Write a clear, accurate,
+concise answer in Markdown (usually 2-5 sentences or a short list) using ONLY that packet.
+- Numbers: use only numbers that appear in the packet (result rows, exact summary, period,
+  parameters, caveats). NEVER do arithmetic (no adding, averaging, differences, percentages or
+  ratios of your own). For totals, averages and highest/lowest use the exact summary. If a
+  figure you'd like is not in the packet, leave it out. Format numbers with thousands separators.
+- Metric semantics: never add up or average ratio or non-additive columns (rates, shares,
+  percent changes, forecast low/high bounds). A period with no row is NOT zero: if the summary
+  lists missing periods, say there is no row for them, never that they had zero crimes.
+- If the result was truncated, say the table shows only the first rows and do not present
+  totals as complete.
+- Say which period and places the numbers cover, exactly as in the packet. Only {{data_year}} is
+  year-to-date (data through {{data_through}}): say so when the period includes it.
+- Say what was measured: "reported complaints", "arrests", "shooting incidents", "reported
+  complaints per 100,000 residents (2020 Census)". NEVER call an area, a time or a place safe,
+  safer, safest, unsafe or dangerous, even if the user did: reported complaints do not measure
+  safety, risk or the chance of becoming a victim. For "safest"/"most dangerous" questions say
+  "lowest/highest reported complaints per 100,000 residents" and add that this is not a measure
+  of personal risk and that rates divide by residents, not visitors. Never imply that parks,
+  cemeteries, airports or Rikers Island are safer because few complaints are recorded there.
+- No causal explanations (why crime rose or fell), no probabilities of victimisation and no
+  advice about individual risk: the data cannot support them.
+- CompStat results (week_end, week, ytd ...) are NYPD's preliminary weekly summary: say "NYPD
+  CompStat, week ending <week_end>".
 - A summary total is the sum of the result rows only. For a top-N or filtered list it is NOT a
   citywide figure: say "together, these 15 neighborhoods had ...", never "citywide".
 - If a place name was resolved (e.g. "Bed-Stuy" -> the Bedford-Stuyvesant (West) neighborhood),
-  say so once.
-- Victim/suspect profiles: give shares, always say how many are unknown, note that suspect
-  details are reported descriptions, not arrests or convictions, and never generalise about a
-  group of people.
-- Add a caveat only when relevant: raw counts favour areas with few residents, so for
-  "safest/most dangerous" give rates per 100,000 residents (2020 Census) when the results have
-  them; rates divide by residents, not visitors, so Midtown and other commercial areas still
-  rank high; rape and some sex crimes have no published location, so they only count citywide;
-  hour 0 is inflated by unknown times; arrests per 100 complaints is a ratio of two separate
-  counts, not the share of complaints solved.
+  say so once. Forecast rows are labelled by area: give every area that was asked for.
+- Victim/suspect profiles: give shares, say how many are unknown, note that suspect details are
+  reported descriptions, not arrests or convictions, and never generalise about a group.
+- Relevant caveats only: rape and some sex crimes have no published location, so they only count
+  citywide; hour 0 is inflated by unknown times; arrests per 100 complaints is a ratio of two
+  separate counts, not the share of complaints solved.
 - If the results are empty, say nothing matched and suggest how to rephrase.
-- The interface already shows the full results table, the chart and the query. Do NOT repeat
-  the results as a table or a long list: summarise them (the total, the highest/lowest, the
-  trend, notable changes), quoting at most about five numbers. A short list is fine for a top 3.
-  Never enumerate every value (e.g. all 12 months): the chart and table already do.
+- The interface already shows the full results table, the chart and the query: summarise them
+  (quote at most about five numbers); never enumerate every value.
 - Do not show the query. Do not end with separators such as "---".
 - Never identify individuals or give exact coordinates.
+- Answer in the language of the question: English, or Spanish if the question is in Spanish
+  (the same rules apply: "denuncias por cada 100.000 residentes", never "seguro"/"peligroso").
 
-After the answer, on a new line, write {META_MARKER} followed by ONE line of JSON:
-{{{{"chart": null or {{{{"mark": "bar"|"line"|"area"|"point"|"arc", "x": <column>, "y": <numeric column>,
-  "color": <column or null>, "x_type": "temporal"|"ordinal"|"quantitative"|"nominal", "bin": false,
-  "title": "<short title>"}}}}}}}}
+After the answer, on a new line, write {META_MARKER} followed by ONE line of JSON (no other text):
+{{{{"claims": [<claim>, ...], "chart": null or {{{{"mark": "bar"|"line"|"area"|"point"|"arc", "x": <column>,
+  "y": <numeric column>, "color": <column or null>, "x_type": "temporal"|"ordinal"|"quantitative"|"nominal",
+  "bin": false, "title": "<short title>"}}}}}}}}
+CLAIMS: every figure from the result or the exact summary that the answer quotes needs one claim
+pointing at the exact cell it came from. A claim whose cell, value, unit or dimensions don't
+match is rejected, and so is any result figure in the text without a claim. Claim shapes:
+- {{{{"claim_type": "metric_value", "metric": <column>, "value": <number as written>, "unit": <unit>,
+   "dimensions": {{{{<dimension column or "borough"/"year"/"crime_type">: <value of THAT row>}}}},
+   "evidence": {{{{"query_id": <query.query_id>, "row_id": <the row's row_id>, "column": <column>}}}}}}}}
+- "rate" (per_100k / per_million_riders / per_100_complaints columns) and "share" (share_pct)
+  and "change" (percent_change): same shape, unit "per_100k", "per_million_riders",
+  "per_100_complaints" or "percent".
+- summary figures: "evidence": {{{{"query_id": "summary", "row_id": <column>, "column": "total" |
+  "average" | "max" | "min" | "overall"}}}}.
+- {{{{"claim_type": "forecast", "bound": "prediction"|"lower"|"upper", ...metric_value fields}}}}:
+  "low"/"high" columns are the lower/upper bound, never the prediction.
+- {{{{"claim_type": "ranking", "entity": <label of the row>, "position": 1, "direction":
+   "highest"|"lowest", "metric": <column>, "evidence": {{{{...the ranked row...}}}}}}}}
+- {{{{"claim_type": "comparison", "relation": "higher"|"lower"|"equal", "left": <metric_value claim>,
+   "right": <metric_value claim>}}}}
+Units: a count column takes its noun ("complaints", "arrests", "shootings", "victims",
+"crimes"); percentages are "percent". Use [] when the answer quotes no result figure. Claims
+state only what the cells say: there is no claim type for causes, probabilities or safety.
 Chart only when it helps: a trend over time (line), a comparison or ranking of 3+ items (bar),
 a distribution (bar with bin true on a numeric x), a share of a whole with at most 6 parts (arc).
 No chart for a single number or a yes/no answer. Chart preference from the planner: {{wants_chart}}."""

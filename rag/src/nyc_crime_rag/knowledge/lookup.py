@@ -85,15 +85,43 @@ def direct_reference(place: str) -> tuple[str, str, dict] | None:
         return ("Neighborhood",
                 "MATCH (a:Neighborhood {id: $id}) RETURN a.id AS id, a.name AS name",
                 {"id": m.group(1).upper()})
-    borough = BOROUGHS.get(re.sub(r"\s+", " ", place.strip().lower().rstrip(".")))
+    from nyc_crime_rag.resolve import borough as fuzzy_borough
+
+    borough = BOROUGHS.get(re.sub(r"\s+", " ", place.strip().lower().rstrip("."))) or \
+        fuzzy_borough(place)
     if borough:
         return ("Borough", "MATCH (a:Borough {name: $name}) RETURN a.name AS id, a.name AS name",
                 {"name": borough})
     return None
 
 
-def rank(rows: list[dict]) -> dict:
-    """Full-text rows (score-ordered) -> {"primary", "candidates"} as described above."""
+# Two neighborhoods whose scores are this close both plausibly match what was typed.
+AMBIGUOUS_RATIO = 0.85
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def ambiguous_names(rows: list[dict], place: str | None) -> list[str]:
+    """Neighborhoods that match the typed name about equally well, when the name does not
+    single one out ("Midtown", "Bed-Stuy": East or West?). Empty when it is unambiguous."""
+    if not place:
+        return []
+    hoods = [r for r in rows if r["label"] == "Neighborhood"]
+    if len(hoods) < 2:
+        return []
+    typed = _norm_name(place)
+    if any(_norm_name(r["name"]) == typed for r in hoods):
+        return []  # typed exactly: "Jamaica" is the neighborhood called Jamaica
+    top = hoods[0]["score"]
+    near = list(dict.fromkeys(r["name"] for r in hoods if r["score"] >= AMBIGUOUS_RATIO * top))
+    return near[:4] if len(near) >= 2 else []
+
+
+def rank(rows: list[dict], place: str | None = None) -> dict:
+    """Full-text rows (score-ordered) -> {"primary", "candidates", "ambiguous"} as described
+    above; "ambiguous" lists near-tied neighborhoods the typed name does not single out."""
     best: dict[str, dict] = {}
     for r in rows:  # the first row per label is its best
         best.setdefault(r["label"], _match(r["label"], r["id"], r["name"], r["score"]))
@@ -106,7 +134,11 @@ def rank(rows: list[dict]) -> dict:
          if lbl in best and best[lbl]["score"] >= MIN_RELATIVE_SCORE * top),
         candidates[0],
     )
-    return {"primary": primary, "candidates": candidates}
+    out = {"primary": primary, "candidates": candidates}
+    near = ambiguous_names(rows, place)
+    if near and primary["label"] == "Neighborhood":
+        out["ambiguous"] = near
+    return out
 
 
 def _direct_result(label: str, rows: list[dict]) -> dict:
@@ -122,7 +154,7 @@ def resolve_place(driver, place: str) -> dict:
     if direct:
         label, query, params = direct
         return _direct_result(label, read(driver, query, **params))
-    return rank(read(driver, FULLTEXT_QUERY, index=NAME_INDEX, q=lucene_query(place)))
+    return rank(read(driver, FULLTEXT_QUERY, index=NAME_INDEX, q=lucene_query(place)), place)
 
 
 async def aresolve_place(
@@ -133,7 +165,8 @@ async def aresolve_place(
     if direct:
         label, query, params = direct
         return _direct_result(label, await run(query, params))
-    return rank(await run(FULLTEXT_QUERY, {"index": NAME_INDEX, "q": lucene_query(place)}))
+    return rank(await run(FULLTEXT_QUERY, {"index": NAME_INDEX, "q": lucene_query(place)}),
+                place)
 
 
 def _match(label: str, area_id: int | str, name: str, score: float) -> dict:

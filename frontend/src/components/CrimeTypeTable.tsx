@@ -85,7 +85,6 @@ export function CrimeTypeTable({
                   <th className="num">Predicted</th>
                   <th className="num">Likely range</th>
                   <th>Top crime types</th>
-                  <th className="num">Safety score</th>
                 </tr>
               )}
             </thead>
@@ -111,9 +110,6 @@ export function CrimeTypeTable({
                         .filter((t): t is string => Boolean(t))
                         .map(titleCase)
                         .join(', ')}
-                    </td>
-                    <td className="num">
-                      {item.safety_score === null ? '—' : Math.round(item.safety_score)}
                     </td>
                   </tr>
                 ),
