@@ -5,7 +5,10 @@ places, crime types, filters. Everything after that is code:
 
 * `normalize()` corrects the planner with keyword rules that must never depend on a model
   (per-capita and "safest" questions are rates; shootings have their own dataset; adjacency
-  needs the graph).
+  needs the graph). Measure, comparison and ranking are separate fields that compose: "the
+  lowest rates in 2024 and the percent change from 2023" keeps `metric=rate_per_100k` and
+  records the comparison (`comparison`, `include_percent_change`) and the ranking
+  (`top_n`, `sort`, `ranking_period`) beside it, instead of overwriting the measure.
 * `route()` picks the specialist from the plan's fields, not from the model's opinion:
   PostgreSQL by default, Neo4j only for genuine graph relationships, forecasts and
   definitions by intent.
@@ -35,6 +38,12 @@ Comparison = Literal["none", "previous_year", "same_period_last_year", "between_
                      "between_areas"]
 
 CATEGORIES = ("Property", "Violent", "Weapons", "Drug", "Sex offense", "Public order", "Other")
+# Areas with fewer residents than this never get a per-resident rate (parks, cemeteries,
+# airports); a question may ask for a higher floor, never a lower one.
+MIN_RATE_POPULATION = 1000
+# Measures a period comparison must not replace with the count-change metric.
+KEPT_UNDER_COMPARISON = ("rate_per_100k", "share", "arrests_per_100_complaints",
+                         "per_million_riders")
 AREA_DIMENSIONS = ("borough", "precinct", "neighborhood", "council_district")
 PERIOD_DIMENSIONS = ("year", "month", "day_of_week", "hour")
 
@@ -61,6 +70,26 @@ class SemanticFields(BaseModel):
     clarification: str | None = None
 
 
+class DerivedFields(BaseModel):
+    """Fields only `normalize()` sets, from the words of the question (never the planner).
+
+    They let one plan carry a measure, a period comparison and a ranking at the same time.
+    """
+
+    # Report the percent change between the two compared periods, of the primary measure
+    # (counts, or rates when metric=rate_per_100k).
+    include_percent_change: bool = False
+    # The year whose values order a ranking over two compared periods (default: the later).
+    ranking_period: int | None = None
+    # Rate rankings: the smallest residential population an area needs (never below 1,000),
+    # and residential areas only (no parks, cemeteries, airports or Rikers Island).
+    min_population: int | None = None
+    residential_only: bool = False
+
+
+DERIVED_DEFAULTS = DerivedFields().model_dump()
+
+
 # ── keyword rules (never left to the model) ─────────────────────────────────────────────
 
 _RATE = re.compile(r"\b(per\s*capita|per\s+(100,?000|100k|resident|person|head)|crime\s+rate|"
@@ -83,6 +112,14 @@ _PCT_CHANGE = re.compile(r"\b(percent(age)?\s+change|by\s+what\s+percent|how\s+m
                          re.IGNORECASE)
 _SAME_PERIOD = re.compile(r"\b(same\s+period\s+last\s+year|this\s+year\s+(compared|vs\.?|versus)|"
                           r"up\s+or\s+down\s+this\s+year|year[\s-]to[\s-]date)", re.IGNORECASE)
+_RANK_YEAR = re.compile(r"\b(rank|ranked|ranking|order|ordered|sort|sorted)\b[^.?!]{0,40}?"
+                        r"\bby\s+(the\s+|their\s+|its\s+)?((19|20)\d{2})\b", re.IGNORECASE)
+_MIN_RESIDENTS = re.compile(r"\b(fewer|less)\s+than\s+(\d{1,3}(,\d{3})+|\d+)\s+"
+                            r"(residents|people|inhabitants)\b", re.IGNORECASE)
+_WHICH_AREAS = re.compile(r"\b(which|what)\s+(\w+\s+){0,3}?(neighbou?rhoods?|precincts?|"
+                          r"boroughs?|council\s+districts?)\b", re.IGNORECASE)
+_AREA_WORD = {"neighborhood": "neighborhood", "neighbourhood": "neighborhood",
+              "precinct": "precinct", "borough": "borough", "council": "council_district"}
 _SUBWAY_RIDERS = re.compile(r"\bper\s+(million\s+)?riders?\b|\bridership\b", re.IGNORECASE)
 _ARREST_RATE = re.compile(r"\barrests?\s+(rate|per\s+(100\s+)?complaints?)|\barrest\s+rate",
                           re.IGNORECASE)
@@ -102,7 +139,7 @@ def mentions_safety(text: str) -> bool:
 
 def normalize(plan: dict, message: str) -> dict:
     """Deterministic corrections of the planner's semantic fields (returns a new dict)."""
-    p = dict(plan)
+    p = {**DERIVED_DEFAULTS, **plan}
     text = f"{message}\n{p.get('standalone_question', '')}"
     intent = p.get("intent")
     if intent == "forecast":
@@ -139,13 +176,71 @@ def normalize(plan: dict, message: str) -> dict:
         p["requires_graph_relationships"] = True
     if _SAME_PERIOD.search(text):
         p["comparison"] = "same_period_last_year"
-    elif _PCT_CHANGE.search(text):
-        p["metric"] = "percent_change"
+    elif _PCT_CHANGE.search(text) or p.get("metric") == "percent_change":
+        # A change is a comparison of the measure, not a measure of its own: a rate, share or
+        # ratio question keeps its measure ("the percentage change in the rate"); only a count
+        # question uses the count-change metric. (The compiler compares rates; for the others
+        # it declines, so the guarded fallback answers instead of a count change.)
+        p["include_percent_change"] = True
+        if p.get("metric") not in KEPT_UNDER_COMPARISON:
+            p["metric"] = "percent_change"
         if p.get("comparison") in (None, "none"):
             p["comparison"] = "between_periods"
     if p.get("time_grain") not in (None, "none") and p["time_grain"] not in p.get("dimensions", []):
         p["dimensions"] = [p["time_grain"], *p.get("dimensions", [])]
+    _area_dimension(p, text)
+    _rate_population(p, text)
+    p["ranking_period"] = _ranking_period(p, text)
     return p
+
+
+def _area_dimension(p: dict, text: str) -> None:
+    """"Which five neighborhoods ..." is a question about neighborhood rows, even when the
+    planner leaves out the dimension: without it the answer would be one citywide total."""
+    if p.get("places") or any(d in AREA_DIMENSIONS for d in p.get("dimensions") or []):
+        return
+    if not (p.get("top_n") or p.get("sort") or p.get("metric") in ("ranking", "rate_per_100k")):
+        return
+    m = _WHICH_AREAS.search(text)
+    if m:
+        word = m.group(3).lower().split()[0].rstrip("s")
+        p["dimensions"] = [*(p.get("dimensions") or []), _AREA_WORD[word]]
+
+
+def _rate_population(p: dict, text: str) -> None:
+    if p.get("metric") != "rate_per_100k":
+        p["min_population"], p["residential_only"] = None, False
+        return
+    floor = MIN_RATE_POPULATION
+    m = _MIN_RESIDENTS.search(text)
+    if m:
+        floor = max(floor, int(m.group(2).replace(",", "")))
+    p["min_population"], p["residential_only"] = floor, True
+
+
+def compares_periods(plan: dict) -> bool:
+    """The plan asks for two periods side by side (and the compiler must return both)."""
+    return (plan.get("comparison") in ("previous_year", "same_period_last_year")
+            or plan.get("metric") == "percent_change"
+            or bool(plan.get("include_percent_change")))
+
+
+def _ranking_period(p: dict, text: str) -> int | None:
+    """The year that orders a ranking over two compared periods: the one the question names
+    ("rank them by the 2024 rate"), otherwise the later period."""
+    ranks = p.get("top_n") or p.get("sort") or p.get("metric") in ("ranking", "rate_per_100k")
+    if not (compares_periods(p) and ranks and p.get("time_end")):
+        return None
+    try:
+        first, last = int(str(p.get("time_start") or p["time_end"])[:4]), int(p["time_end"][:4])
+    except ValueError:
+        return None
+    if first == last:  # one year compared with the year before it
+        first -= 1
+    m = _RANK_YEAR.search(text)
+    if m and first <= int(m.group(3)) <= last:
+        return int(m.group(3))
+    return last
 
 
 # ── routing ─────────────────────────────────────────────────────────────────────────────

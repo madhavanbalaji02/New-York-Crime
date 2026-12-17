@@ -10,7 +10,9 @@ fixed New York date (2026-12-08):
              `planner` fields) -> normalization, resolution and validation -> the real route
              node (place lookup replaced by the case's `places`) -> the SQL compiler; checks the
              route, metric, direction, period, crime types, places, clarification and that every
-             value is a bound parameter in a read-only query
+             value is a bound parameter in a read-only query; and the result's shape: its exact
+             output columns, the column a ranking is ordered by, and the values bound to its
+             LIMIT and population floor (`columns`, `order_by`, `sql_bound`)
     answer   a candidate answer and its structured claims against an evidence packet -> the
              claim validator; checks acceptance or the kinds of problems found
     sql      a query the LLM SQL/Cypher writer might produce -> the read-only guards
@@ -40,7 +42,7 @@ import yaml
 
 from nyc_crime_rag import agent, resolve, semantic
 from nyc_crime_rag.claims import query_id
-from nyc_crime_rag.compiler import Clarify, Compiled, compile_plan
+from nyc_crime_rag.compiler import Clarify, Compiled, _output_columns, compile_plan
 from nyc_crime_rag.evidence import Evidence, validate_answer
 from nyc_crime_rag.knowledge.lookup import rank
 from nyc_crime_rag.metrics import ColumnSemantics, ResultSemantics, summarize
@@ -192,11 +194,22 @@ async def run_plan(case: dict) -> tuple[list[str], dict]:
         "compiled": ("sql" if isinstance(compiled, Compiled) else
                      "clarify" if isinstance(compiled, Clarify) else None),
         "resolved_event": any(e == "resolved" for e, _ in events),
+        "dimensions": plan.get("dimensions"),
+        "include_percent_change": plan.get("include_percent_change"),
+        "ranking_period": plan.get("ranking_period"),
+        "min_population": plan.get("min_population"),
+        "residential_only": plan.get("residential_only"),
     }
+    if isinstance(compiled, Compiled):
+        observed |= {"columns": _output_columns(compiled.sql),
+                     "order_by": compiled.semantics.order_by,
+                     "sql_bound": _bound_values(compiled)}
     failures = []
     exp = case.get("expect", {})
     for key in ("route", "metric", "sort", "top_n", "dataset", "comparison", "time_grain",
-                "period", "crime_types", "follow_up", "places", "compiled"):
+                "period", "crime_types", "follow_up", "places", "compiled", "dimensions",
+                "include_percent_change", "ranking_period", "min_population",
+                "residential_only", "columns", "order_by"):
         if key in exp and observed[key] != exp[key]:
             failures.append(f"{key}: expected {exp[key]!r}, got {observed[key]!r}")
     if "clarify" in exp:
@@ -217,7 +230,22 @@ async def run_plan(case: dict) -> tuple[list[str], dict]:
         for s in exp.get("sql_excludes", []):
             if s in compiled.sql:
                 failures.append(f"SQL contains {s!r}")
+        for k, v in (exp.get("sql_bound") or {}).items():
+            if observed["sql_bound"].get(k) != v:
+                failures.append(f"{k} should be bound to {v!r}, got "
+                                f"{observed['sql_bound'].get(k)!r}")
     return failures, observed
+
+
+def _bound_values(compiled: Compiled) -> dict:
+    """The values bound to the query's LIMIT and population floor (never literals)."""
+    out = {}
+    for key, rx in (("limit", r"LIMIT %\((\w+)\)s\s*$"),
+                    ("population_floor", r"population >= %\((\w+)\)s")):
+        m = re.search(rx, compiled.sql)
+        if m:
+            out[key] = compiled.params.get(m.group(1))
+    return out
 
 
 def _sql_safety(compiled: Compiled, plan: dict, places: list[dict]) -> list[str]:

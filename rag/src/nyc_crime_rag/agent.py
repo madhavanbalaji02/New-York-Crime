@@ -22,7 +22,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
-from nyc_crime_rag import answer_cache, llm, prompts, resolve, semantic
+from nyc_crime_rag import answer_cache, contract, llm, prompts, resolve, semantic
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import Clarify, Compiled, compile_plan
 from nyc_crime_rag.config import settings, today_ny, window_start
@@ -505,6 +505,14 @@ async def compiled_analyst(state: State) -> dict:
         log.warning("compiled query failed: %s", redact(exc))
         return {"language": "sql", "query": postgres.render(compiled.sql, compiled.params),
                 "attempts": 1, "error": "the query failed", "outcome": "query_error"}
+    problems = contract.violations(plan, columns, compiled.semantics, compiled.description)
+    if problems:
+        # The rows answer a different question than the plan asked: never write an answer
+        # from them (plan fields and column names only in the log, never the question).
+        log.error("compiled result does not have the shape the plan asks for: %s", problems)
+        return {"language": "sql", "query": postgres.render(compiled.sql, compiled.params),
+                "attempts": 1, "error": "the result did not match the question",
+                "outcome": "query_error"}
     got = await _retrieve(plan["standalone_question"], examples=0, glossary=2,
                           places=state.get("places", []))
     caveats = _dataset_caveats(plan, ctx)
@@ -525,6 +533,10 @@ def _dataset_caveats(plan: dict, ctx: dict) -> list[str]:
                    "workers; areas with under 1,000 residents and non-residential areas (parks, "
                    "cemeteries, airports, Rikers Island) are left out of rate rankings. A rate "
                    "is not a measure of personal risk.")
+    if plan.get("metric") == "rate_per_100k" and semantic.compares_periods(plan):
+        out.append("Both periods' rates use the same 2020 Census population. A percent change "
+                   "is left empty (not zero) when the earlier rate is zero or a period has no "
+                   "data.")
     if plan.get("dataset") == "shootings" and plan.get("shooting_measure") == "victims":
         out.append("Victim counts for shootings are published through 2024; later rows have no "
                    "victim figure (not zero).")

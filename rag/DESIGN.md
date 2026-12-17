@@ -132,6 +132,17 @@ rate", "safest" and "most dangerous" become a population-adjusted rate, "lowest/
 ascending, "adjacent/bordering" sets `requires_graph_relationships`, "same period last year" and
 "percent change" set the comparison.
 
+**Measure, comparison and ranking compose.** They are separate fields, and the comparison
+never overwrites the measure: "the lowest 2024 rates, with the 2023 rate and the percentage
+change" stays `metric=rate_per_100k` and adds `comparison=between_periods` and
+`include_percent_change=true`, with the ranking kept in `top_n`, `sort` and `ranking_period`
+(the year that orders the list: the one named, otherwise the later one). Only a count question
+uses the count-change metric `percent_change`. A share or ratio change keeps its measure too;
+the compiler declines it instead of answering with counts. These derived fields
+(`semantic.DerivedFields`: `include_percent_change`, `ranking_period`, `min_population` (never
+below 1,000) and `residential_only`) are set by code from the question, never by the planner.
+"Which N neighborhoods/precincts/..." adds the area dimension if the planner left it out.
+
 **Follow-ups** ("what about 2023?", "and robberies?", "same for Brooklyn", "by month") are
 merged into the **previous turn's stored plan** (`state.last.semantic`) by
 `semantic.merge_follow_up()`: only the fields the message changes are replaced, and when the
@@ -185,8 +196,28 @@ Off-topic and greeting questions get a short polite reply in node ③ with no da
   NTAs (parks, cemeteries, airports, Rikers Island) are excluded from rankings;
 - shares (target age group/sex, or by a dimension), period comparisons with percent change,
   arrests per 100 complaints, subway complaints per million riders, CompStat;
+- rates compared between periods: per area (each area's count, population and rate for both
+  periods, the percent change of the rate; ranked by the ranking period's rate, ties by name,
+  LIMIT after both periods are computed) or for one area. Both sides come from one shared helper
+  (`comparison_windows`, also used by count changes). An area with no rows in a period the data
+  covers is a real zero. A period outside the coverage is NULL. The percent change is NULL when
+  the earlier figure is zero or unknown. Rates are never summed or averaged;
 - several areas → one labelled block per area (`area` column), at most 6, else clarification;
 - periods clamped to 2006-01-01 … latest data; a period with no data → clarification.
+**Result-shape contract** (`contract.violations`). Evidence validation checks an answer
+against its rows, but it cannot notice rows that answer a smaller question. So every compiled
+query's output columns are checked against the plan before they are used:
+- each requested dimension is present;
+- a rate has population and rate columns;
+- a comparison has both period labels, each period's measure (prefixed `earlier_`/`later_`)
+  and the percent change;
+- an area ranking declares an order column that is in the output;
+- column names are unique.
+
+A violation makes the compiler decline the plan, which then goes to the guarded fallback. If
+the executed columns ever differ, the turn becomes a controlled `query_error` and no answer is
+written. A "which five neighborhoods" plan therefore can never be answered with citywide
+totals. The log records plan fields and column names only, never the question.
 Results are cached by (SQL, parameters, dataset version). A plan the compiler declines goes to
 `sql_analyst`, marked `llm_sql` (the long tail). The 45 original eval questions all compile;
 CI executes every compiled query on a scratch Postgres and compares it with the eval's

@@ -10,19 +10,35 @@ that keep parks, airports, cemeteries and Rikers Island out of rate rankings); s
 arrests per 100 complaints; percent change between periods; victim and suspect profiles;
 subway crime per million riders; the latest CompStat week. Anything else returns None and the
 agent falls back to the guarded LLM SQL writer.
+
+Measure, comparison and ranking compose: a rate plan with a period comparison compiles to both
+periods' counts and rates per area (or for one area), the percent change of the rate, ranked by
+the rate of the ranking period. Every compiled query is then checked against the plan
+(`contract.violations`): a result that lost a requested dimension or measure is declined, never
+answered as if it were what was asked.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass, field
 
 import sqlglot
 
+from nyc_crime_rag import contract
 from nyc_crime_rag.metrics import ColumnSemantics, ResultSemantics
-from nyc_crime_rag.semantic import AREA_DIMENSIONS, CATEGORIES, shift_year
+from nyc_crime_rag.semantic import (
+    AREA_DIMENSIONS,
+    CATEGORIES,
+    MIN_RATE_POPULATION,
+    compares_periods,
+    shift_year,
+)
 
 CITY_POPULATION_SQL = "(SELECT sum(population) FROM neighborhood_names)"
+DATA_START = dt.date(2006, 1, 1)
+log = logging.getLogger(__name__)
 MAX_AREAS = 6
 DEFAULT_TOP_N = 10
 
@@ -141,7 +157,7 @@ def _source(plan: dict) -> Source:
 def period(plan: dict, ctx: dict, default: str = "latest_full_year") -> tuple[dt.date, dt.date]:
     """The exact period the query covers (inclusive), clamped to the data."""
     through = dt.date.fromisoformat(str(ctx["data_through"]))
-    first = dt.date(2006, 1, 1)
+    first = DATA_START
     try:
         start = dt.date.fromisoformat(plan["time_start"]) if plan.get("time_start") else None
         end = dt.date.fromisoformat(plan["time_end"]) if plan.get("time_end") else None
@@ -277,6 +293,7 @@ def _count(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple
         direction = "ASC" if plan.get("sort") == "asc" else "DESC"
         sql += f" ORDER BY {src.value_name} {direction}, 1"
         sql += f" LIMIT {b.bind(int(plan.get('top_n') or DEFAULT_TOP_N))}"
+        sem.order_by = src.value_name
     elif parts:
         sql += " ORDER BY " + ", ".join(o for _, _, _, o in parts)
         # A single period dimension: generate the whole period domain so zeros are real rows.
@@ -318,9 +335,46 @@ def _population_scope(area: dict | None, b: _Builder) -> str:
     return f"(SELECT population FROM {table} WHERE {key} = {b.bind(value)})"
 
 
+@dataclass(frozen=True)
+class _Areas:
+    """The rows of an area-level rate: each area's key, name, 2020 Census population, kind."""
+
+    key_expr: str  # the incident column that holds the area key
+    pop_sql: str
+    every_area: bool  # pop_sql lists every area in scope, so an area without rows had none
+
+
+def _rate_areas(src: Source, dim: str, area: dict | None, b: _Builder) -> _Areas:
+    if dim == "borough":
+        key_expr = src.borough
+        table, key, name, kind, group = ("neighborhood_names", "borough", "borough",
+                                         "'residential'", " GROUP BY borough")
+        population = "sum(population)"
+    else:
+        table, key, name, kind = POPULATION[dim]
+        key_expr = {"precinct": src.precinct, "neighborhood": src.nta,
+                    "council_district": src.council}[dim]
+        kind, group, population = kind or "'residential'", "", "population"
+    if not key_expr:
+        raise _Unsupported(dim)
+    scope, every = "", area is None
+    if area and area["area_type"] == "borough":
+        # "neighborhoods in Brooklyn": every area of the borough, not only those with rows.
+        scope, every = f" WHERE borough = {b.bind(area['name'])}", True
+    pop_sql = (f"SELECT {key} AS key, {name} AS name, {population} AS population, "
+               f"{kind} AS kind FROM {table}{scope}{group}")
+    return _Areas(key_expr, pop_sql, every)
+
+
+def _population_floor(plan: dict, b: _Builder) -> str:
+    return b.bind(max(MIN_RATE_POPULATION, int(plan.get("min_population") or 0)))
+
+
 def _rate(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple[str, ResultSemantics]:
     if src.table not in ("crime_incidents", "arrests", "shooting_incidents"):
         raise _Unsupported("rate on " + src.table)
+    if compares_periods(plan):
+        return _rate_change(src, plan, b, start, end, area, ctx)
     rate_col = "per_100k_residents"
     area_dims = [d for d in plan.get("dimensions", []) if d in AREA_DIMENSIONS]
     sem = ResultSemantics({
@@ -337,34 +391,124 @@ def _rate(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple[
                f"round(100000.0 * c.{src.value_name} / NULLIF({pop}, 0), 1) AS {rate_col} FROM c")
         return sql, sem
     dim = area_dims[0]
-    if dim == "borough":
-        key_expr = src.borough
-        pop_sql = ("SELECT borough AS key, borough AS name, sum(population) AS population, "
-                   "'residential' AS kind FROM neighborhood_names GROUP BY borough")
-    else:
-        table, key, name, kind = POPULATION[dim]
-        key_expr = {"precinct": src.precinct, "neighborhood": src.nta,
-                    "council_district": src.council}[dim]
-        pop_sql = (f"SELECT {key} AS key, {name} AS name, population, "
-                   f"{kind or chr(39) + 'residential' + chr(39)} AS kind FROM {table}")
-    if not key_expr:
-        raise _Unsupported(dim)
-    where.append(f"{key_expr} IS NOT NULL")
+    areas = _rate_areas(src, dim, area, b)
+    where.append(f"{areas.key_expr} IS NOT NULL")
     direction = "ASC" if plan.get("sort") == "asc" else "DESC"
     top_n = int(plan.get("top_n") or DEFAULT_TOP_N)
     # Areas with almost no residents (parks, cemeteries, airports) and Rikers Island (whose
     # census residents are inmates) are excluded: their per-resident rates are meaningless,
     # and a low count there does not mean anything about the people who live elsewhere.
-    sql = (f"WITH c AS (SELECT {key_expr} AS key, {src.value_sql} AS {src.value_name} "
-           f"FROM {src.table} {src.alias} WHERE {' AND '.join(where)} GROUP BY {key_expr}), "
-           f"pop AS ({pop_sql}) "
+    sql = (f"WITH c AS (SELECT {areas.key_expr} AS key, {src.value_sql} AS {src.value_name} "
+           f"FROM {src.table} {src.alias} WHERE {' AND '.join(where)} "
+           f"GROUP BY {areas.key_expr}), "
+           f"pop AS ({areas.pop_sql}) "
            f"SELECT pop.name AS {dim}, c.{src.value_name}, pop.population, "
            f"round(100000.0 * c.{src.value_name} / pop.population, 1) AS {rate_col} "
            f"FROM c JOIN pop ON pop.key = c.key "
-           f"WHERE pop.population >= 1000 AND pop.kind = 'residential' "
+           f"WHERE pop.population >= {_population_floor(plan, b)} AND pop.kind = 'residential' "
            f"ORDER BY {rate_col} {direction}, 1 LIMIT {b.bind(top_n)}")
     # A top-N list of rates: an "overall" rate over the listed areas would be meaningless.
     sem.columns[rate_col] = ColumnSemantics(rate_col, "ratio", None, None, 100000.0)
+    sem.order_by = rate_col
+    return sql, sem
+
+
+def _rate_change(src: Source, plan: dict, b: _Builder, start, end, area,
+                 ctx) -> tuple[str, ResultSemantics]:
+    """Both periods' counts and rates per 100,000 residents, and the percent change of the rate.
+
+    Per area (ranked by the ranking period's rate) when the plan has an area dimension,
+    otherwise for the one area (or the city). Rates are never added or averaged: each is its
+    own count over the same 2020 Census population. A period inside the data's coverage with no
+    rows for an area is a real zero; a period outside it has no figures (NULL), and so has the
+    percent change whenever the earlier rate is zero or unknown.
+    """
+    earlier, later = comparison_windows(plan, start, end, ctx)
+    v = src.value_name
+    area_dims = [d for d in plan.get("dimensions", []) if d in AREA_DIMENSIONS]
+    rank = "earlier" if (plan.get("ranking_period") == earlier.start.year
+                         and earlier.start.year != later.start.year) else "later"
+    order_col = f"{rank}_per_100k_residents"
+    cols = {"earlier": earlier, "later": later}
+    sem = ResultSemantics({
+        "population": ColumnSemantics("population", "non_additive"),
+        "earlier_period": ColumnSemantics("earlier_period", "dimension"),
+        "later_period": ColumnSemantics("later_period", "dimension"),
+        f"earlier_{v}": ColumnSemantics(f"earlier_{v}", "non_additive"),
+        f"later_{v}": ColumnSemantics(f"later_{v}", "non_additive"),
+        "rate_percent_change": ColumnSemantics("rate_percent_change", "non_additive"),
+    })
+    if not area_dims:
+        pop = _population_scope(area, b)
+        ctes, counts = [], {}
+        for label, w in cols.items():
+            if w.known:
+                where = _filters(src, plan, b, w.start, w.end, area)
+                ctes.append(f"{label[0]} AS (SELECT {src.value_sql} AS n FROM {src.table} "
+                            f"{src.alias} WHERE {' AND '.join(where)})")
+                counts[label] = f"{label[0]}.n"
+            else:
+                counts[label] = "NULL::bigint"
+        ctes.append(f"pop AS (SELECT {pop} AS population)")
+        names = ", ".join(c.split(" AS ", 1)[0] for c in ctes)
+        rates = {k: f"100000.0 * {c} / NULLIF(pop.population, 0)" for k, c in counts.items()}
+        sql = (f"WITH {', '.join(ctes)} SELECT pop.population, "
+               f"{b.bind(earlier.label)}::text AS earlier_period, "
+               f"{counts['earlier']} AS earlier_{v}, "
+               f"round({rates['earlier']}, 1) AS earlier_per_100k_residents, "
+               f"{b.bind(later.label)}::text AS later_period, "
+               f"{counts['later']} AS later_{v}, "
+               f"round({rates['later']}, 1) AS later_per_100k_residents, "
+               f"round(100.0 * (({rates['later']}) - ({rates['earlier']})) / "
+               f"NULLIF({rates['earlier']}, 0), 1) AS rate_percent_change FROM {names}")
+        for k in cols:
+            sem.columns[f"{k}_per_100k_residents"] = ColumnSemantics(
+                f"{k}_per_100k_residents", "ratio", f"{k}_{v}", "population", 100000.0)
+        return sql, sem
+
+    dim = area_dims[0]
+    areas = _rate_areas(src, dim, area, b)
+    ctes = [f"pop AS ({areas.pop_sql})"]
+    counts, joins, present = {}, [], []
+    for label, w in cols.items():
+        a = label[0]
+        if not w.known:
+            counts[label] = "NULL::bigint"
+            continue
+        where = _filters(src, plan, b, w.start, w.end, area) + [f"{areas.key_expr} IS NOT NULL"]
+        ctes.append(f"{a} AS (SELECT {areas.key_expr} AS key, {src.value_sql} AS n "
+                    f"FROM {src.table} {src.alias} WHERE {' AND '.join(where)} "
+                    f"GROUP BY {areas.key_expr})")
+        joins.append(f"LEFT JOIN {a} ON {a}.key = pop.key")
+        # No row for a residential area in a covered period: it had no complaints (zero).
+        counts[label] = f"coalesce({a}.n, 0)"
+        present.append(f"{a}.key IS NOT NULL")
+    scope = ["pop.population >= " + _population_floor(plan, b), "pop.kind = 'residential'"]
+    if not areas.every_area:
+        # The population table can't be narrowed to the requested area: only areas with rows.
+        scope.append("(" + " OR ".join(present or ["false"]) + ")")
+    ctes.append(
+        f"r AS (SELECT pop.name, pop.population, {counts['earlier']} AS e_n, "
+        f"{counts['later']} AS l_n, 100000.0 * {counts['earlier']} / pop.population AS e_rate, "
+        f"100000.0 * {counts['later']} / pop.population AS l_rate FROM pop {' '.join(joins)} "
+        f"WHERE {' AND '.join(scope)})")
+    direction = "ASC" if plan.get("sort") == "asc" else "DESC"
+    rank_expr = "r.e_rate" if rank == "earlier" else "r.l_rate"
+    top_n = int(plan.get("top_n") or DEFAULT_TOP_N)
+    sql = (f"WITH {', '.join(ctes)} SELECT r.name AS {dim}, r.population, "
+           f"{b.bind(earlier.label)}::text AS earlier_period, r.e_n AS earlier_{v}, "
+           f"round(r.e_rate, 1) AS earlier_per_100k_residents, "
+           f"{b.bind(later.label)}::text AS later_period, r.l_n AS later_{v}, "
+           f"round(r.l_rate, 1) AS later_per_100k_residents, "
+           f"round(100.0 * (r.l_rate - r.e_rate) / NULLIF(r.e_rate, 0), 1) AS rate_percent_change "
+           f"FROM r ORDER BY {rank_expr} {direction} NULLS LAST, r.name "
+           f"LIMIT {b.bind(top_n)}")
+    sem.columns[dim] = ColumnSemantics(dim, "dimension")
+    for k in cols:
+        # A list of areas: an "overall" rate over the listed rows would be meaningless.
+        sem.columns[f"{k}_per_100k_residents"] = ColumnSemantics(
+            f"{k}_per_100k_residents", "ratio", None, None, 100000.0)
+    sem.order_by = order_col
     return sql, sem
 
 
@@ -408,11 +552,31 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple
     sem = ResultSemantics({
         src.value_name: ColumnSemantics(src.value_name, "additive"),
         "share_pct": ColumnSemantics("share_pct", "ratio", None, None, 100.0),
-    })
+    }, order_by=src.value_name)
     return sql, sem
 
 
-def _change(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple[str, ResultSemantics]:
+@dataclass(frozen=True)
+class Window:
+    """One side of a period comparison."""
+
+    start: dt.date
+    end: dt.date
+    known: bool  # inside the data's coverage: no rows there means zero, not "no data"
+
+    @property
+    def label(self) -> str:
+        return f"{self.start.isoformat()} to {self.end.isoformat()}"
+
+
+def comparison_windows(plan: dict, start: dt.date, end: dt.date,
+                       ctx: dict) -> tuple[Window, Window]:
+    """(earlier, later): the two periods a comparison sets side by side.
+
+    same_period_last_year: this year to date against the same dates a year before;
+    previous_year, or a period within one year: that period against the same dates a year
+    earlier; otherwise the first year of the period against the last (to date).
+    """
     cmp = plan.get("comparison", "none")
     through = dt.date.fromisoformat(str(ctx["data_through"]))
     if cmp == "same_period_last_year":
@@ -426,11 +590,24 @@ def _change(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tupl
     else:
         earlier = (dt.date(start.year, 1, 1), dt.date(start.year, 12, 31))
         later = (dt.date(end.year, 1, 1), min(dt.date(end.year, 12, 31), through))
+
+    def window(a: dt.date, z: dt.date) -> Window:
+        return Window(a, z, DATA_START <= a and z <= through)
+
+    return window(*earlier), window(*later)
+
+
+def _change(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple[str, ResultSemantics]:
+    earlier, later = comparison_windows(plan, start, end, ctx)
     v = src.value_name
     selects = []
-    for label, (a, z) in (("earlier", earlier), ("later", later)):
-        where = _filters(src, plan, b, a, z, area)
-        selects.append(f"SELECT {b.bind(f'{a.isoformat()} to {z.isoformat()}')}::text AS period, "
+    for w in (earlier, later):
+        label = f"{b.bind(w.label)}::text AS period"
+        if not w.known:  # before the data starts: no figure, not zero
+            selects.append(f"SELECT {label}, NULL::bigint AS {v}")
+            continue
+        where = _filters(src, plan, b, w.start, w.end, area)
+        selects.append(f"SELECT {label}, "
                        f"{src.value_sql} AS {v} FROM {src.table} {src.alias} "
                        f"WHERE {' AND '.join(where)}")
     sql = (f"WITH e AS ({selects[0]}), l AS ({selects[1]}) "
@@ -501,6 +678,7 @@ def _subway(plan: dict, b: _Builder, start, end, area) -> tuple[str, ResultSeman
                f"{b.bind(int(plan.get('top_n') or DEFAULT_TOP_N))}")
         sem.columns["per_million_riders"] = ColumnSemantics("per_million_riders", "ratio",
                                                             None, None, 1e6)
+        sem.order_by = "per_million_riders"
         return sql, sem
     sql = (f"SELECT year, sum(complaints) AS complaints, sum(ridership) AS ridership, "
            f"round(1e6 * sum(complaints) / NULLIF(sum(ridership), 0), 1) AS per_million_riders "
@@ -569,11 +747,13 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict) -> Compiled | Clarif
             sql, sem = _arrest_ratio(plan, b, start, end, areas[0] if areas else None, ctx)
         else:
             src = _source(plan)
-            if plan.get("comparison") in ("previous_year", "same_period_last_year") or \
-                    metric == "percent_change":
+            if metric == "rate_per_100k":
+                build = _rate  # one period, or both periods of a comparison (_rate_change)
+            elif compares_periods(plan):
+                if metric not in ("count", "trend", "ranking", "percent_change"):
+                    # A share or ratio is not a count: never answer its change with counts.
+                    raise _Unsupported(f"{metric} between periods")
                 build = _change
-            elif metric == "rate_per_100k":
-                build = _rate
             elif metric == "share":
                 build = _share
             elif metric in ("count", "trend", "ranking"):
@@ -605,5 +785,28 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict) -> Compiled | Clarif
                     if plan.get(k) not in (None, False, "incidents")},
         "comparison": plan.get("comparison", "none"),
     }
+    if ds not in ("subway", "compstat") and compares_periods(plan):
+        earlier, later = comparison_windows(plan, start, end, ctx)
+        description |= {"earlier_period": earlier.label, "later_period": later.label,
+                        "include_percent_change": bool(plan.get("include_percent_change"))}
+    if metric == "rate_per_100k":
+        description["population"] = "2020 Census residents"
+        if any(d in AREA_DIMENSIONS for d in plan.get("dimensions") or []):
+            description["filters"] |= {
+                "min_population": max(MIN_RATE_POPULATION, int(plan.get("min_population") or 0)),
+                "residential_only": True}
+    for key in ("top_n", "sort", "ranking_period"):
+        if plan.get(key):
+            description[key] = plan[key]
+    if sem.order_by:
+        description["order_by"] = sem.order_by
+    try:
+        problems = contract.violations(plan, _output_columns(sql), sem, description)
+    except _Unsupported:
+        problems = ["unnamed output columns"]
+    if problems:
+        # Plan fields and column names only: never the question.
+        log.warning("compiled query does not have the shape the plan asks for: %s", problems)
+        return None
     return Compiled(sql=sql, params=b.params, semantics=sem, dataset=ds,
                     db="crime", description=description)

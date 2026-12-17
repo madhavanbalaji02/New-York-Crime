@@ -73,7 +73,9 @@ def test_safety_and_per_capita_questions_are_population_adjusted(question, sort)
         assert plan["sort"] == sort
     out = compile_plan(plan, [], CTX)
     assert isinstance(out, Compiled)
-    assert "per_100k_residents" in out.sql and "population >= 1000" in out.sql
+    assert "per_100k_residents" in out.sql
+    floor = re.search(r"population >= %\((\w+)\)s", out.sql)
+    assert floor and out.params[floor.group(1)] == 1000  # a bound parameter, never below 1,000
     # Parks, cemeteries, airports and Rikers Island are never ranked as "low crime".
     assert "kind = 'residential'" in out.sql
 

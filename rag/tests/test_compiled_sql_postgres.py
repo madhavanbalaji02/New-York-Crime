@@ -250,3 +250,141 @@ def test_multi_area_blocks_name_their_columns_and_label_each_area(cur):
                                   AND "CRIME_TYPE_CLEAN" = 'Robbery' AND "BOROUGH" = %s""",
                           (area,))
         assert count == truth[0][0]
+
+
+# ── rate comparison: counts and rates for both periods, per neighborhood ────────────────
+
+RATE_CHANGE_Q = (
+    "Which five NYC neighborhoods had the lowest overall crime complaint rate per 100,000 "
+    "residents in 2024? Exclude parks, cemeteries, airports, Rikers Island, and areas with fewer "
+    "than 1,000 residents. For every neighborhood, show the 2024 complaint count, population, "
+    "calculated rate, its 2023 rate, and the percentage change between 2023 and 2024. Rank them "
+    "by the 2024 rate from lowest to highest.")
+# Extra areas: one with complaints only in 2024 (earlier rate zero), one residential area with
+# no complaints at all (a real zero in both covered years), one too small for a rate, one
+# cemetery. Removed again after the tests.
+EXTRA_NTAS = [("QN9901", "Zero Earlier Heights", "Queens", "residential", 200000),
+              ("SI9902", "Quiet Hollow", "Staten Island", "residential", 3000),
+              ("BK9903", "Tiny Hamlet", "Brooklyn", "residential", 500),
+              ("QN9904", "Test Cemetery", "Queens", "cemetery", 5000)]
+EXCLUDED = {"Prospect Park", "Rikers Island", "John F. Kennedy International Airport",
+            "Tiny Hamlet", "Test Cemetery"}
+
+
+@pytest.fixture
+def rate_areas(cur):
+    cur.executemany("INSERT INTO neighborhood_names VALUES (%s,%s,%s,%s,%s)", EXTRA_NTAS)
+    cur.executemany(
+        "INSERT INTO crime_incidents VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        [(dt.datetime(2024, 5, d, 12), 2024, "Robbery", "Violent", "Felony", True, "Queens",
+          103, "QN9901", 27, "STREET", 40.7, -73.9) for d in (3, 9)])
+    yield
+    codes = [n[0] for n in EXTRA_NTAS]
+    cur.execute('DELETE FROM crime_incidents WHERE "NTA_CODE" = ANY(%s)', (codes,))
+    cur.execute("DELETE FROM neighborhood_names WHERE nta_code = ANY(%s)", (codes,))
+
+
+def _rate_change_plan(q: str = RATE_CHANGE_Q, **kw) -> dict:
+    return _plan(q, metric="rate_per_100k", dimensions=["neighborhood"], top_n=5,
+                 time_start="2023-01-01", time_end="2024-12-31", **kw)
+
+
+def _round1(x):
+    from decimal import ROUND_HALF_UP, Decimal
+    return None if x is None else Decimal(x).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+
+
+def _truth_rates(cur, years=(2023, 2024), borough=None) -> list[dict]:
+    """Independently: per eligible neighborhood, each year's count, rate and the rate change."""
+    from decimal import Decimal
+
+    _c, rows = _rows(cur, """
+        SELECT nn.nta_name, nn.population,
+               count(ci."NTA_CODE") FILTER (WHERE ci."YEAR" = %(y0)s) AS c0,
+               count(ci."NTA_CODE") FILTER (WHERE ci."YEAR" = %(y1)s) AS c1
+        FROM neighborhood_names nn
+        LEFT JOIN crime_incidents ci ON ci."NTA_CODE" = nn.nta_code
+                                     AND ci."YEAR" IN (%(y0)s, %(y1)s)
+        WHERE nn.population >= 1000 AND nn.nta_type = 'residential'
+          AND (%(b)s::text IS NULL OR nn.borough = %(b)s)
+        GROUP BY nn.nta_name, nn.population""", {"y0": years[0], "y1": years[1], "b": borough})
+    out = []
+    for name, pop, c0, c1 in rows:
+        r0, r1 = Decimal(100000) * c0 / pop, Decimal(100000) * c1 / pop
+        out.append({"neighborhood": name, "population": pop, "earlier_complaints": c0,
+                    "later_complaints": c1, "r0": r0, "r1": r1,
+                    "earlier_per_100k_residents": _round1(r0),
+                    "later_per_100k_residents": _round1(r1),
+                    "rate_percent_change": None if c0 == 0 else _round1(100 * (r1 - r0) / r0)})
+    return out
+
+
+def test_rate_comparison_matches_an_independent_truth_query(cur, rate_areas):
+    comp = compile_plan(_rate_change_plan(), [], CTX)
+    cols, rows = _rows(cur, comp.sql, comp.params)
+    got = [dict(zip(cols, r, strict=True)) for r in rows]
+    truth = _truth_rates(cur)
+    assert len(truth) >= 5 and len(got) == 5  # exactly five when five areas are eligible
+    expected = sorted(truth, key=lambda t: (t["r1"], t["neighborhood"]))[:5]
+    assert [g["neighborhood"] for g in got] == [e["neighborhood"] for e in expected]
+    for g, e in zip(got, expected, strict=True):
+        assert g["earlier_period"] == "2023-01-01 to 2023-12-31"
+        assert g["later_period"] == "2024-01-01 to 2024-12-31"
+        for k in ("population", "earlier_complaints", "later_complaints",
+                  "earlier_per_100k_residents", "later_per_100k_residents",
+                  "rate_percent_change"):
+            assert g[k] == e[k], (g["neighborhood"], k, g[k], e[k])
+    rates = [g["later_per_100k_residents"] for g in got]
+    assert rates == sorted(rates)  # ascending 2024 rates
+    assert not {g["neighborhood"] for g in got} & EXCLUDED
+    by_name = {g["neighborhood"]: g for g in got}
+    # Complaints only in 2024: an earlier rate of zero gives no percent change (NULL, not 0).
+    zero = by_name["Zero Earlier Heights"]
+    assert zero["earlier_complaints"] == 0 and zero["later_complaints"] == 2
+    assert zero["rate_percent_change"] is None
+    # A residential area with no complaints in two covered years: real zeros, ranked first.
+    quiet = by_name["Quiet Hollow"]
+    assert got[0]["neighborhood"] == "Quiet Hollow"
+    assert (quiet["earlier_complaints"], quiet["later_per_100k_residents"]) == (0, 0)
+    assert quiet["rate_percent_change"] is None
+
+
+def test_rate_comparison_within_a_borough_and_for_one_area(cur, rate_areas):
+    plan = _rate_change_plan("Which neighborhoods in Queens had the lowest crime rate, with the "
+                             "percent change from 2023 to 2024?", places=["Queens"])
+    comp = compile_plan(plan, [_borough("Queens")], CTX)
+    cols, rows = _rows(cur, comp.sql, comp.params)
+    truth = {t["neighborhood"]: t for t in _truth_rates(cur, borough="Queens")}
+    assert [r[0] for r in rows] and {r[0] for r in rows} <= set(truth)
+    # One area (the borough itself): its rate is its count over its own population.
+    plan = _plan("How did Brooklyn's crime rate per 100,000 residents change from 2023 to 2024?",
+                 metric="rate_per_100k", time_start="2023-01-01", time_end="2024-12-31")
+    comp = compile_plan(plan, [_borough("Brooklyn")], CTX)
+    cols, rows = _rows(cur, comp.sql, comp.params)
+    got = dict(zip(cols, rows[0], strict=True))
+    _c, t = _rows(cur, """SELECT (SELECT sum(population) FROM neighborhood_names
+                                  WHERE borough = 'Brooklyn'),
+                                 count(*) FILTER (WHERE "YEAR" = 2023),
+                                 count(*) FILTER (WHERE "YEAR" = 2024)
+                          FROM crime_incidents WHERE "BOROUGH" = 'Brooklyn'""")
+    pop, c0, c1 = t[0]
+    assert (got["population"], got["earlier_complaints"], got["later_complaints"]) == (pop, c0, c1)
+    from decimal import Decimal
+    r0, r1 = Decimal(100000) * c0 / pop, Decimal(100000) * c1 / pop
+    assert got["earlier_per_100k_residents"] == _round1(r0)
+    assert got["later_per_100k_residents"] == _round1(r1)
+    assert got["rate_percent_change"] == _round1(100 * (r1 - r0) / r0)
+
+
+def test_single_year_rate_ranking_still_matches(cur, rate_areas):
+    plan = _plan("Which five neighborhoods had the lowest crime rate per resident in 2024?",
+                 metric="rate_per_100k", dimensions=["neighborhood"], top_n=5,
+                 time_start="2024-01-01", time_end="2024-12-31")
+    comp = compile_plan(plan, [], CTX)
+    cols, rows = _rows(cur, comp.sql, comp.params)
+    assert cols == ["neighborhood", "complaints", "population", "per_100k_residents"]
+    # Unchanged behaviour: areas with complaints in the year, ranked by their rate.
+    truth = sorted((t for t in _truth_rates(cur) if t["later_complaints"]),
+                   key=lambda t: (t["later_per_100k_residents"], t["neighborhood"]))[:5]
+    assert [r[0] for r in rows] == [t["neighborhood"] for t in truth]
+    assert not {r[0] for r in rows} & EXCLUDED
