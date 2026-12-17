@@ -151,6 +151,12 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev
+      # The production image as the VM runs it, with ORIGIN_SECRET unset and set (a fake value
+      # made per run; no repository secret). Local stand-ins replace the backend and chat.
+      - name: Production image starts with and without ORIGIN_SECRET
+        run: |
+          docker build -t nyc-crime-frontend:ci .
+          bash tests/nginx-image.sh nyc-crime-frontend:ci
 
   compose:
     runs-on: ubuntu-latest

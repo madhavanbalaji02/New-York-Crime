@@ -14,6 +14,11 @@ Commands that print a value never print a secret: `.env` is never `cat`-ed, and 
 - The website (Cloudflare Worker) deploys separately, through GitHub Actions
   ([cloudflare.md](cloudflare.md)).
 
+**Two release surfaces.** A merge to `main` that touches `frontend/` deploys the Worker by
+itself, within minutes. The VM changes only when an operator runs steps 2–3. The two can
+therefore differ: after a failed VM rollout the new Worker stays live in front of the old
+origin. Check, deploy and roll back each separately, and record which version each runs.
+
 **What this release changes for operations**
 
 | Change | Consequence |
@@ -63,7 +68,7 @@ BACKUP
 cd ~/New-York-Crime
 git rev-parse HEAD > ~/backups/previous-sha
 for i in backend rag frontend; do docker tag nyc-crime-$i:latest nyc-crime-$i:rollback; done
-docker volume ls --format '{{.Name}}' | sort > ~/backups/volumes-before.txt
+docker volume ls --format '{{.Name}}' | sort > ~/backups/volumes-before.txt   # unfiltered: see step 4
 ```
 
 **The unnamed volume is not an orphan.** Besides the five `nyc-crime_*` volumes, the list holds
@@ -92,6 +97,35 @@ docker compose --profile training build backend-training
 docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep nyc-crime-backend
 ```
 
+**After a rollback the checkout is on a detached HEAD** (step 7 checks out a commit). Return to
+`main` the same way. Nothing is lost: the rollback commit is an ancestor of `main`.
+
+```bash
+cd ~/New-York-Crime
+git status --short                  # must be empty; stop if it is not
+git fetch origin
+git checkout main
+git merge --ff-only origin/main
+git rev-parse HEAD                  # record it: the commit being deployed
+```
+
+**Before recreating anything, start the new frontend image the way production will.** Every
+failed start takes the origin down, so check it first. The first command runs the CI test on
+the VM: the image with no secret and with a fake 48-character one, local stand-ins for the
+backend and chat, and 90-odd checks (one `map_hash_bucket_size`, the edge-secret 403s, headers,
+unbuffered streaming). It needs `python3` and `openssl`, and pulls `python:3.12-alpine`. The
+second runs `nginx -t` with the **real** `infra/.env` and network, without starting a service:
+
+```bash
+cd ~/New-York-Crime
+bash frontend/tests/nginx-image.sh nyc-crime-frontend:latest      # ends "nginx image checks passed"
+cd infra
+docker compose run --rm --no-deps frontend nginx -t               # "test is successful"
+```
+
+Stop if either fails; nothing has changed yet. Never run `nginx -T` (capital T) in a container
+that has the real `ORIGIN_SECRET`: it prints the full configuration, the secret included.
+
 The images are expected to be about 436 MB (API) and 1.27 GB (training). Those sizes were
 measured on an arm64 Mac; amd64 sizes will differ somewhat.
 
@@ -116,9 +150,10 @@ removes them. **Never run `down -v`.**
 
 ```bash
 cd ~/New-York-Crime
-# Volumes are unchanged
-docker volume ls --filter label=com.docker.compose.project=nyc-crime --format '{{.Name}}' \
-  | sort | diff ~/backups/volumes-before.txt - && echo "volumes unchanged"
+# Volumes are unchanged. The same unfiltered command as step 1, so Neo4j's unnamed /logs
+# volume is on both sides. Never diff a label-filtered list against an unfiltered one: the
+# unnamed volume has no compose label and would look deleted.
+docker volume ls --format '{{.Name}}' | sort | diff ~/backups/volumes-before.txt - && echo "volumes unchanged"
 
 # Health. The backend's route is /health on its own port. Through nginx on 8080, an
 # unknown path such as /health answers 200 with the website, so it proves nothing.
@@ -161,7 +196,8 @@ That run is the first real use of the training image.
 
 ## 5. Website (Cloudflare Worker) and headers
 
-A merge that touches `frontend/` deploys the Worker automatically (`.github/workflows/deploy.yml`).
+A merge that touches `frontend/` deploys the Worker automatically (`.github/workflows/deploy.yml`),
+whatever happens on the VM (see *Two release surfaces* above).
 To deploy by hand:
 
 ```bash
@@ -210,6 +246,8 @@ rate rises:
 
 ```bash
 cd ~/New-York-Crime
+# Keep the failed release's images tagged for diagnosis (the retag below would orphan them)
+for i in backend rag frontend; do docker tag nyc-crime-$i:latest nyc-crime-$i:failed-$(date +%Y%m%d); done
 git checkout --detach "$(cat ~/backups/previous-sha)"
 for i in backend rag frontend; do docker tag nyc-crime-$i:rollback nyc-crime-$i:latest; done
 cd infra && docker compose up -d --no-build --timeout 45   # previous images and compose (BACKEND_IMAGE back to the old default)
@@ -228,7 +266,11 @@ Worker's version in Cloudflare instead:
 - **Cloudflare dashboard → Workers & Pages → nyc-crime → Deployments → Rollback** on the
   previous version.
 
-A Worker rollback does not touch the VM; roll back both when both changed.
+A Worker rollback does not touch the VM; roll back both when both changed. A new Worker in
+front of the old origin is a supported pairing when the release changes no API (check it
+with step 4's public requests); then the Worker may stay.
+
+The checkout is now on a detached HEAD. Return to `main` (step 2) before the next rollout.
 
 Data is never part of a code rollback; this release changes no schema. Only if data is
 damaged, which this release cannot cause:
