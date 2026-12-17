@@ -148,8 +148,82 @@ def _has(columns: list[str], rx: re.Pattern, exclude: re.Pattern | None = None) 
     return any(rx.search(c) and not (exclude and exclude.search(c)) for c in columns)
 
 
-def fallback_violations(plan: dict, columns: list[str]) -> list[str]:
-    """Ways an LLM-written result fails the plan (empty: it has the requested shape)."""
+_EARLIER = ("earlier", "previous", "prev", "prior", "before", "last_year")
+_LATER = ("later", "current", "curr", "after", "latest", "this_year")
+_PERIOD_COLUMN = ("year", "period", "yr")
+_MEASURE_NAMES = {"rate_per_100k": ("rate", "a rate per 100,000 residents"),
+                  "share": ("share", "a share"),
+                  "arrests_per_100_complaints": ("ratio", "arrests per 100 complaints"),
+                  "per_million_riders": ("rider rate", "crime per million riders")}
+
+
+def compared_years(plan: dict, ctx: dict | None = None) -> tuple[int, int] | None:
+    """The years of the two periods a comparison plan sets side by side (earlier, later)."""
+    if ctx:
+        from nyc_crime_rag import compiler  # compiler imports this module
+
+        try:
+            earlier, later = compiler.comparison_windows(plan, *compiler.period(plan, ctx), ctx)
+        except (KeyError, ValueError):
+            return None
+        return earlier.start.year, later.start.year
+    try:
+        a, z = int(str(plan["time_start"])[:4]), int(str(plan["time_end"])[:4])
+    except (KeyError, ValueError, TypeError):
+        return None
+    return (a - 1, a) if a == z else (a, z)
+
+
+def _measure_columns(metric: str | None, low: list[str]) -> list[str]:
+    """The columns that carry the plan's measure (never the change, population or a label)."""
+    rx = {"rate_per_100k": _RATE, "share": _SHARE, "arrests_per_100_complaints": _ARREST_RATIO,
+          "per_million_riders": _RIDER_RATE}.get(metric or "")
+    labels = [w for d, words in _DIMENSION_WORDS.items() if d not in PERIOD_DIMENSIONS
+              for w in words]
+    out = []
+    for c in low:
+        if _CHANGE.search(c):
+            continue
+        if rx is not None:
+            if rx.search(c):  # "per_100k_residents" is a rate, not the population
+                out.append(c)
+            continue
+        if _POPULATION.search(c) or c in _PERIOD_COLUMN or c.endswith(("_period", "_name", "_id")):
+            continue
+        if any(_names(c, w) for w in labels):  # a label ("precinct", "nta_code")
+            continue
+        out.append(c)
+    return out
+
+
+def _both_periods(plan: dict, low: list[str], rows: list[dict] | None,
+                  years: tuple[int, int] | None, columns: list[str]) -> bool:
+    measures = _measure_columns(plan.get("metric"), low)
+    # Wide: one measure column per period ("rate_2023", "rate_2024"; "earlier_x", "later_x").
+    if years and all(any(str(y) in c for c in measures) for y in years):
+        return True
+    if any(any(_names(c, w) for w in _EARLIER) for c in measures) and \
+            any(any(_names(c, w) for w in _LATER) for c in measures):
+        return True
+    # Long: a year/period column whose rows hold both periods (and a measure column).
+    if not (years and measures and rows):
+        return False
+    for i, c in enumerate(low):
+        if c in measures or not any(_names(c, w) for w in _PERIOD_COLUMN):
+            continue
+        values = {str(r.get(columns[i])) for r in rows}
+        if all(any(str(y) in v for v in values) for y in years):
+            return True
+    return False
+
+
+def fallback_violations(plan: dict, columns: list[str], rows: list[dict] | None = None,
+                        ctx: dict | None = None) -> list[str]:
+    """Ways an LLM-written result fails the plan (empty: it has the requested shape).
+
+    `rows` are read only to see which periods a long-format result holds; nothing from them
+    (nor any column name) ever appears in a message.
+    """
     out: list[str] = []
     low = [c.lower() for c in columns]
     if len(set(low)) != len(low):
@@ -182,8 +256,12 @@ def fallback_violations(plan: dict, columns: list[str]) -> list[str]:
     elif metric == "per_million_riders" and not _has(low, _RIDER_RATE, _CHANGE):
         out.append("crime per million riders needs that rate as a column")
     if comparing:
-        if not _has(low, _PERIOD):
-            out.append("a comparison needs each period's figures, labelled by period")
+        years = compared_years(plan, ctx)
+        if not _both_periods(plan, low, rows, years, columns):
+            what = _MEASURE_NAMES.get(plan.get("metric") or "", ("", "the count"))[1]
+            when = f"{years[0]} and {years[1]}" if years else "both periods"
+            out.append(f"a comparison needs {what} for {when}: one column per period, or one "
+                       "row per period with a year column")
         if plan.get("include_percent_change") and not _has(low, _CHANGE):
             out.append("a comparison needs a percent change column")
     return out

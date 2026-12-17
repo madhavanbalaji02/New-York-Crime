@@ -24,6 +24,7 @@ AREA_COUNT_Q = "Which precincts had the largest percent change in complaints fro
 QUESTION_WORDS = ("Which five", "lowest overall", "robberies change", "arrest rate per 100",
                   "largest percent")
 SECRET_VALUE = 987654  # a result value: it must never be echoed back to the writer
+SQL = "SELECT 1 AS zz_sql_marker FROM crime_incidents"  # never in logs or feedback
 
 CITYWIDE = (["earlier_period", "earlier_complaints", "later_period", "later_complaints",
              "percent_change"],
@@ -42,6 +43,11 @@ def rows_for(columns: list[str], **values) -> tuple[list[str], list[dict]]:
     return columns, [{c: values.get(c, 1) for c in columns}]
 
 
+def long_rows(columns: list[str], period: str, *labels) -> tuple[list[str], list[dict]]:
+    """One row per period (long format), the period column holding `labels`."""
+    return columns, [{c: (label if c == period else 1) for c in columns} for label in labels]
+
+
 PLANS = {
     "rate_neighborhoods": (plan(RATE_Q, dimensions=["neighborhood"], top_n=5),
                            rows_for(["nta_name", "population", "complaints_2023",
@@ -49,11 +55,11 @@ PLANS = {
                                      "rate_2024_per_100k", "rate_pct_change"],
                                     nta_name="Greenpoint")),
     "share": (plan(SHARE_Q, metric="share", crime_types=["Robbery"]),
-              rows_for(["year", "robberies", "complaints", "robbery_share_pct",
-                        "share_change_points"])),
+              long_rows(["year", "robberies", "complaints", "robbery_share_pct",
+                         "share_change_points"], "year", 2023, 2024)),
     "ratio": (plan(RATIO_Q),
-              rows_for(["year", "arrests", "complaints", "arrests_per_100_complaints",
-                        "ratio_change"])),
+              long_rows(["year", "arrests", "complaints", "arrests_per_100_complaints",
+                         "ratio_change"], "year", 2023, 2024)),
     "area_count_change": (plan(AREA_COUNT_Q, dimensions=["precinct"]),
                           rows_for(["precinct", "complaints_2023", "complaints_2024",
                                     "percent_change"])),
@@ -76,7 +82,7 @@ def fallback(monkeypatch):
 
     async def invoke(_model, messages):
         state.prompts.append(messages[-1].content)
-        return SimpleNamespace(content="SELECT 1 AS x FROM crime_incidents")
+        return SimpleNamespace(content=SQL)
 
     async def fetch(_conn, _sql, _params=None):
         columns, rows = state.results.pop(0)
@@ -129,7 +135,7 @@ async def test_citywide_totals_are_rejected_then_grouped_result_accepted(fallbac
         out = await agent.sql_analyst({"plan": p, "context": CTX, "places": [], "turns": []})
     assert out["outcome"] == "answered" and out["attempts"] == 2
     assert out["columns"] == good[0] and not out.get("contract_violation")
-    assert contract.fallback_violations(p, good[0]) == []
+    assert contract.fallback_violations(p, good[0], good[1], CTX) == []
     # The first attempt's result was rejected for the plan's own reasons ...
     assert contract.fallback_violations(p, CITYWIDE[0])
     feedback = _feedback(fallback.prompts[1])
@@ -139,6 +145,7 @@ async def test_citywide_totals_are_rejected_then_grouped_result_accepted(fallbac
         assert words not in feedback and words not in caplog.text
     assert str(SECRET_VALUE) not in feedback and str(SECRET_VALUE) not in caplog.text
     assert "earlier_complaints" not in feedback  # not even the rejected result's columns
+    assert "zz_sql_marker" not in feedback and "zz_sql_marker" not in caplog.text
     assert "failed the plan contract" in caplog.text
 
 
@@ -189,3 +196,105 @@ def test_fallback_contract_matches_by_meaning_not_exact_names():
     # model-written column names never appear in the messages
     msgs = contract.fallback_violations(p, ["Greenpoint_total", "Greenpoint_total"])
     assert msgs and not any("Greenpoint" in m for m in msgs)
+
+
+# ── both compared periods' figures (wide or long format) ────────────────────────────────
+
+RATE_PLAN = PLANS["rate_neighborhoods"][0]
+COUNT_PLAN = PLANS["area_count_change"][0]
+
+
+def test_rate_comparison_with_only_the_later_rate_is_rejected():
+    problems = contract.fallback_violations(
+        RATE_PLAN, ["neighborhood", "population", "rate_2024", "pct_change"],
+        [{"neighborhood": "Greenpoint", "population": 1, "rate_2024": 1, "pct_change": 1}], CTX)
+    assert problems == [("a comparison needs a rate per 100,000 residents for 2023 and 2024: "
+                         "one column per period, or one row per period with a year column")]
+
+
+def test_count_comparison_with_only_the_later_count_is_rejected():
+    problems = contract.fallback_violations(
+        COUNT_PLAN, ["precinct", "complaints_2024", "percent_change"], [], CTX)
+    assert any("the count for 2023 and 2024" in p for p in problems)
+
+
+@pytest.mark.parametrize("plan_key, columns", [
+    ("rate_neighborhoods", ["neighborhood", "population", "rate_2023", "rate_2024", "pct_change"]),
+    ("rate_neighborhoods", ["nta_name", "population", "earlier_rate_per_100k",
+                            "later_rate_per_100k", "rate_pct_change"]),
+    ("rate_neighborhoods", ["neighborhood", "population", "previous_rate", "current_rate",
+                            "pct_change"]),
+    ("area_count_change", ["precinct", "complaints_2023", "complaints_2024", "percent_change"]),
+    ("area_count_change", ["precinct", "prior_year_complaints", "this_year_complaints",
+                           "pct_change"]),
+    ("share", ["robbery_share_2023", "robbery_share_2024", "share_change_points"]),
+    ("ratio", ["arrests_per_100_complaints_2023", "arrests_per_100_complaints_2024",
+               "ratio_change"]),
+])
+def test_wide_results_with_both_periods_are_accepted(plan_key, columns):
+    assert contract.fallback_violations(PLANS[plan_key][0], columns, [], CTX) == []
+
+
+@pytest.mark.parametrize("plan_key, columns", [
+    ("rate_neighborhoods", ["neighborhood", "year", "population", "per_100k_residents",
+                            "pct_change"]),
+    ("area_count_change", ["precinct", "year", "complaints", "percent_change"]),
+    ("share", ["year", "robbery_share_pct", "share_change_points"]),
+    ("ratio", ["year", "arrests_per_100_complaints", "ratio_change"]),
+])
+def test_long_results_need_rows_for_both_periods(plan_key, columns):
+    p = PLANS[plan_key][0]
+    only_later = long_rows(columns, "year", 2024, 2024)[1]
+    both = long_rows(columns, "year", 2023, 2024)[1]
+    as_labels = long_rows(columns, "year", "2023-01-01 to 2023-12-31",
+                          "2024-01-01 to 2024-12-31")[1]
+    assert any("2023 and 2024" in m for m in contract.fallback_violations(p, columns,
+                                                                          only_later, CTX))
+    assert contract.fallback_violations(p, columns, [], CTX)  # no rows: nothing proves 2023
+    assert contract.fallback_violations(p, columns, both, CTX) == []
+    assert contract.fallback_violations(p, columns, as_labels, CTX) == []
+
+
+@pytest.mark.parametrize("plan_key, measure", [
+    ("share", "robbery_share"), ("ratio", "arrests_per_100_complaints")])
+def test_share_and_ratio_comparisons_need_both_periods_figures(plan_key, measure):
+    p = PLANS[plan_key][0]
+    for columns in ([f"{measure}_2024", "pct_change"],
+                    ["year", f"{measure}_2024", "pct_change"],
+                    # both years present, but only as counts: not the share or ratio itself
+                    ["complaints_2023", "complaints_2024", f"{measure}_2024", "pct_change"]):
+        rows = long_rows(columns, "year", 2024)[1]
+        assert any("2023 and 2024" in m for m in contract.fallback_violations(
+            p, columns, rows, CTX)), columns
+
+
+def test_same_period_last_year_uses_the_context_years():
+    q = "Is the arrest rate per 100 complaints up or down this year?"
+    p = plan(q, time_start=None, time_end=None)
+    assert p["comparison"] == "same_period_last_year"
+    assert contract.compared_years(p, CTX) == (2025, 2026)
+    assert contract.fallback_violations(p, ["year", "arrests_per_100_complaints"],
+                                        long_rows(["year"], "year", 2025, 2026)[1], CTX) == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_later_period_is_retried_then_controlled_error(fallback, caplog):
+    """End to end: a result with only 2024 rates is never answered."""
+    model_columns = ["zz_model_hood", "population", "zz_model_rate_2024", "zz_model_pct_change"]
+    row = {"zz_model_hood": "Greenpoint", "population": SECRET_VALUE,
+           "zz_model_rate_2024": 4321.5, "zz_model_pct_change": -7.7}
+    fallback.results = [(model_columns, [row])] * 3
+    with caplog.at_level("DEBUG"):
+        out = await agent.sql_analyst({"plan": RATE_PLAN, "context": CTX, "places": [],
+                                       "turns": []})
+    assert out["outcome"] == "query_error" and out["contract_violation"] is True
+    assert (out["rows"], out["columns"], out["query"]) == ([], [], None)
+    feedback = "".join(_feedback(p) for p in fallback.prompts[1:])
+    assert "a rate per 100,000 residents for 2023 and 2024" in feedback
+    for text in (*QUESTION_WORDS, "Greenpoint", str(SECRET_VALUE), "4321.5", "-7.7", "zz_model",
+                 "zz_sql_marker", SQL):
+        assert text not in feedback, text
+        assert text not in caplog.text, text
+    answered = await agent.answer({**out, "plan": RATE_PLAN, "context": CTX, "turns": [],
+                                   "message": RATE_PLAN["standalone_question"], "route": "sql"})
+    assert answered["answer"] == agent.CONTRACT_FAILURE_REPLY and fallback.answers == 0

@@ -618,7 +618,8 @@ async def sql_analyst(state: State) -> dict:
         except Exception as exc:  # noqa: BLE001 - e.g. statement_timeout
             return {**got, "language": "sql", "query": sql, "attempts": attempt,
                     "error": str(exc)[:500], "outcome": "query_error"}
-        problems = contract.fallback_violations(plan, columns)
+        problems = contract.fallback_violations(plan, columns, rows,
+                                                state.get("context"))
         if problems:
             # Rows that answer a smaller question ("which neighborhoods" as one citywide
             # total) are never answered. Only the violations (fixed text in the plan's own
