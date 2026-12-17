@@ -76,6 +76,14 @@ jobs:
       - run: uv sync --locked --dev
       - run: uv run ruff check src tests
       - run: uv run pytest -q
+      # The offline, deterministic eval suite (no model, no quota): scorecard + JSON artifact.
+      - name: Offline evaluation
+        run: uv run python -m nyc_crime_rag.evals.offline --json /tmp/offline-eval.json
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: offline-eval
+          path: /tmp/offline-eval.json
 
   frontend:
     runs-on: ubuntu-latest

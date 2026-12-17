@@ -17,8 +17,45 @@ concurrency:
   group: deploy-cloudflare
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
+  # Optional quality gate: with the repository variable CHAT_EVAL_GATE = "true", the deploy
+  # only proceeds if the most recent successful "Chat eval" run (chat-eval.yml) is at most
+  # CHAT_EVAL_MAX_AGE_DAYS old (default 8) and scored at least CHAT_EVAL_MIN_ACCURACY
+  # (default 0.85). It reads that run's artifact, so a deploy never spends model quota.
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Latest chat eval meets the threshold
+        if: vars.CHAT_EVAL_GATE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIN_ACCURACY: ${{ vars.CHAT_EVAL_MIN_ACCURACY || '0.85' }}
+          MAX_AGE_DAYS: ${{ vars.CHAT_EVAL_MAX_AGE_DAYS || '8' }}
+        run: |
+          set -euo pipefail
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow chat-eval.yml --status success \
+                --limit 1 --json databaseId,createdAt --jq '.[0] // empty')
+          if [ -z "$run" ]; then echo "::error::no successful Chat eval run to gate on"; exit 1; fi
+          id=$(echo "$run" | jq -r .databaseId)
+          created=$(echo "$run" | jq -r .createdAt)
+          age=$(( ( $(date +%s) - $(date -d "$created" +%s) ) / 86400 ))
+          if [ "$age" -gt "$MAX_AGE_DAYS" ]; then
+            echo "::error::latest Chat eval is $age days old (max $MAX_AGE_DAYS)"; exit 1
+          fi
+          gh run download -R "$GITHUB_REPOSITORY" "$id" -n chat-eval -D eval
+          acc=$(jq -r .accuracy eval/chat-eval.json)
+          echo "Chat eval run $id ($age days old): accuracy $acc (minimum $MIN_ACCURACY)"
+          python3 -c "import sys; sys.exit(0 if float('$acc') >= float('$MIN_ACCURACY') else 1)" \
+            || { echo "::error::chat accuracy $acc below $MIN_ACCURACY"; exit 1; }
+      - if: vars.CHAT_EVAL_GATE != 'true'
+        run: echo "Chat eval gate off (set CHAT_EVAL_GATE=true to require it)."
+
   cloudflare:
+    needs: eval-gate
     runs-on: ubuntu-latest
     defaults:
       run:
