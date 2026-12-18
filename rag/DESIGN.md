@@ -266,7 +266,24 @@ forecast, the Violent / Property / Drug / Weapons rollups, or all reported compl
 **window** (named, or the next 7 days from today in New York). A defaulted window is resolved,
 not missing: the stored state keeps `missing` (what the user must still give, e.g. `["area"]`)
 apart from `defaulted` (`["period"]`, filled by the default), and `period_defaulted` makes the
-question and the answer's evidence state the dates used. The route node's gate checks them before anything runs: a missing area, an
+question and the answer's evidence state the dates used.
+
+**Period provenance.** The window comes only from the user's words, never from the planner:
+`forecast_slots.explicit_window` reads named dates and ranges ("December 20", "Dec 20-24",
+"between Dec 20 and Dec 24, 2026", "2026-12-20", "del 20 al 24 de diciembre", "in March",
+"this weekend") and forward windows ("tomorrow", "next week", "the next 10 days", Spanish
+forms). Dates the planner writes are discarded for forecasts (production, 2026-12-18: for the
+same message the planner sometimes wrote 2026-12-17..12-24, which was then shown as if the user
+had chosen it). The slots record `period_source`: `user_explicit` (named in this message),
+`follow_up_preserved` (named earlier in this request and kept by a follow-up that changes only
+the area or crime type) or `deterministic_default` (the next 7 days, `period_defaulted`,
+`defaulted: ["period"]`). A default stays a default across follow-ups (re-anchored to today);
+a replayed answer without a recorded provenance is treated as a default. The provenance is in
+the evidence packet (`period_source`) and the data-only answer heads a default window
+`Period: <dates> (default: the next 7 days; no period was named)`. The data/forecast switch
+for "prediction" wording also reads the words (`names_past_period`: a past year, a past named
+date, "last year"), not the planner's dates. A slot reply that names a period with a year
+("between Dec 20 and Dec 22, 2026") is still read without the planner. The route node's gate checks them before anything runs: a missing area, an
 unsupported target (listed with the supported ones; never substituted). How the taxonomy
 files it is said: Murder and Kidnapping are counted in Violent, Arson, Fraud, Forgery and
 Criminal Trespass in Property; Rape and Sex Crimes are sex offenses, which have no category
@@ -371,7 +388,17 @@ Non-result numbers pass only by structure: a correct rank beside its row in an o
 a numbered list marker (markers counting 1, 2, 3, ...; beside a row of an ordered result it is
 a rank and must be right), a unit denominator inside a unit expression ("per 100,000
 residents", "per 1 million riders", "arrests per 100 complaints"), and a row count said as
-one ("6 rows"). A sentence that names one row while
+one ("6 rows"), and a day count equal to the evidence period's length ("over the 8 days").
+Dates are single tokens whether written as ISO dates or in words ("December 17", "Dec 17,
+2026", "17 de diciembre"): their day numbers are not figures. A row figure whose clause names a
+single date (not a range such as the forecast period) must name its own row's date, so "51.9
+on December 19" for the December 17 row is rejected (`wrong_row`). A date dimension written in
+words passes only if it is exactly the row's date. Count units may carry qualifiers that do not
+change what is counted ("reported", "expected", "predicted", or the row's own crime type:
+"violent complaints" on a Violent row, never "robbery complaints"); "per day" only on one row
+of a daily result, never on a total. Forecast rows are labelled with catalog names (Violent,
+not the studio code `violent_count`), so a claim can name the crime type the user asked about.
+A sentence that names one row while
 quoting another row's number is flagged `wrong_row`, and a truncated result must say so.
 Boroughs and crime types must be in the evidence. "Safe/safer/safest/dangerous", probabilities
 of victimisation, individual risk and causal claims are rejected. On failure the answer is regenerated once with the violations

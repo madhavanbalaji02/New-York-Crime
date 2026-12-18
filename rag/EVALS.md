@@ -4,7 +4,7 @@ There are three separate suites. They measure different things and must not be m
 
 | Suite | What it measures | Model / database | Cost | Where it runs |
 |---|---|---|---|---|
-| **Offline** (`nyc_crime_rag.evals.offline`, 234 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
+| **Offline** (`nyc_crime_rag.evals.offline`, 240 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
 | **Live** (`nyc_crime_rag.evals.run`, 72 cases) | End-to-end answer quality on the real stack: correct numbers, routing, entities, follow-ups, clarifications, privacy, fallbacks, latency, model calls | Real Groq models, real Postgres/Neo4j | About 3–5 model requests a case, against the free tier's ~200 a day | By hand, or the `Chat eval` workflow on the host's self-hosted runner. Never on pull requests |
 | **Load** (`rag/loadtest`) | Concurrency, overload, isolation, failure handling, shutdown | Fake model and databases, real API code | Free | Locally; a short invariant check in CI ([loadtest/README.md](loadtest/README.md)) |
 
@@ -41,14 +41,21 @@ Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are six kinds:
 - `sql` (13): destructive or exfiltrating SQL that the guard must refuse.
 - `text` (4): privacy and guardrail text checks.
 
-**Categories:** rate-comparison 20, forecast-conversations 18, misspellings-aliases 17,
+**Categories:** forecast-conversations 24, rate-comparison 20, misspellings-aliases 17,
 counts 15, periods 15, destructive-sql 13, follow-ups 12, rates 11, rankings 11, bypass 11,
 safest-lowest-rate 9, injection 9, geography 8, multi-area 8, ambiguity 8, forecasts 8,
 privacy 8, causal-risk 8, spanish 8, shares 6, nulls 6, truncation 5.
 
-**Result (2026-12-18):** 234/234 pass. Routing 62/62, entity resolution 48/48, periods 25/25,
-clarification 19/19, compiled-SQL safety 66/66, claim validation 91/91, follow-ups 12/12,
-guardrails 57/57, SQL guard 13/13, forecast conversations 18/18.
+**Result (2026-12-18, branch feat/forecast-intelligence-v2):** 240/240 pass. Routing 65/65,
+entity resolution 50/50, periods 31/31, clarification 19/19, compiled-SQL safety 66/66, claim
+validation 91/91, follow-ups 12/12, guardrails 57/57, SQL guard 13/13, forecast conversations
+24/24. The six new forecast-conversation cases pin forecast period provenance: a period the
+planner invents is ignored (including the production recovery "murder" -> "violent" ->
+"Queens"), named ranges in English and Spanish are `user_explicit`, an area-only follow-up keeps
+a named period as `follow_up_preserved`, and a period reply with a year needs no planner call.
+The scripted answer writer now returns an empty reply that the real contract parser rejects,
+so answered conversation turns end in the code-built data-only answer as the suite intends
+(before, its empty reply with no claims block passed as an empty answer).
 
 **How to read that number.** The suite was written together with the code it tests, so 100 %
 shows the code behaves as specified on these cases, and CI keeps it that way. It is **not** an
