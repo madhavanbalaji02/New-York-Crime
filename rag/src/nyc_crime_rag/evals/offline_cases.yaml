@@ -934,6 +934,32 @@ cases:
             period: "2026-12-09..2026-12-15", defaulted: [period],
             period_source: deterministic_default, queried: true, planner_calls: 0,
             says: ["(default: the next 7 days; no period was named)"]}}
+# Quantitative forecast follow-ups: arithmetic on the stored forecast request, in code, from
+# the point forecasts only (synthetic rows: 3.0 a day, range 1.0 to 5.0).
+- {id: fc_arithmetic_follow_up_reruns_stored_request, category: forecast-conversations,
+   kind: conversation, places: {75th Precinct: "precinct:75:75th Precinct"},
+   turns: [{message: "Forecast robberies in the 75th Precinct from Dec 10 to Dec 12",
+            planner: {intent: forecast, crime_types: [Robbery], places: [75th Precinct]}},
+           {message: "Using those three point forecasts, calculate their total and daily mean. Do not add the lower or upper bounds."}],
+   expect: {route: forecast, outcome: answered, crime_types: [Robbery],
+            places: [75th Precinct], period: "2026-12-10..2026-12-12",
+            period_source: user_explicit, queried: true, planner_calls: 0,
+            parts: {forecast: answered, aggregations: answered},
+            says: ["Total of the daily point forecasts: 9.00", "Daily mean of the point forecasts: 3.00"],
+            never_says: ["15.00", "3.00 to 15.00"]}}
+- {id: fc_arithmetic_without_a_forecast_asks, category: forecast-conversations,
+   kind: conversation,
+   turns: [{message: "Using those seven point forecasts, calculate their total and daily mean."}],
+   expect: {route: clarify, outcome: clarify, queried: false, planner_calls: 0,
+            answer_calls: 0, says: ["no forecast in this conversation"]}}
+- {id: fc_weekly_interval_is_never_built_from_bounds, category: forecast-conversations,
+   kind: conversation, places: {75th Precinct: "precinct:75:75th Precinct"},
+   turns: [{message: "Forecast robberies in the 75th Precinct from Dec 10 to Dec 12 with their total and a weekly interval for the total",
+            planner: {intent: forecast, crime_types: [Robbery], places: [75th Precinct]}}],
+   expect: {outcome: answered, queried: true,
+            parts: {forecast: answered, aggregations: answered, weekly_interval: unavailable_by_design},
+            says: ["A statistically valid weekly interval is not available. Daily interval bounds cannot be added to create one."],
+            never_says: ["3.00 to 15.00", "15.00"]}}
 - {id: fc_named_range_is_user_explicit, category: forecast-conversations, kind: conversation,
    places: {Brooklyn: borough:Brooklyn},
    turns: [{message: "Forecast robberies in Brooklyn from Dec 10 to Dec 12",
