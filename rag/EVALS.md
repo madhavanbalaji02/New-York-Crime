@@ -4,7 +4,7 @@ There are three separate suites. They measure different things and must not be m
 
 | Suite | What it measures | Model / database | Cost | Where it runs |
 |---|---|---|---|---|
-| **Offline** (`nyc_crime_rag.evals.offline`, 196 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
+| **Offline** (`nyc_crime_rag.evals.offline`, 229 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
 | **Live** (`nyc_crime_rag.evals.run`, 72 cases) | End-to-end answer quality on the real stack: correct numbers, routing, entities, follow-ups, clarifications, privacy, fallbacks, latency, model calls | Real Groq models, real Postgres/Neo4j | About 3–5 model requests a case, against the free tier's ~200 a day | By hand, or the `Chat eval` workflow on the host's self-hosted runner. Never on pull requests |
 | **Load** (`rag/loadtest`) | Concurrency, overload, isolation, failure handling, shutdown | Fake model and databases, real API code | Free | Locally; a short invariant check in CI ([loadtest/README.md](loadtest/README.md)) |
 
@@ -18,28 +18,36 @@ uv run python -m nyc_crime_rag.evals.offline --json /tmp/offline.json
 uv run pytest tests/test_offline_eval.py                           # ≥150 cases, unique, all pass, harness can fail
 ```
 
-Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are five kinds:
+Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are six kinds:
 
-- `plan` (85): a question, a scripted planner reply and optional prior turns go through the
+- `plan` (90): a question, a scripted planner reply and optional prior turns go through the
   real `plan` and `route` nodes. The resulting route, entities, period, clarification and,
   for compiled plans, the SQL are checked: parameterised, read-only per the guard, no
   coordinates, no user text spliced in.
-- `answer` (76): a fixture evidence packet plus a scripted model answer with claims go
+- `answer` (88): a fixture evidence packet plus a scripted model answer with claims go
   through the real claim validator. Each case checks either that a correct answer passes or
   that a specific kind of wrong answer is rejected with the expected problem: wrong row,
   wrong unit, unbound number, reversed ranking, ignored tie, unstated truncation, wrong
   forecast bound, causal or safety language, and so on.
+- `conversation` (16): a whole multi-turn chat through the real graph, with a scripted
+  planner reply per turn and synthetic forecast tables. The last turn's route, outcome,
+  forecast availability reason, missing slots, stored plan and window are checked, plus
+  whether the forecast tables were queried and how many planner and answer calls it took. A
+  turn that asks a question must not query anything. Covers under-specified, completed,
+  alias, unsupported target, unsupported area, unavailable period, explicit zero, stale
+  pipeline, missing rows, area / period / type replacement and Spanish.
 - `resolve` (18): relative periods in New York time, aliases and misspellings.
 - `sql` (13): destructive or exfiltrating SQL that the guard must refuse.
 - `text` (4): privacy and guardrail text checks.
 
-**Categories:** misspellings-aliases 17, counts 15, periods 15, destructive-sql 13, follow-ups 12,
-rates 11, rankings 11, bypass 11, safest-lowest-rate 9, injection 9, geography 8, multi-area 8,
-ambiguity 8, forecasts 8, privacy 8, causal-risk 8, spanish 8, shares 6, nulls 6, truncation 5.
+**Categories:** rate-comparison 17, misspellings-aliases 17, forecast-conversations 16,
+counts 15, periods 15, destructive-sql 13, follow-ups 12, rates 11, rankings 11, bypass 11,
+safest-lowest-rate 9, injection 9, geography 8, multi-area 8, ambiguity 8, forecasts 8,
+privacy 8, causal-risk 8, spanish 8, shares 6, nulls 6, truncation 5.
 
-**Result (2026-12-17):** 196/196 pass. Routing 46/46, entity resolution 38/38, periods 17/17,
-clarification 19/19, compiled-SQL safety 61/61, claim validation 76/76, follow-ups 12/12,
-guardrails 57/57, SQL guard 13/13.
+**Result (2026-12-17):** 229/229 pass. Routing 61/61, entity resolution 46/46, periods 24/24,
+clarification 19/19, compiled-SQL safety 66/66, claim validation 88/88, follow-ups 12/12,
+guardrails 57/57, SQL guard 13/13, forecast conversations 16/16.
 
 **How to read that number.** The suite was written together with the code it tests, so 100 %
 shows the code behaves as specified on these cases, and CI keeps it that way. It is **not** an
