@@ -148,7 +148,8 @@ merged into the **previous turn's stored plan** (`state.last.semantic`) by
 `semantic.merge_follow_up()`: only the fields the message changes are replaced, and when the
 places didn't change the previous turn's resolved entities are reused exactly (no
 re-resolution). `last` also stores the bound parameters, the dataset version and a result
-reference.
+reference. A follow-up never changes the intent (a forecast after a count is a new request).
+Forecast requests keep their own slot state (see *Forecast requests* below).
 
 **Code checks on every plan** (`resolve.check_plan`, before and after the follow-up merge):
 relative periods are recomputed in New York time from `config.today_ny()` and clamped to the
@@ -258,12 +259,48 @@ caveat; a timeout or an unavailable graph falls back to SQL.
   else reject; fetch at most 1,000 rows (the prompt says "no LIMIT unless top-N").
 - `sql_chatbot` itself stays untouched and live.
 
+### Forecast requests: slots, follow-ups and availability (`forecast_slots.py`)
+A forecast needs three slots: a **target** (one of the 12 crime types the studio models
+forecast, the Violent / Property / Drug / Weapons rollups, or all reported complaints), an
+**area** (borough, precinct, council district, neighborhood, or explicitly citywide) and a
+**window** (named, or the next 7 days from today in New York, which is stored as defaulted and
+said to the user). The route node's gate checks them before anything runs: a missing area, an
+unsupported target (Murder, Rape, ...: listed with the supported ones, and the category that
+counts it, e.g. Murder → Violent, is named but never substituted), an unknown or ambiguous area
+→ a fixed question, **no model call and no forecast query**. The partly filled request is
+stored as structured state (`State.forecast_slots`: plan, resolved places, citywide flag,
+refused targets, missing slots, reason, language). A short reply ("murder", "Brooklyn", "next
+week", "What about Queens?", "en Brooklyn la próxima semana") is read deterministically
+(target words, forward-window words, citywide words, and the rest looked up as one NYC area)
+and replaces only the slot it names: **no planner call**, and the conversation's prose is
+never re-read. Anything else (a year, "how many", an unknown name) goes to the planner as a
+new question, which clears the stored request unless it is a forecast. A follow-up never
+switches intent: "what about a murder prediction?" after a count is a new forecast request,
+not a merge into the count's plan.
+
+Before answering, availability is classified per source from the forecast tables themselves
+(never from the complaint `data_through`): `forecast_not_generated` (no rows, or the target
+is not in the table), `outside_forecast_horizon` (the window is past the last forecast day:
+the available dates are given), `forecast_pipeline_stale` (no forecast for tomorrow: the
+nightly run is behind), `no_matching_forecast` (covered dates, no rows for that area). Each
+gets fixed text (outcome `unavailable`, no answer model, never cached) that says it is not a
+forecast of zero; "No records matched" is never used for forecasts. A partly covered window
+is clamped and labelled (caveat and the `resolved` event). Returned rows, zeros included, are
+forecasts and are answered as such. Readiness reports forecast freshness
+(`forecast.status`: fresh | stale | unavailable | unknown) without gating on it. Logged facts:
+route, `forecast_reason`, `forecast_missing`, `forecast_horizon_days`, `forecast_days_ahead`,
+`forecast_slot_reply`, `llm_calls` (no message text, places or crime types).
+
 ### `forecast_analyst` (code only, no LLM-written SQL)
-Fixed, parameterised queries; the planner's fields fill the parameters. **Every requested area**
-is forecast and each row carries an `area` label (citywide when none); more than 6 areas →
-clarification; areas with no rows are named in a caveat; a period outside the forecast window
-is clamped (and said) or refused with the available range. Interval bounds are marked
-non-additive.
+Fixed, parameterised queries; the slots fill the parameters. **Every requested area**
+is forecast and each row carries an `area` label (citywide only when asked for); more than 6
+areas → clarification; areas with no rows are named in a caveat; a period outside the forecast
+window is clamped (and said) or answered with the available range. Interval bounds are marked
+non-additive. The evidence carries the grain (daily), the bounds (10th-90th percentile per
+crime type; none for daily totals or borough / citywide sums), the latest data date the
+newest per-crime-type batch was trained on, and, when the user mentions an ML model, a fixed
+description of the method from the repo (LightGBM Poisson mean + quantile models per area
+type, horizon up to 150 days past the latest data); no performance figures are quoted.
 - **Totals** (`predictions`): per area and date range; borough and citywide sum neighborhoods.
 - **Per crime type** (`nyc_crime_analytics.studio_area_snapshot`): freshest row
   per (area, target_date, crime_type) via `DISTINCT ON … ORDER BY process_date DESC`, served by
@@ -405,7 +442,8 @@ Postgres and the memory answer; the container healthcheck). `GET /rag-api/health
 process liveness, no dependencies. `GET /rag-api/health/ready` → 200 only when Postgres, the
 memory, the model quota, the queue and acceptance of new turns are all OK; also reports graph
 health and freshness (lag in days), whether Postgres and Neo4j hold the same data version,
-embeddings, capacity and running tasks.
+embeddings, capacity and running tasks, and forecast freshness (`forecast`: status, last
+forecast day, days ahead, model data date), which is reported but never fails readiness.
 
 ## 7. Observability (Langfuse, mirroring `sql_chatbot`)
 - One trace per question, name `chat`; `session_id` = `thread_id`; `user_id` = optional
