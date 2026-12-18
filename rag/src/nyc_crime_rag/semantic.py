@@ -335,6 +335,10 @@ def crime_types_in(text: str) -> list[str]:
 def is_follow_up(message: str, plan: dict, previous: dict | None) -> bool:
     if not previous or plan.get("intent") not in ("data", "forecast"):
         return False
+    if previous.get("intent") in ("data", "forecast") and plan["intent"] != previous["intent"]:
+        # "what about a murder prediction?" after a count: a new request, not a change to the
+        # previous one (merging would keep the previous intent).
+        return False
     if plan.get("refers_to_previous_result"):
         return True
     return bool(_FOLLOW_UP.search(message)) and len(message.split()) <= 12

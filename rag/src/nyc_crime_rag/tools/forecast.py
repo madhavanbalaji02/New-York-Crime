@@ -16,14 +16,20 @@ one neighborhood, and 2020 NTA codes start with the borough's code (BK0101 is in
 from __future__ import annotations
 
 import datetime as dt
+import time
 
 from nyc_crime_rag.config import settings
+from nyc_crime_rag.forecast_slots import Coverage
 from nyc_crime_rag.knowledge.lookup import BOROUGH_NTA_PREFIX
 from nyc_crime_rag.tools.postgres import connection, fetch
 
 # graph crime categories -> studio rollup rows
 STUDIO_ROLLUPS = {"Violent": "violent_count", "Property": "property_count",
                   "Drug": "drug_count", "Weapons": "weapon_count"}
+
+
+STUDIO_TOTAL = "total_count"
+_STUDIO_NAMES = {v: k for k, v in STUDIO_ROLLUPS.items()}
 
 
 def studio_crime_type(name: str) -> str:
@@ -82,10 +88,58 @@ async def crime_type_forecast(area: dict | None, crime_types: list[str],
                                        "end": end, **params})
 
 
+def coverage_area_type(area: dict | None) -> str:
+    """The area type whose rows answer for an area (boroughs and the city sum neighborhoods)."""
+    return area["area_type"] if area and area["area_type"] != "borough" else "neighborhood"
+
+
+_cov_cache: dict[str, tuple[float, dict[str, Coverage]]] = {}
+_COV_TTL = 300.0
+
+
+def _iso(v) -> dt.date | None:
+    if v is None:
+        return None
+    return v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v)[:10])
+
+
+async def total_coverage() -> dict[str, Coverage]:
+    """Dates the daily-total forecasts cover, per geography type (aggregates only)."""
+    hit = _cov_cache.get("total")
+    if hit and time.monotonic() - hit[0] < _COV_TTL:
+        return hit[1]
+    async with connection() as conn:
+        _, rows, _ = await fetch(conn, "SELECT geography_type AS area_type, min(date) AS first, "
+                                       "max(date) AS last FROM predictions GROUP BY 1")
+    out = {r["area_type"]: Coverage(_iso(r["first"]), _iso(r["last"])) for r in rows}
+    _cov_cache["total"] = (time.monotonic(), out)
+    return out
+
+
+async def type_coverage() -> dict[str, Coverage]:
+    """Dates and targets the per-crime-type forecasts cover, per area type, with the latest
+    data date a batch was trained on (aggregates only)."""
+    hit = _cov_cache.get("by_type")
+    if hit and time.monotonic() - hit[0] < _COV_TTL:
+        return hit[1]
+    async with connection(settings().pg_analytics_db) as conn:
+        _, rows, _ = await fetch(conn, """
+            SELECT area_type, min(target_date) AS first, max(target_date) AS last,
+                   max(process_date) AS generated, array_agg(DISTINCT crime_type) AS targets
+            FROM studio_area_snapshot GROUP BY area_type""")
+    out = {r["area_type"]: Coverage(
+        _iso(r["first"]), _iso(r["last"]), _iso(r["generated"]),
+        frozenset(_STUDIO_NAMES.get(t, "total" if t == STUDIO_TOTAL else t)
+                  for t in (r["targets"] or []))) for r in rows}
+    _cov_cache["by_type"] = (time.monotonic(), out)
+    return out
+
+
 async def forecast_coverage():
-    """Date range the forecasts currently cover (for clamping and telling the user)."""
+    """Date range the daily-total forecasts cover (first, last); (None, None) when there are
+    none."""
     async with connection() as conn:
         _, rows, _ = await fetch(conn, "SELECT min(date) AS first, max(date) AS last "
                                        "FROM predictions WHERE geography_type = 'neighborhood'")
-    r = rows[0]
-    return dt.date.fromisoformat(r["first"]), dt.date.fromisoformat(r["last"])
+    r = rows[0] if rows else {}
+    return _iso(r.get("first")), _iso(r.get("last"))

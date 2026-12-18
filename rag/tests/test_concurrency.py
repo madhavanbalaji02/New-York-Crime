@@ -223,8 +223,12 @@ async def test_ready_reports_graph_freshness_versions_and_queue(app_env, monkeyp
         return {"data_through": "2026-11-27", "graph_through": "2026-11-20",
                 "dataset_version": "pg:2026-11-27;graph:2026-11-20"}
 
+    async def stale_forecasts():
+        return {"status": "stale", "through": "2026-11-30", "days_ahead": -1}
+
     monkeypatch.setattr(api, "_checks", checks)
     monkeypatch.setattr(api.agent, "data_context", ctx)
+    monkeypatch.setattr(api.agent, "forecast_status", stale_forecasts)
     monkeypatch.setattr(api.llm, "availability", lambda: (True, 0))
     async with _client() as c:
         r = await c.get("/rag-api/health/ready")
@@ -232,6 +236,8 @@ async def test_ready_reports_graph_freshness_versions_and_queue(app_env, monkeyp
     assert r.status_code == 200 and body["status"] == "degraded"
     assert body["graph_lag_days"] == 7 and body["checks"]["graph_fresh"] is True
     assert body["checks"]["versions_agree"] is False
+    # Forecast freshness is reported, never a check: stale forecasts don't fail readiness.
+    assert body["forecast"]["status"] == "stale" and "forecast" not in body["checks"]
 
     monkeypatch.setattr(api.llm, "availability", lambda: (False, 60))
     async with _client() as c:

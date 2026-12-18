@@ -203,7 +203,8 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
                               "language": final.get("language"), "models": models,
                               "validation": (final.get("validation") or {}).get("status"),
                               "stages": tm.stages},
-                    level="DEFAULT" if outcome in ("answered", "off_topic", "clarify")
+                    level="DEFAULT" if outcome in ("answered", "off_topic", "clarify",
+                                                     "unavailable")
                     else "WARNING",
                     status_message=final.get("error"),
                 )
@@ -466,6 +467,8 @@ async def ready():
         checks["versions_agree"] = lag == 0
     except Exception:  # noqa: BLE001
         checks["graph_fresh"] = checks["versions_agree"] = False
+    # Forecast freshness is reported, never required: chat answers history without it.
+    detail["forecast"] = await agent.forecast_status()
     ai = _ai()
     checks["model"] = ai["available"]
     cap = app_state["capacity"].snapshot() if "capacity" in app_state else {}

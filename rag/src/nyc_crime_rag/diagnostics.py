@@ -112,6 +112,8 @@ def contract_stage(raw: str) -> str:
 
 
 def _number_kind(raw: str, value: float) -> str:
+    if raw.isalpha():
+        return "word"
     if raw.endswith("%") or raw.lower().endswith("percent"):
         return "percent"
     if "." in raw:

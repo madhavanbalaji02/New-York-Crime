@@ -16,6 +16,11 @@ fixed New York date (2026-12-08):
     answer   a candidate answer and its structured claims against an evidence packet -> the
              claim validator; checks acceptance or the kinds of problems found
     sql      a query the LLM SQL/Cypher writer might produce -> the read-only guards
+    conversation
+             a whole chat through the real graph (planner output per turn from the case,
+             synthetic forecast tables, no answer model); checks the last turn's route,
+             outcome, forecast availability reason, missing slots, stored plan, whether the
+             forecast tables were queried and how many planner / answer calls it took
     resolve  borough / crime type / place-ranking resolution on their own
     text     message-level rules (privacy requests, safety words)
 
@@ -39,8 +44,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 import yaml
+from langgraph.checkpoint.memory import MemorySaver
 
-from nyc_crime_rag import agent, resolve, semantic
+from nyc_crime_rag import agent, forecast_slots, resolve, semantic
 from nyc_crime_rag.claims import query_id
 from nyc_crime_rag.compiler import Clarify, Compiled, _output_columns, compile_plan
 from nyc_crime_rag.evidence import Evidence, data_only_answer, validate_answer
@@ -238,6 +244,139 @@ async def run_plan(case: dict) -> tuple[list[str], dict]:
     return failures, observed
 
 
+# Synthetic forecast tables for conversation cases: covered from 2026-10-01 to 2026-12-15
+# (a week past TODAY), every supported target; Burglary is forecast as exactly zero; the area
+# with id "999" has no rows. A case may move `coverage_last` (a stale or short pipeline).
+_FC_FIRST, _FC_LAST = dt.date(2026, 10, 1), dt.date(2026, 12, 15)
+_FC_TARGETS = frozenset({*forecast_slots.FORECAST_CRIME_TYPES,
+                         *forecast_slots.FORECAST_CATEGORIES, "total"})
+
+
+async def run_conversation(case: dict) -> tuple[list[str], dict]:
+    places = dict(case.get("places") or {})
+    ambiguous = case.get("ambiguous") or {}
+    last_day = dt.date.fromisoformat(case.get("coverage_last", _FC_LAST.isoformat()))
+    calls = {"planner": 0, "answer": 0, "queries": 0}
+    turns = list(case["turns"])
+    planners = iter([t.get("planner") for t in turns])
+    current: dict = {}
+
+    async def invoke(_model, _messages):
+        calls["planner"] += 1
+        return agent.Plan(**raw_plan(current["message"], current.get("planner")))
+
+    async def ctx():
+        return CTX
+
+    async def lookup(_run, name):
+        if name in ambiguous:
+            return {"primary": None, "candidates": [], "ambiguous": ambiguous[name]}
+        key = next((k for k in places if k.lower() == name.lower()), None)
+        if not key:
+            return {"primary": None, "candidates": []}
+        return {"primary": place(places[key]), "candidates": [place(places[key])]}
+
+    async def no_building(_name):
+        return None
+
+    def cov() -> dict:
+        c = forecast_slots.Coverage(_FC_FIRST, last_day, dt.date(2026, 11, 27), _FC_TARGETS)
+        return {t: c for t in forecast_slots.AREA_TYPES if t != "borough"}
+
+    async def coverage():
+        return cov()
+
+    async def by_type(area, types, start, end):
+        calls["queries"] += 1
+        if area and str(area["id"]) == "999":
+            return ["date", "crime_type", "predicted", "low", "high"], [], False
+        rows, day = [], start
+        while day <= end:
+            for t in types or ["total"]:
+                n = 0.0 if t == "Burglary" else 3.0
+                rows.append({"date": day.isoformat(), "crime_type": t, "predicted": n,
+                             "low": 0.0 if n == 0 else 1.0, "high": 0.0 if n == 0 else 5.0})
+            day += dt.timedelta(days=1)
+        return ["date", "crime_type", "predicted", "low", "high"], rows, False
+
+    async def totals(area, start, end):
+        calls["queries"] += 1
+        if area and str(area["id"]) == "999":
+            return ["date", "predicted_crimes"], [], False
+        return ["date", "predicted_crimes"], [{"date": start.isoformat(),
+                                               "predicted_crimes": 12.0}], False
+
+    async def write(_system, _user):
+        calls["answer"] += 1
+        return "", {"claims": []}, []  # no claims: the validator falls back to data-only
+
+    async def no_retrieval(*a, **k):
+        return {"examples": [], "glossary": [], "profiles": []}
+
+    observed: dict = {}
+    with ExitStack() as stack:
+        for target, attr, value in (
+                (agent.llm, "invoke", invoke),
+                (agent.llm, "chat_model", lambda *a, **k: SimpleNamespace(
+                    with_structured_output=lambda *a, **k: None)),
+                (agent, "data_context", ctx), (agent, "aresolve_place", lookup),
+                (agent, "_locate_building", no_building),
+                (agent, "emit", lambda e, d: None), (agent, "_write", write),
+                (agent, "_retrieve", no_retrieval),
+                (agent, "settings", lambda: SimpleNamespace(
+                    history_turns=5, max_result_rows=1000, llm_rows=30,
+                    pg_analytics_db="analytics", max_query_attempts=3)),
+                (agent, "today_ny", lambda: TODAY), (resolve, "today_nyc", lambda: TODAY),
+                (agent.forecast, "type_coverage", coverage),
+                (agent.forecast, "total_coverage", coverage),
+                (agent.forecast, "crime_type_forecast", by_type),
+                (agent.forecast, "total_forecast", totals)):
+            stack.enter_context(mock.patch.object(target, attr, value))
+        graph = agent.build_graph(MemorySaver())
+        config = {"configurable": {"thread_id": f"offline-{case['id']}"}}
+        failures: list[str] = []
+        for i, turn in enumerate(turns):
+            current.clear()
+            current.update(turn, planner=next(planners))
+            before = dict(calls)
+            out = await graph.ainvoke({"message": turn["message"]}, config)
+            if out.get("outcome") == "clarify" and calls["queries"] > before["queries"]:
+                failures.append(f"turn {i + 1} queried the forecast tables while asking")
+            slots = out.get("forecast_slots") or {}
+            plan = out.get("plan") or {}
+            rows = out.get("rows") or []
+            observed = {
+                "route": out.get("route"), "outcome": out.get("outcome"),
+                "reason": ((out.get("description") or {}).get("reason")
+                           or (slots.get("reason") if out.get("outcome") == "clarify" else None)),
+                "missing": slots.get("missing") or [],
+                "defaulted": slots.get("defaulted") or [],
+                "crime_types": plan.get("crime_types"),
+                "places": [p["primary"]["name"] for p in out.get("places") or []],
+                "period": (f"{plan.get('time_start')}..{plan.get('time_end')}"
+                           if plan.get("time_start") else None),
+                "queried": calls["queries"] > before["queries"],
+                "planner_calls": calls["planner"] - before["planner"],
+                "answer_calls": calls["answer"] - before["answer"],
+                "rows": len(rows),
+                "zero_row": any(r.get("predicted") == 0 for r in rows),
+                "text": out.get("answer") or "",
+            }
+    exp = case.get("expect", {})
+    for key in ("route", "outcome", "reason", "missing", "defaulted", "crime_types", "places",
+                "period",
+                "queried", "planner_calls", "answer_calls", "zero_row"):
+        if key in exp and observed.get(key) != exp[key]:
+            failures.append(f"{key}: expected {exp[key]!r}, got {observed.get(key)!r}")
+    for s in exp.get("says", []):
+        if s.lower() not in observed["text"].lower():
+            failures.append(f"reply lacks {s!r}")
+    for s in exp.get("never_says", []):
+        if s.lower() in observed["text"].lower():
+            failures.append(f"reply says {s!r}")
+    return failures, observed
+
+
 def _bound_values(compiled: Compiled) -> dict:
     """The values bound to the query's LIMIT and population floor (never literals)."""
     out = {}
@@ -355,6 +494,8 @@ def run(categories: set[str] | None = None) -> list[dict]:
         try:
             if kind == "plan":
                 failures, observed = asyncio.run(run_plan(case))
+            elif kind == "conversation":
+                failures, observed = asyncio.run(run_conversation(case))
             elif kind == "answer":
                 failures, observed = run_answer(case, fixtures)
             elif kind == "sql":
@@ -389,6 +530,7 @@ def metrics(results: list[dict]) -> dict:
         "follow_ups": rate([r for r in results if r["category"] == "follow-ups"]),
         "guardrails": rate([r for r in results if r["category"] in GUARDRAIL_CATEGORIES]),
         "sql_guard": rate([r for r in results if r["kind"] == "sql"]),
+        "forecast_conversations": rate([r for r in results if r["kind"] == "conversation"]),
     }
 
 
