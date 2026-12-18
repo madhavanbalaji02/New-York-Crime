@@ -427,6 +427,38 @@ def log_to_mlflow(area_type: str, models: dict, metrics: dict, horizon: int) -> 
     return {"name": name, "version": f"v{version}", "run_id": run.info.run_id}
 
 
+def record_to_ledger(conn, rows: pd.DataFrame, area_type: str, model: dict, metrics: dict,
+                     cube: Cube, data_version: str) -> dict:
+    """Lineage and the issued forecasts (gold_ml.ledger). Every studio run is served today, so
+    it is recorded as the champion with that decision stated; the previous champion is
+    retired. Forecasts already issued from the same data cutoff are kept, never replaced."""
+    from nyc_crime_scripts.gold_ml import ledger
+
+    ledger.upgrade(conn)
+    run_id = f"{model['name']}/{model['version']}"
+    holdout_start = cube.dates[cube.last - HOLDOUT_DAYS + 1].date()
+    inserted = ledger.record_model_run(conn, ledger.ModelRun(
+        model_run_id=run_id, model_name=model["name"], model_version=model["version"],
+        mlflow_run_id=model.get("run_id"), area_type=area_type, code_commit=ledger.code_commit(),
+        feature_version=ledger.feature_version(FEATURES, PARAMS),
+        train_start=cube.dates[0].date(), train_end=holdout_start - timedelta(days=1),
+        data_through=cube.dates[-1].date(), data_version=data_version,
+        params={**PARAMS, "max_horizon": MAX_HORIZON, "holdout_days": HOLDOUT_DAYS},
+        evaluation_summary={k: v for k, v in metrics.items() if isinstance(v, int | float)}))
+    if inserted:
+        ledger.set_lifecycle(conn, run_id, "champion", "promoted_without_gate",
+                             "every studio run is served until champion/challenger gates exist")
+    issued = ledger.record_issued(conn, ledger.issued_rows(rows, run_id, datetime.now(UTC)))
+    return {"model_run_id": run_id, "new_run": inserted, "issued_new": issued}
+
+
+def data_version() -> str:
+    from nyc_crime_scripts.gold_ml.forecast_eval import data_version_of
+    from nyc_crime_scripts.lakehouse import catalog
+
+    return data_version_of(catalog().load_table("gold.daily_area_counts"))
+
+
 def forecast_horizon(process_date: date, today: date, days_ahead: int) -> int:
     """Days to predict: from the day after the data through days_ahead past today (+1 buffer,
     the same staleness buffer as the totals forecast)."""
@@ -459,10 +491,19 @@ def run(area_type: str, use_mlflow: bool = True) -> dict:
 
         ev.write(evaluation, area_type, process_date,
                  cube.dates[cube.last - HOLDOUT_DAYS + 1].date(), process_date)
+    # Last, after everything that existed before the ledger: a ledger failure fails the task
+    # (forecasts must never go unrecorded silently) but cannot stop the snapshot being served.
+    lineage = {}
+    if use_mlflow:
+        import psycopg
+
+        with psycopg.connect(s.pg_conninfo(s.pg_analytics_db)) as conn, conn.transaction():
+            lineage = record_to_ledger(conn, rows, area_type, model, metrics, cube,
+                                       data_version())
     log.info("%s: wrote %d rows for %s..%s", area_type, written, rows["target_date"].min(),
              rows["target_date"].max())
     return {"area_type": area_type, "rows": written, "process_date": str(process_date),
-            **metrics}
+            **lineage, **metrics}
 
 
 def main() -> None:

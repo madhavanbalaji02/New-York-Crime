@@ -1,0 +1,351 @@
+"""The forecast ledger: model lineage, immutable issued forecasts, finalized outcomes and
+forecast-versus-actual evaluations, in nyc_crime_analytics next to studio_area_snapshot.
+
+Why a ledger: studio_area_snapshot is a serving table. Each run deletes and rewrites its own
+batch and only the last KEEP_PROCESS_DATES batches are kept, so a forecast is gone before its
+actual count is published (NYPD publishes quarterly). The ledger keeps what was issued:
+
+    forecast_model_run        one row per trained model (MLflow name/version, code commit,
+                              feature version, training window, data version, parameters,
+                              holdout summary, lifecycle candidate | champion | retired,
+                              promotion decision and reason)
+    forecast_issued           one row per issued forecast, written once and never changed
+                              (a trigger refuses UPDATE and DELETE)
+    forecast_outcome          the actual count of a finalized day, per data version, append-only
+                              (a later revision of the same day is a new row, not an update)
+    forecast_evaluation_run   one row per evaluation of one outcome data version: matched,
+                              unmatched and missing counts, stale-forecast flag
+    forecast_evaluation       metrics per slice: model run x crime type x area type x area x
+                              horizon bucket x time bucket, for the model and two baselines
+
+Issued forecasts are keyed by what they forecast and the data they were made from (area type,
+area, crime target, target date, time bucket, training-data cutoff). The studio models retrain
+nightly on the same data until NYPD publishes again, so a key that included the model run would
+store ~600k near-identical rows a night; this key keeps the first forecast issued from each
+data cutoff, and later runs only add target dates not yet issued. Each row still names the
+model run that issued it.
+
+The schema is versioned (forecast_ledger_schema) and reversible: `upgrade` is additive and
+idempotent, `downgrade` drops only what `upgrade` created. Read by the chat assistant's
+read-only role (default privileges in infra/postgres/init grant SELECT on new tables).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
+SCHEMA_VERSION = 1
+INTERVAL_LEVEL = 0.8  # studio's 10th-90th percentile models
+LIFECYCLE = ("candidate", "champion", "retired")
+
+UPGRADE = [
+    """CREATE TABLE IF NOT EXISTS forecast_ledger_schema (
+        version     integer     PRIMARY KEY,
+        applied_at  timestamptz NOT NULL DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS forecast_model_run (
+        model_run_id        text        PRIMARY KEY,
+        model_name          text        NOT NULL,
+        model_version       text        NOT NULL,
+        mlflow_run_id       text,
+        area_type           text        NOT NULL,
+        code_commit         text,
+        feature_version     text        NOT NULL,
+        train_start         date        NOT NULL,
+        train_end           date        NOT NULL,
+        data_through        date        NOT NULL,
+        data_version        text        NOT NULL,
+        params              jsonb       NOT NULL DEFAULT '{}'::jsonb,
+        evaluation_summary  jsonb       NOT NULL DEFAULT '{}'::jsonb,
+        lifecycle_state     text        NOT NULL DEFAULT 'candidate'
+            CHECK (lifecycle_state IN ('candidate', 'champion', 'retired')),
+        promotion_decision  text,
+        promotion_reason    text,
+        created_at          timestamptz NOT NULL DEFAULT now(),
+        CHECK (train_start <= train_end AND train_end <= data_through))""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_model_run_area_state
+        ON forecast_model_run (area_type, lifecycle_state, created_at DESC)""",
+    """CREATE TABLE IF NOT EXISTS forecast_issued (
+        issue_id              bigserial   PRIMARY KEY,
+        model_run_id          text        NOT NULL REFERENCES forecast_model_run (model_run_id),
+        forecast_created_at   timestamptz NOT NULL,
+        target_date           date        NOT NULL,
+        time_bucket           text        NOT NULL DEFAULT 'day',
+        horizon_days          integer     NOT NULL CHECK (horizon_days >= 1),
+        geography_type        text        NOT NULL,
+        geography_id          text        NOT NULL,
+        geography_name        text,
+        crime_target          text        NOT NULL,
+        predicted_mean        double precision NOT NULL CHECK (predicted_mean >= 0),
+        predicted_lower       double precision,
+        predicted_upper       double precision,
+        interval_level        double precision,
+        training_data_cutoff  date        NOT NULL,
+        CHECK (target_date > training_data_cutoff),
+        CHECK ((predicted_lower IS NULL) = (predicted_upper IS NULL)),
+        CHECK (predicted_lower IS NULL OR predicted_lower <= predicted_upper),
+        CHECK ((predicted_lower IS NULL) = (interval_level IS NULL)),
+        UNIQUE (geography_type, geography_id, crime_target, target_date, time_bucket,
+                training_data_cutoff))""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_issued_target
+        ON forecast_issued (geography_type, crime_target, target_date)""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_issued_run
+        ON forecast_issued (model_run_id, target_date)""",
+    """CREATE TABLE IF NOT EXISTS forecast_outcome (
+        outcome_id           bigserial   PRIMARY KEY,
+        geography_type       text        NOT NULL,
+        geography_id         text        NOT NULL,
+        crime_target         text        NOT NULL,
+        observation_date     date        NOT NULL,
+        time_bucket          text        NOT NULL DEFAULT 'day',
+        actual_count         integer     NOT NULL CHECK (actual_count >= 0),
+        source_data_version  text        NOT NULL,
+        data_through         date        NOT NULL,
+        finalized_at         timestamptz NOT NULL,
+        CHECK (observation_date <= data_through),
+        UNIQUE (geography_type, geography_id, crime_target, observation_date, time_bucket,
+                source_data_version))""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_outcome_lookup
+        ON forecast_outcome (geography_type, crime_target, observation_date)""",
+    """CREATE TABLE IF NOT EXISTS forecast_evaluation_run (
+        evaluation_run_id     bigserial   PRIMARY KEY,
+        geography_type        text        NOT NULL,
+        outcome_data_version  text        NOT NULL,
+        data_through          date        NOT NULL,
+        finalized_through     date        NOT NULL,
+        matched               integer     NOT NULL,
+        unmatched_forecasts   integer     NOT NULL,
+        unforecast_outcomes   integer     NOT NULL,
+        stale_forecast        boolean     NOT NULL,
+        latest_issued_at      timestamptz,
+        evaluated_at          timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (geography_type, outcome_data_version))""",
+    """CREATE TABLE IF NOT EXISTS forecast_evaluation (
+        evaluation_id       bigserial   PRIMARY KEY,
+        evaluation_run_id   bigint      NOT NULL
+            REFERENCES forecast_evaluation_run (evaluation_run_id) ON DELETE CASCADE,
+        model_run_id        text        NOT NULL REFERENCES forecast_model_run (model_run_id),
+        predictor           text        NOT NULL
+            CHECK (predictor IN ('model', 'seasonal_naive', 'historical_average')),
+        crime_target        text        NOT NULL,
+        geography_type      text        NOT NULL,
+        geography_id        text        NOT NULL,
+        horizon_bucket      text        NOT NULL,
+        time_bucket         text        NOT NULL DEFAULT 'day',
+        period_start        date        NOT NULL,
+        period_end          date        NOT NULL,
+        n                   integer     NOT NULL CHECK (n > 0),
+        actual_total        double precision NOT NULL,
+        predicted_total     double precision NOT NULL,
+        mae                 double precision NOT NULL,
+        wape                double precision,
+        rmse                double precision NOT NULL,
+        poisson_deviance    double precision NOT NULL,
+        bias                double precision NOT NULL,
+        interval_coverage   double precision,
+        interval_n          integer     NOT NULL DEFAULT 0,
+        interval_level      double precision,
+        evaluated_at        timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (evaluation_run_id, model_run_id, predictor, crime_target, geography_type,
+                geography_id, horizon_bucket, time_bucket))""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_evaluation_slice
+        ON forecast_evaluation (geography_type, crime_target, geography_id, horizon_bucket,
+                                evaluated_at DESC)""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_evaluation_run_model
+        ON forecast_evaluation (model_run_id, predictor)""",
+    # Issued forecasts and outcomes are never changed after they are written.
+    """CREATE OR REPLACE FUNCTION forecast_ledger_immutable() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION '% rows are immutable (% refused)', TG_TABLE_NAME, TG_OP;
+        END $$""",
+    """DROP TRIGGER IF EXISTS forecast_issued_immutable ON forecast_issued""",
+    """CREATE TRIGGER forecast_issued_immutable BEFORE UPDATE OR DELETE ON forecast_issued
+        FOR EACH ROW EXECUTE FUNCTION forecast_ledger_immutable()""",
+    """DROP TRIGGER IF EXISTS forecast_outcome_immutable ON forecast_outcome""",
+    """CREATE TRIGGER forecast_outcome_immutable BEFORE UPDATE OR DELETE ON forecast_outcome
+        FOR EACH ROW EXECUTE FUNCTION forecast_ledger_immutable()""",
+    """INSERT INTO forecast_ledger_schema (version) VALUES (1) ON CONFLICT DO NOTHING""",
+]
+
+DOWNGRADE = [
+    "DROP TABLE IF EXISTS forecast_evaluation",
+    "DROP TABLE IF EXISTS forecast_evaluation_run",
+    "DROP TABLE IF EXISTS forecast_outcome",
+    "DROP TABLE IF EXISTS forecast_issued",
+    "DROP TABLE IF EXISTS forecast_model_run",
+    "DROP FUNCTION IF EXISTS forecast_ledger_immutable()",
+    "DROP TABLE IF EXISTS forecast_ledger_schema",
+]
+
+
+def upgrade(conn) -> None:
+    """Additive and idempotent: safe to run before every write."""
+    for stmt in UPGRADE:
+        conn.execute(stmt)
+
+
+def downgrade(conn) -> None:
+    """Drops only the ledger (destroys its history: for a rollback of this release only)."""
+    for stmt in DOWNGRADE:
+        conn.execute(stmt)
+
+
+# ── model runs ──────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class ModelRun:
+    model_run_id: str
+    model_name: str
+    model_version: str
+    area_type: str
+    feature_version: str
+    train_start: date
+    train_end: date
+    data_through: date
+    data_version: str
+    mlflow_run_id: str | None = None
+    code_commit: str | None = None
+    params: dict = field(default_factory=dict)
+    evaluation_summary: dict = field(default_factory=dict)
+    lifecycle_state: str = "candidate"
+    promotion_decision: str | None = None
+    promotion_reason: str | None = None
+
+
+def feature_version(features: list[str], params: dict) -> str:
+    """A short, stable hash of the feature list and model parameters."""
+    blob = json.dumps({"features": list(features), "params": params}, sort_keys=True,
+                      default=str)
+    return "fv_" + hashlib.sha256(blob.encode()).hexdigest()[:12]
+
+
+def code_commit() -> str | None:
+    """The image's source commit (set at build time), if known."""
+    return os.environ.get("GIT_COMMIT") or os.environ.get("SOURCE_COMMIT") or None
+
+
+_RUN_COLUMNS = ("model_run_id", "model_name", "model_version", "mlflow_run_id", "area_type",
+                "code_commit", "feature_version", "train_start", "train_end", "data_through",
+                "data_version", "params", "evaluation_summary", "lifecycle_state",
+                "promotion_decision", "promotion_reason")
+
+
+def record_model_run(conn, run: ModelRun) -> bool:
+    """Inserts the run once; a run already recorded is left as it was. True if inserted."""
+    if run.lifecycle_state not in LIFECYCLE:
+        raise ValueError(f"unknown lifecycle state {run.lifecycle_state!r}")
+    values = [getattr(run, c) for c in _RUN_COLUMNS]
+    values[_RUN_COLUMNS.index("params")] = json.dumps(run.params, default=str)
+    values[_RUN_COLUMNS.index("evaluation_summary")] = json.dumps(run.evaluation_summary,
+                                                                   default=str)
+    cur = conn.execute(
+        f"INSERT INTO forecast_model_run ({', '.join(_RUN_COLUMNS)}) "
+        f"VALUES ({', '.join(['%s'] * len(_RUN_COLUMNS))}) ON CONFLICT DO NOTHING", values)
+    return cur.rowcount == 1
+
+
+def set_lifecycle(conn, model_run_id: str, state: str, decision: str, reason: str) -> None:
+    """Moves one run to a lifecycle state; promoting a champion retires the area type's
+    previous champion. The decision and reason are recorded with it."""
+    if state not in LIFECYCLE:
+        raise ValueError(f"unknown lifecycle state {state!r}")
+    if state == "champion":
+        conn.execute(
+            "UPDATE forecast_model_run SET lifecycle_state = 'retired', "
+            "promotion_decision = 'replaced', promotion_reason = %s "
+            "WHERE lifecycle_state = 'champion' AND model_run_id <> %s AND area_type = "
+            "(SELECT area_type FROM forecast_model_run WHERE model_run_id = %s)",
+            (f"replaced by {model_run_id}", model_run_id, model_run_id))
+    conn.execute(
+        "UPDATE forecast_model_run SET lifecycle_state = %s, promotion_decision = %s, "
+        "promotion_reason = %s WHERE model_run_id = %s", (state, decision, reason, model_run_id))
+
+
+# ── issued forecasts ────────────────────────────────────────────────────────────────────
+
+ISSUED_COLUMNS = ("model_run_id", "forecast_created_at", "target_date", "time_bucket",
+                  "horizon_days", "geography_type", "geography_id", "geography_name",
+                  "crime_target", "predicted_mean", "predicted_lower", "predicted_upper",
+                  "interval_level", "training_data_cutoff")
+
+
+def issued_rows(snapshot, model_run_id: str, created_at: datetime) -> list[tuple]:
+    """studio_area_snapshot rows -> forecast_issued tuples. Crime targets keep the studio's
+    series names (Robbery, violent_count, total_count); intervals are the 10th-90th
+    percentile models."""
+    out = []
+    for r in snapshot.itertuples(index=False):
+        lo, hi = getattr(r, "predicted_count_low", None), getattr(r, "predicted_count_high", None)
+        has_interval = lo is not None and hi is not None and lo == lo and hi == hi  # not NaN
+        target, cutoff = _as_date(r.target_date), _as_date(r.process_date)
+        out.append((model_run_id, created_at, target, "day", (target - cutoff).days,
+                    r.area_type, str(r.area_id), getattr(r, "area_name", None), r.crime_type,
+                    float(r.predicted_count),
+                    float(min(lo, hi)) if has_interval else None,
+                    float(max(lo, hi)) if has_interval else None,
+                    INTERVAL_LEVEL if has_interval else None, cutoff))
+    return out
+
+
+def record_issued(conn, rows: list[tuple]) -> int:
+    """Appends issued forecasts; one already issued for the same key is never replaced.
+    Returns the number of new rows."""
+    if not rows:
+        return 0
+    # One transaction (a savepoint inside the caller's): the staging table lives until it ends.
+    with conn.transaction():
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _issued (LIKE forecast_issued "
+                     "INCLUDING DEFAULTS) ON COMMIT DROP")
+        conn.execute("TRUNCATE _issued")
+        with conn.cursor().copy(f"COPY _issued ({', '.join(ISSUED_COLUMNS)}) FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row(row)
+        cur = conn.execute(
+            f"INSERT INTO forecast_issued ({', '.join(ISSUED_COLUMNS)}) "
+            f"SELECT {', '.join(ISSUED_COLUMNS)} FROM _issued ON CONFLICT DO NOTHING")
+        return cur.rowcount
+
+
+def _as_date(v) -> date:
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    return date.fromisoformat(str(v)[:10])
+
+
+def main(argv: list[str] | None = None) -> int:
+    """python -m nyc_crime_scripts.gold_ml.ledger status|upgrade|downgrade --confirm-drop"""
+    import argparse
+
+    import psycopg
+
+    from nyc_crime_scripts.config import settings
+
+    p = argparse.ArgumentParser(prog="ledger")
+    p.add_argument("action", choices=("status", "upgrade", "downgrade"))
+    p.add_argument("--confirm-drop", action="store_true",
+                   help="required by downgrade: it deletes the ledger's history")
+    args = p.parse_args(argv)
+    if args.action == "downgrade" and not args.confirm_drop:
+        p.error("downgrade drops every ledger table and its history; add --confirm-drop")
+    s = settings()
+    with psycopg.connect(s.pg_conninfo(s.pg_analytics_db)) as conn, conn.transaction():
+        if args.action == "upgrade":
+            upgrade(conn)
+        elif args.action == "downgrade":
+            downgrade(conn)
+        exists = conn.execute("SELECT to_regclass('forecast_ledger_schema')").fetchone()[0]
+        version = (conn.execute("SELECT max(version) FROM forecast_ledger_schema").fetchone()[0]
+                   if exists else None)
+    print(f"forecast ledger schema version: {version if version is not None else 'absent'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
