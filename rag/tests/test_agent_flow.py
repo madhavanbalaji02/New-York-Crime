@@ -10,6 +10,7 @@ from plans import BRONX, BROOKLYN, CASES, CTX, FOLLOW_UPS, MANHATTAN, P75, QUEEN
 
 from nyc_crime_rag import agent, semantic
 from nyc_crime_rag.compiler import Compiled, compile_plan
+from nyc_crime_rag.forecast_slots import Coverage
 
 pytestmark = pytest.mark.asyncio
 
@@ -142,7 +143,8 @@ async def test_unresolved_place_asks_instead_of_answering_for_fewer_places(monke
 @pytest.fixture
 def forecasts(monkeypatch):
     async def coverage():
-        return dt.date(2026, 12, 1), dt.date(2026, 12, 31)
+        cov = Coverage(dt.date(2026, 12, 1), dt.date(2026, 12, 31))
+        return {"neighborhood": cov, "precinct": cov}
 
     async def total(area_, start, end):
         if area_ and area_["name"] == "Bronx":
@@ -150,7 +152,7 @@ def forecasts(monkeypatch):
         n = 10.0 if area_ is None else float(len(area_["name"]))
         return ["date", "predicted_crimes"], [{"date": str(start), "predicted_crimes": n}], False
 
-    monkeypatch.setattr(agent.forecast, "forecast_coverage", coverage)
+    monkeypatch.setattr(agent.forecast, "total_coverage", coverage)
     monkeypatch.setattr(agent.forecast, "total_forecast", total)
     monkeypatch.setattr(agent, "today_ny", lambda: dt.date(2026, 12, 8))
 
@@ -186,7 +188,9 @@ async def test_forecast_outside_coverage_is_clamped_or_refused(forecasts):
     assert any("2026-12-31" in c for c in out["caveats"])
     plan = {**plan, "time_start": "2027-03-01", "time_end": "2027-03-02"}
     out = await agent.forecast_analyst({"plan": plan, "places": []})
-    assert out["outcome"] == "no_valid_query" and "2026-12-31" in out["error"]
+    # A fixed reply naming the available dates (no model call), never "no records" or zero.
+    assert out["outcome"] == "unavailable" and "2026-12-31" in out["answer"]
+    assert out["description"]["reason"] == "outside_forecast_horizon"
 
 
 # ── validated answers ──

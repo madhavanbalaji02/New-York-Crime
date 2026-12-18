@@ -8,6 +8,7 @@ LangGraph's stream writer as custom events.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime as dt
 import json
@@ -22,7 +23,16 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
-from nyc_crime_rag import answer_cache, contract, diagnostics, llm, prompts, resolve, semantic
+from nyc_crime_rag import (
+    answer_cache,
+    contract,
+    diagnostics,
+    forecast_slots,
+    llm,
+    prompts,
+    resolve,
+    semantic,
+)
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import Clarify, Compiled, comparison_windows, compile_plan, plan_period
 from nyc_crime_rag.config import settings, today_ny, window_start
@@ -127,6 +137,12 @@ class State(TypedDict, total=False):
     llm_sql: bool  # the long-tail LLM-written SQL fallback ran
     validation: dict  # {"status": passed | regenerated | data_only, "problems": [...]}
     caveats: list[str]
+    # persisted: a forecast request's slots (crime type, area, window) as structured state,
+    # pending while one is missing; a short reply fills or replaces only the slot it names
+    # (forecast_slots.py). Empty when the conversation moved on to something else.
+    forecast_slots: dict
+    # per run: places already resolved for this turn (a forecast slot reply), or None
+    preset_places: list[dict] | None
 
 
 def emit(event: str, data: Any) -> None:
@@ -198,9 +214,114 @@ def _history(turns: list[Turn], include_queries: bool = True) -> str:
 # ── ① plan ───────────────────────────────────────────────────────────────────────────────
 
 
+_RESET = {
+    # per-run fields (the checkpointer keeps the previous run's values)
+    "places": [], "unresolved_places": [], "examples": [], "glossary": [], "profiles": [],
+    "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
+    "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
+    "fallback": False, "contract_violation": False,
+    "visit": None, "semantics": {}, "params": {}, "description": {},
+    "llm_sql": False, "validation": {}, "caveats": [], "preset_places": None,
+}
+
+
+async def _lookup_area(name: str) -> dict:
+    """One NYC area by name (no model call): the slot reader's place lookup."""
+    try:
+        return await aresolve_place(read_cypher, name)
+    except (GraphUnavailable, CypherError):
+        return {"primary": None}
+
+
+def _forecast_question(slots: dict) -> str:
+    """A standalone question written from the slots (history and retrieval; no prose read)."""
+    plan = slots.get("plan") or {}
+    target = ", ".join(plan.get("crime_types") or []) or "all reported complaints"
+    where = ("New York City" if slots.get("citywide") else
+             ", ".join(p["primary"]["name"] for p in slots.get("places") or []
+                       if p.get("primary")) or "an area not yet chosen")
+    when = (f" from {plan['time_start']} to {plan['time_end']}"
+            if plan.get("time_start") and plan.get("time_end") else "")
+    return f"Forecast of {target} for {where}{when}"
+
+
+async def _slot_reply_turn(state: State, ctx: dict, slots: dict,
+                           reply: forecast_slots.Reply, today: dt.date) -> dict:
+    """A short reply to a forecast: the stored request with only the named slots replaced.
+    No planner call."""
+    message = state["message"]
+    merged, changed = forecast_slots.apply(slots, reply, today)
+    if forecast_slots.spanish(message):
+        merged["language"] = "es"
+    plan = semantic.normalize({**semantic.SemanticFields().model_dump(), **merged["plan"],
+                               "intent": "forecast", "clarification": None}, message)
+    plan["standalone_question"] = _forecast_question({**merged, "plan": plan})
+    merged["plan"] = plan
+    note = (f"'{reply.window.phrase}' was read as {reply.window.start} to {reply.window.end}."
+            if reply.window else None)
+    log.info("forecast slot reply: changed %s", changed or "nothing")
+    turn_metrics().set(follow_up=bool(changed), forecast_slot_reply=True,
+                       dataset_version=ctx.get("dataset_version"))
+    return {**_RESET, "plan": plan, "context": ctx, "follow_up": changed,
+            "reuse_places": False, "period_note": note, "forecast_slots": merged,
+            "preset_places": list(merged.get("places") or [])}
+
+
+def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict,
+                      clarification: str | None) -> tuple[dict, dict, list[dict] | None,
+                                                          str | None]:
+    """A planned forecast as slots: forward windows read from the words, the planner's own
+    slot questions dropped (the gate asks), a pending request's slots kept when this message
+    doesn't name them. -> (plan, slots, preset places, period note)."""
+    plan = dict(planned)
+    if not clarification:
+        plan["clarification"] = None  # the gate asks for missing slots, with fixed text
+    note = None
+    window = forecast_slots.forward_window(message, today)
+    if window:
+        plan["time_start"], plan["time_end"] = window.start.isoformat(), window.end.isoformat()
+        note = f"'{window.phrase}' was read as {window.start} to {window.end}."
+    citywide = bool(forecast_slots._CITYWIDE.search(message)) and not plan.get("places")
+    all_crimes = bool(forecast_slots._ALL_CRIMES.search(message))
+    preset = None
+    rejected: list[str] = []
+    if pending.get("status") == "pending":
+        prev = pending.get("plan") or {}
+        if not plan.get("crime_types") and not all_crimes:
+            plan["crime_types"] = list(prev.get("crime_types") or [])
+            rejected = list(pending.get("rejected_types") or [])
+        if not plan.get("places") and not citywide:
+            preset = list(pending.get("places") or [])
+            citywide = bool(pending.get("citywide"))
+            plan["places"] = [p.get("mentioned") for p in preset]
+        if not plan.get("time_start") and not pending.get("period_defaulted"):
+            plan["time_start"], plan["time_end"] = prev.get("time_start"), prev.get("time_end")
+    defaulted = not plan.get("time_start")
+    if defaulted:
+        w = forecast_slots.default_window(today)
+        plan["time_start"], plan["time_end"] = w.start.isoformat(), w.end.isoformat()
+    slots = {"status": "draft", "plan": plan, "places": preset or [], "citywide": citywide,
+             "all_crimes": all_crimes or not plan.get("crime_types"),
+             "rejected_types": rejected,
+             "period_defaulted": defaulted, "ambiguous": None,
+             "asks_method": bool(forecast_slots.ML_WORDS.search(message)) or bool(
+                 pending.get("asks_method") and pending.get("status") == "pending"),
+             "language": "es" if forecast_slots.spanish(message) else "en"}
+    return plan, slots, preset, note
+
+
 async def plan_node(state: State) -> dict:
     emit("status", {"step": "planning"})
     ctx = await data_context()
+    today = resolve.today_nyc()
+    slots = state.get("forecast_slots")
+    if slots is None:  # never set in this thread (e.g. an answer replayed from the cache)
+        slots = forecast_slots.from_last(state.get("last"))
+    if slots:
+        # A reply to a forecast ("murder", "Brooklyn", "next week"): read without the planner.
+        reply = await forecast_slots.read_reply(state["message"], today, _lookup_area)
+        if reply is not None:
+            return await _slot_reply_turn(state, ctx, slots, reply, today)
     turns = state.get("turns", [])[-settings().history_turns:]
     system = prompts.PLAN_SYSTEM.format(**ctx)
     user = (f"Conversation so far:\n{_history(turns)}\n\n" if turns else "") + \
@@ -217,9 +338,13 @@ async def plan_node(state: State) -> dict:
         plan.other_dataset = True
     message = state["message"]
     planned = semantic.normalize(plan.model_dump(), message)
+    if planned.get("intent") == "data" and forecast_slots.is_forecast_request(message) and \
+            not planned.get("other_dataset") and not (
+                planned.get("time_start") and str(planned["time_start"]) < today.isoformat()):
+        # "murder prediction", "forecast robberies": a forecast whatever the planner said
+        planned = semantic.normalize({**planned, "intent": "forecast"}, message)
     # Deterministic resolution and validation: relative periods in New York time, catalog
     # crime types, borough aliases, ranking direction, allowlists (see resolve.py).
-    today = resolve.today_nyc()
     checked = resolve.check_plan(planned, message, ctx, today)
     planned, period_note, clarification = checked.plan, checked.period_note, checked.clarification
     previous = (state.get("last") or {}).get("semantic")
@@ -235,19 +360,20 @@ async def plan_node(state: State) -> dict:
         clarification = clarification or again.clarification
         reuse_places = "places" not in changed and bool((state.get("last") or {}).get("places"))
         log.info("follow-up: changed %s", changed or "nothing")
+    new_slots: dict = {}
+    preset = None
+    if planned.get("intent") == "forecast":
+        planned, new_slots, preset, note = _forecast_request(
+            planned, message, today, slots, clarification)
+        period_note = note or period_note
+        if preset is not None:
+            reuse_places = False
     if clarification and not planned.get("clarification"):
         planned = {**planned, "clarification": clarification}
     turn_metrics().set(follow_up=bool(changed), dataset_version=ctx.get("dataset_version"))
-    return {
-        "plan": planned, "context": ctx, "follow_up": changed, "reuse_places": reuse_places,
-        # reset per-run fields (the checkpointer keeps the previous run's values)
-        "places": [], "unresolved_places": [], "examples": [], "glossary": [], "profiles": [],
-        "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
-        "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
-        "fallback": False, "contract_violation": False,
-        "visit": None, "semantics": {}, "params": {}, "description": {},
-        "llm_sql": False, "validation": {}, "caveats": [], "period_note": period_note,
-    }
+    return {**_RESET, "plan": planned, "context": ctx, "follow_up": changed,
+            "reuse_places": reuse_places, "period_note": period_note,
+            "forecast_slots": new_slots, "preset_places": preset}
 
 
 # ── ② route ──────────────────────────────────────────────────────────────────────────────
@@ -258,7 +384,10 @@ async def route_node(state: State) -> dict:
     intent = plan["intent"]
     places, unresolved = [], []
     with stage("entity_resolution"):
-        if state.get("reuse_places"):
+        if state.get("preset_places") is not None:
+            # A forecast slot reply resolved its place already; the rest are the stored ones.
+            places = list(state["preset_places"])
+        elif state.get("reuse_places"):
             # A follow-up that didn't name a new place keeps the previous turn's resolved
             # entities exactly (no re-resolution that could pick a different match).
             places = list((state.get("last") or {}).get("places") or [])
@@ -299,13 +428,18 @@ async def route_node(state: State) -> dict:
                  len(places))
         intent = "data"
         plan = semantic.normalize({**plan, "intent": "data"}, state["message"])
-    if unresolved and intent in ("data", "forecast") and not plan.get("clarification"):
+    if unresolved and intent == "data" and not plan.get("clarification"):
         # Never answer for fewer places than were asked about without saying so.
         names = ", ".join(f'"{u}"' for u in unresolved)
         plan = {**plan, "clarification": (
             f"I couldn't find {names} among New York City's neighborhoods, precincts, council "
             "districts or boroughs. Could you give a neighborhood name, a precinct number or a "
             "street address?")}
+    updates: dict = {}
+    if intent == "forecast":
+        plan, updates = _forecast_gate(state, plan, places, unresolved)
+    elif state.get("forecast_slots"):
+        updates = {"forecast_slots": {}}
     route = semantic.route(plan, ctx)
     turn_metrics().set(route=route)
     if route not in ("none", "clarify") and (state.get("period_note") or places):
@@ -316,7 +450,48 @@ async def route_node(state: State) -> dict:
             "note": state.get("period_note"),
             "places": [{"mentioned": p.get("mentioned"), "name": p["primary"]["name"],
                         "type": p["primary"]["area_type"]} for p in places]})
-    return {"route": route, "places": places, "unresolved_places": unresolved, "plan": plan}
+    return {"route": route, "places": places, "unresolved_places": unresolved, "plan": plan,
+            **updates}
+
+
+def _forecast_gate(state: State, plan: dict, places: list[dict],
+                   unresolved: list[str]) -> tuple[dict, dict]:
+    """Every forecast slot filled and supported, or a fixed question (no model call, no query).
+    The request is stored either way, so the next short reply fills only what it names."""
+    slots = dict(state.get("forecast_slots") or {})
+    slots["plan"] = {k: v for k, v in plan.items() if k != "clarification"}
+    slots["places"] = places
+    if places:
+        slots["citywide"] = False
+    slots["unknown_places"] = list(unresolved)
+    es = slots.get("language") == "es"
+    if plan.get("clarification"):  # privacy, an unknown crime type, an ambiguous name
+        if resolve.privacy_request(state["message"]):
+            return plan, {"forecast_slots": {}}  # nothing of a privacy request is kept
+        slots |= {"status": "pending", "missing": [], "reason": "clarification"}
+        return plan, {"forecast_slots": slots}
+    if unresolved:
+        slots["places"] = places + [{"mentioned": u, "primary": {"area_type": "unknown",
+                                                                  "name": u}}
+                                    for u in unresolved]
+    g = forecast_slots.gate(slots, es)
+    slots["places"] = places
+    if g.ready:
+        slots |= {"status": "complete", "missing": [], "reason": None}
+        return plan, {"forecast_slots": slots}
+    slots |= {"status": "pending", "missing": g.missing, "reason": g.reason}
+    if g.reason == forecast_slots.UNSUPPORTED_CRIME_TYPE:
+        # Remember what was refused; the slot stays open until a supported target is named.
+        slots["rejected_types"] = list(dict.fromkeys(
+            list(slots.get("rejected_types") or [])
+            + forecast_slots.unsupported(plan.get("crime_types") or [])))
+        slots["plan"]["crime_types"] = [t for t in plan.get("crime_types") or []
+                                        if forecast_slots.target_name(t)]
+    if g.reason == forecast_slots.UNSUPPORTED_GEOGRAPHY:
+        slots["unknown_places"] = []
+    turn_metrics().set(forecast_reason=g.reason, forecast_missing=g.missing)
+    log.info("forecast request incomplete: %s missing %s", g.reason, g.missing)
+    return {**plan, "clarification": g.reply}, {"forecast_slots": slots}
 
 
 async def _locate_building(name: str) -> dict | None:
@@ -657,56 +832,124 @@ FORECAST_SEMANTICS = ResultSemantics({
 })
 
 
+def _forecast_window(plan: dict, today: dt.date) -> tuple[dt.date, dt.date]:
+    try:
+        start = dt.date.fromisoformat(plan["time_start"]) if plan.get("time_start") else None
+        end = dt.date.fromisoformat(plan["time_end"]) if plan.get("time_end") else None
+    except ValueError:
+        start = end = None
+    default = forecast_slots.default_window(today)
+    start = start or default.start
+    return start, end or start + dt.timedelta(days=forecast_slots.DEFAULT_DAYS - 1)
+
+
+def _unavailable(reason: str, text: str, query: str | None = None) -> dict:
+    """A forecast that can't be shown: fixed text, no answer model, never cached."""
+    turn_metrics().set(forecast_reason=reason)
+    log.info("forecast unavailable: %s", reason)
+    return {"language": "forecast", "query": query, "columns": [], "rows": [], "attempts": 1,
+            "outcome": "unavailable", "answer": text, "error": None,
+            "caveats": [], "description": {"dataset": "forecast", "reason": reason}}
+
+
 async def forecast_analyst(state: State) -> dict:
-    """Forecasts for every requested area (or citywide), each row labelled with its area."""
+    """Forecasts for every requested area (or citywide), each row labelled with its area.
+
+    Availability is classified before anything is written: a window with no forecast rows is
+    "not generated", "outside the horizon" or "stale", in fixed text, never zero."""
     emit("status", {"step": "forecasting"})
     plan = state["plan"]
-    with stage("query_execution"):
-        first, last = await forecast.forecast_coverage()
+    slots = state.get("forecast_slots") or {}
+    es = slots.get("language") == "es"
     today = today_ny()
-    try:
-        start = dt.date.fromisoformat(plan["time_start"]) if plan.get("time_start") else today + dt.timedelta(days=1)
-        end = dt.date.fromisoformat(plan["time_end"]) if plan.get("time_end") else start + dt.timedelta(days=6)
-    except ValueError:
-        start, end = today + dt.timedelta(days=1), today + dt.timedelta(days=7)
+    start, end = _forecast_window(plan, today)
     asked = (start, end)
-    start, end = max(start, first), min(end, last)
     areas = [p["primary"] for p in state.get("places", []) if p.get("primary")]
     if len(areas) > MAX_FORECAST_AREAS:
         q = f"I can compare forecasts for at most {MAX_FORECAST_AREAS} areas at once; which ones?"
         return {"outcome": "clarify", "answer": q, "plan": {**plan, "clarification": q}}
-    if start > end:
-        return {"language": "forecast", "attempts": 1, "outcome": "no_valid_query",
-                "error": (f"no forecasts for {asked[0]} to {asked[1]}: forecasts are available "
-                          f"from {first} to {last}")}
+    types = list(plan.get("crime_types") or [])
+    by_type = bool(types)
+    with stage("query_execution"):
+        covs = await (forecast.type_coverage() if by_type else forecast.total_coverage())
     targets = areas or [None]
+    target_label = ", ".join(types) if types else ("todas las denuncias" if es
+                                                    else "all reported complaints")
+    # availability per area type (boroughs and the city read neighborhood rows)
+    plans: dict[str, forecast_slots.Availability] = {}
+    for atype in {forecast.coverage_area_type(a) for a in targets}:
+        plans[atype] = forecast_slots.classify(start, end, today, covs.get(atype),
+                                               [forecast_slots.target_name(t) or t
+                                                for t in types])
+    first_type = forecast.coverage_area_type(targets[0])
+    cov = covs.get(first_type)
+    turn_metrics().set(forecast_horizon_days=(end - today).days,
+                       forecast_days_ahead=(cov.last - today).days if cov and cov.last
+                       else None)
+    usable = [a for a in targets if plans[forecast.coverage_area_type(a)].reason is None]
+    if not usable:
+        av = plans[first_type]
+        where = ", ".join(a["name"] for a in areas) or ("Nueva York" if es else "New York City")
+        return _unavailable(av.reason, forecast_slots.unavailable_reply(
+            av, asked, cov, target_label, where, es))
+    av = plans[forecast.coverage_area_type(usable[0])]
+    cov = covs[forecast.coverage_area_type(usable[0])]
+    start, end = av.start, av.end
+    query_types = [t for t in types if t not in av.missing_targets]
     columns: list[str] = []
     rows: list[dict] = []
     truncated = False
     with stage("query_execution"):
-        for area in targets:
+        for area in usable:
             label = area["name"] if area else "New York City"
-            if plan.get("crime_types"):
+            if by_type:
                 cols, part, trunc = await forecast.crime_type_forecast(
-                    area, plan["crime_types"], start, end)
+                    area, query_types, start, end)
             else:
                 cols, part, trunc = await forecast.total_forecast(area, start, end)
             columns = ["area", *cols]
             rows += [{"area": label, **r} for r in part]
             truncated = truncated or trunc
-    source = ("studio_area_snapshot (per crime type)" if plan.get("crime_types")
-              else "predictions (total crimes)")
     names = [a["name"] for a in areas] or ["citywide"]
+    if not rows:
+        # Covered dates, yet no rows for these areas: missing, not a forecast of zero.
+        where = ", ".join(a["name"] for a in areas) or ("Nueva York" if es else "New York City")
+        return _unavailable(forecast_slots.NO_MATCH, forecast_slots.unavailable_reply(
+            forecast_slots.Availability(forecast_slots.NO_MATCH), asked, cov, target_label,
+            where, es))
+    source = ("studio_area_snapshot (per crime type, daily, 10th-90th percentile range)"
+              if by_type else "predictions (all reported complaints, daily, no range)")
+    generated = cov.generated if cov else None
     query = (f"forecast source={source}; areas={names}; "
-             f"crime_types={plan.get('crime_types') or 'all'}; dates={start}..{end}; "
-             f"forecasts available {first}..{last}")
-    caveats = []
-    if (start, end) != asked:
-        caveats.append(f"Forecasts are only available from {first} to {last}; the period was "
-                       f"limited to {start} to {end}.")
-    missing = [a["name"] for a in areas if not any(r["area"] == a["name"] for r in rows)]
-    if missing:
-        caveats.append("No forecast rows for: " + ", ".join(missing) + ".")
+             f"crime_types={query_types or 'all'}; dates={start}..{end}; "
+             f"forecasts available {cov.first}..{cov.last}"
+             + (f"; model trained on data through {generated}" if generated else ""))
+    caveats = [("These are model forecasts of reported complaints (expected daily counts), "
+                "not observed crimes and not a measure of anyone's personal risk.")]
+    if av.partial:
+        caveats.append(f"Forecasts are only available from {cov.first} to {cov.last}; the "
+                       f"period was limited to {start} to {end} (asked: {asked[0]} to "
+                       f"{asked[1]}).")
+        emit("resolved", {"period": f"{start} to {end}", "note": caveats[-1], "places": []})
+    if av.missing_targets:
+        caveats.append("No forecasts are generated for: " + ", ".join(av.missing_targets) + ".")
+    if by_type and any(a is None or a["area_type"] == "borough" for a in usable):
+        caveats.append("Borough and citywide figures add up neighborhood forecasts, so they "
+                       "have no likely range.")
+    if slots.get("period_defaulted"):
+        caveats.append(f"No period was named, so this uses the next 7 days ({start} to {end}); "
+                       "name other dates to change it.")
+    if slots.get("asks_method"):
+        caveats.append(forecast_slots.METHOD_NOTE
+                       + (f" The newest per-crime-type batch was trained on data through "
+                          f"{generated}." if generated else ""))
+    skipped = [a["name"] for a in areas if a not in usable]
+    missing = [a["name"] for a in areas if a in usable
+               and not any(r["area"] == a["name"] for r in rows)]
+    if skipped or missing:
+        caveats.append("No forecast rows for: " + ", ".join(skipped + missing)
+                       + " (this is not a forecast of zero).")
+    turn_metrics().set(forecast_reason="available" if not av.partial else "partial")
     got = await _retrieve(plan["standalone_question"], examples=0, glossary=1,
                           places=state.get("places", []))
     return {**got, "language": "forecast", "query": query, "columns": columns, "rows": rows,
@@ -714,7 +957,33 @@ async def forecast_analyst(state: State) -> dict:
             "semantics": FORECAST_SEMANTICS.as_dict(), "caveats": caveats,
             "description": {"dataset": "forecast", "areas": names,
                             "period": f"{start} to {end}",
-                            "crime_types": plan.get("crime_types") or ["all"]}}
+                            "requested_period": f"{asked[0]} to {asked[1]}",
+                            "grain": "daily",
+                            "bounds": ("low/high: 10th-90th percentile range" if by_type
+                                       else "none for daily totals"),
+                            "model_data_through": str(generated) if generated else None,
+                            "crime_types": query_types or ["all"]}}
+
+
+async def forecast_status() -> dict:
+    """Forecast freshness for the readiness report (never gates readiness)."""
+    today = today_ny()
+    out: dict = {"status": "unknown"}
+    try:
+        async with asyncio.timeout(3):
+            total = (await forecast.total_coverage()).get("neighborhood")
+            typed = (await forecast.type_coverage()).get("neighborhood")
+    except Exception:  # noqa: BLE001 - reported, not raised (a timeout too)
+        return out
+    lasts = [c.last for c in (total, typed) if c and c.last]
+    if not lasts:
+        return {"status": "unavailable"}
+    through = min(lasts)
+    out = {"status": "fresh" if through >= today + dt.timedelta(days=1) else "stale",
+           "through": through.isoformat(), "days_ahead": (through - today).days}
+    if typed and typed.generated:
+        out["model_data_through"] = typed.generated.isoformat()
+    return out
 
 
 # ── visit: when to go somewhere ──────────────────────────────────────────────────────────
@@ -750,7 +1019,7 @@ async def visit_analyst(state: State) -> dict:
         return {"outcome": "query_error", "attempts": 1, "error": "the crime lookup failed"}
     first, last = await forecast.forecast_coverage()
     week, for_day = [], None
-    if first <= day <= last:
+    if first and last and first <= day <= last:
         lo, hi = max(first, day - dt.timedelta(days=3)), min(last, day + dt.timedelta(days=3))
         _, week, _ = await forecast.total_forecast(area, lo, hi)
         for_day = next((r for r in week if r["date"] == day.isoformat()), None)
@@ -1048,6 +1317,9 @@ async def answer(state: State) -> dict:
         text = plan.get("clarification") or state.get("answer") or \
             "Could you say a little more about what you'd like to know?"
         outcome = "clarify"
+    elif state.get("outcome") == "unavailable":
+        # A forecast that doesn't exist for that request: fixed text, no model call.
+        text, outcome = state.get("answer") or "", "unavailable"
     elif state.get("contract_violation"):
         # Code-written: no model call, nothing from the rejected result.
         text, outcome = CONTRACT_FAILURE_REPLY, "query_error"
