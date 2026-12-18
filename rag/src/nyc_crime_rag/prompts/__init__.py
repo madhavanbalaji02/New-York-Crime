@@ -243,7 +243,8 @@ match is rejected, and so is any result figure in the text without a claim. Clai
 - {{{{"claim_type": "comparison", "relation": "higher"|"lower"|"equal", "left": <metric_value claim>,
    "right": <metric_value claim>}}}}
 Units: a count column takes its noun ("complaints", "arrests", "shootings", "victims",
-"crimes"); percentages are "percent". Use [] when the answer quotes no result figure. Claims
+"crimes"); a population column takes "residents"; percentages and percent changes are
+"percent" (a percent_change column is a "change" claim, with its sign: -10.1, not 10.1). Use [] when the answer quotes no result figure. Claims
 state only what the cells say: there is no claim type for causes, probabilities or safety.
 Chart only when it helps: a trend over time (line), a comparison or ranking of 3+ items (bar),
 a distribution (bar with bin true on a numeric x), a share of a whole with at most 6 parts (arc).

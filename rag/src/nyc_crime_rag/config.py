@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     max_message_chars: int = 1000
     max_result_rows: int = 1000  # rows fetched / sent to the browser
     llm_rows: int = 30  # rows the LLM sees
+    # Log a privacy-safe fingerprint (rule IDs and structure, never values or text) when a
+    # written answer fails validation. Off by default; see diagnostics.py.
+    answer_diagnostics: bool = False
     history_turns: int = 5  # earlier turns given to the planner / SQL writer
     max_query_attempts: int = 3
 
