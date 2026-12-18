@@ -1,9 +1,19 @@
 # Forecast ledger and forecast-versus-actual evaluation
 
 What the per-crime-type forecasts predicted, which model predicted it, and how close it came
-once NYPD published the actual counts. Code: `airflow/nyc_crime_scripts/gold_ml/ledger.py`
-(schema, lineage, issued forecasts) and `gold_ml/forecast_eval.py` (scoring). DAG:
-`nyc_crime_forecast_evaluation`.
+once NYPD published the actual counts. Code in `airflow/nyc_crime_scripts/gold_ml/`:
+
+| Module | Does |
+|---|---|
+| `ledger.py` | schema, lineage, issued forecasts |
+| `forecast_eval.py` | scoring against finalized actuals |
+| `backend_ledger.py` | the backend's daily forecasts into the ledger |
+| `backtest.py` | rolling-origin backtests |
+| `gate.py` | report-only champion/challenger decisions |
+| `resources.py` | memory, disk, lock and size budgets |
+
+DAGs: `nyc_crime_forecast_evaluation` (daily), `nyc_crime_forecast_backtest` (manual), and a
+`record_ledger` task in `nyc_crime_predict_daily`.
 
 The system forecasts aggregate **reported-complaint volume** per area and day. It does not
 predict when or where a crime will happen, it does not measure personal safety, and nothing in
@@ -26,18 +36,30 @@ nyc_crime_gold_ml (after the bronze ETL, daily)
     train -> MLflow studio_count_<area_type> vN (@champion, unchanged behaviour)
     write studio_area_snapshot                    (serving, unchanged)
     write model_evaluation                        (holdout backtest, unchanged)
-    ledger: forecast_model_run (lineage) + forecast_issued (insert-only)   <- new, last step
+    ledger: forecast_model_run (lineage) + forecast_issued (insert-only), last step
+      + forecast_gate_report for each new model run (report-only; changes nothing)
+    training holds the one-training-process lock (waits up to an hour for a backtest)
+
+nyc_crime_predict_daily (23:00 New York)
+  ... predict (backend training image) -> record_ledger
+    the backend's daily totals per area -> forecast_issued (crime_target all_complaints)
+
+nyc_crime_forecast_backtest (manual only)
+  backtest(area_type, origins, max_horizon) -> forecast_backtest_run + _metric + Parquet
+  gate_report -> forecast_gate_report (report-only)
 
 nyc_crime_forecast_evaluation (05:00 New York, daily; never trains)
   forecast_eval.run(area_type) for precinct, council_district, neighborhood in turn
     data version = gold.daily_area_counts Iceberg snapshot id
     already evaluated this data version?  -> no-op
     finalized days = up to data_through - 30 days
-    forecast_outcome   actual counts of issued keys on finalized days (append-only)
-    forecast_evaluation_run + forecast_evaluation  (metrics per slice, model and baselines)
+    forecast_outcome   actual counts of issued keys on finalized days: new days and revised
+                       counts only (append-only)
+    forecast_evaluation_run + forecast_evaluation  (metrics per slice, model and baselines,
+                       for forecasts of days finalized since the previous evaluation)
 ```
 
-## Schema (nyc_crime_analytics, schema version 1)
+## Schema (nyc_crime_analytics, schema version 2)
 
 | Table | One row per | Written | Notes |
 |---|---|---|---|
@@ -46,7 +68,10 @@ nyc_crime_forecast_evaluation (05:00 New York, daily; never trains)
 | `forecast_issued` | forecast: area type, area, crime target, target day, time bucket, data cutoff | studio | Insert-only: a trigger refuses UPDATE and DELETE. Schema CHECKs: target after cutoff, bounds paired and ordered, interval level present with bounds, non-negative mean |
 | `forecast_outcome` | actual count: key, day, data version | evaluation | Insert-only (trigger). A revised count is a new row under a new data version |
 | `forecast_evaluation_run` | (area type, outcome data version) | evaluation | matched, unmatched forecasts, unforecast outcomes, stale flag |
-| `forecast_evaluation` | slice: model run, predictor, crime target, area, horizon bucket, time bucket | evaluation | n, totals, MAE, WAPE, RMSE, Poisson deviance, bias, interval coverage |
+| `forecast_evaluation` | slice: model run, predictor, crime target, area, horizon bucket, time bucket | evaluation | n, totals, MAE, WAPE, RMSE, Poisson deviance, bias, interval coverage, period |
+| `forecast_backtest_run` (v2) | rolling-origin backtest | backtest | configuration, origins, code commit, feature and data version, status (`running`/`completed`/`failed`/`refused`), duration, peak RSS, scratch bytes, artifact URI, size and SHA-256 |
+| `forecast_backtest_metric` (v2) | predictor × crime target × horizon bucket × period | backtest | n, expected n, missing-prediction rate, the evaluation metrics |
+| `forecast_gate_report` (v2) | champion/challenger report | studio, backtest DAG | candidate, champion, evidence source, mode (`report_only`), outcome, the gate used (none so far), checks, reasons |
 
 Indexes serve the expected reads: forecasts by area type, crime target and day; forecasts by
 model run; outcomes by key; evaluation slices by area type, crime target, area and horizon,
@@ -73,8 +98,139 @@ write. `downgrade` drops only the ledger's own tables and function. Neither touc
 ```bash
 python -m nyc_crime_scripts.gold_ml.ledger status
 python -m nyc_crime_scripts.gold_ml.ledger upgrade
+python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 1 --confirm-drop  # drops v2 only
 python -m nyc_crime_scripts.gold_ml.ledger downgrade --confirm-drop   # deletes the ledger's history
 ```
+
+`--to-version 1` drops only the backtest and gate-report tables; the forecasts, outcomes and
+evaluations stay.
+
+## The backend's daily forecasts
+
+`nyc_crime_predict_daily` serves the website's daily totals from `nyc_crime.predictions`.
+That table is rewritten every night and also holds backtest replays of past days. Its
+`record_ledger` task runs right after `predict` and records the issued forecast:
+- **Which rows:** only predictions for days after the data cutoff, which is the last day with
+  complaints in `crime_incidents` for that area type.
+- **Which model:** the one label on those rows, the champion that `predict` loaded.
+- **When nothing is recorded:** if the rows carry more than one label, have a gap, or do not
+  start the day after the cutoff, they are not one forecast. Nothing is recorded and the
+  task fails.
+- **Crime target:** `all_complaints`, every complaint in the area. That is the same count as
+  the studio's `total_count`, so it is scored against the same actuals. The separate name
+  keeps the two models' forecasts apart under the ledger's key.
+- **Interval:** the API's 80% area range. It is used only when `forecast_intervals` was
+  measured for the same model; otherwise there is no interval, never another model's.
+- **Citywide:** not recorded. The city total is a sum the API computes at request time, and
+  quantile bounds are never added up.
+- **Lifecycle:** recorded honestly as `promoted_without_gate`. `train.py` moves `@champion`
+  on every retrain. A champion is retired only by a newer run of the *same* model name, so
+  the backend and studio champions of an area type are independent.
+
+## Rolling-origin backtests
+
+`gold_ml/backtest.py` is run manually from the `nyc_crime_forecast_backtest` DAG or the
+command line. It reuses the studio's own code (`studio.fit_models`, `features`,
+`predict_models`), so it tests the served model, not a copy.
+
+**Origins.** The last `origins` origins, `spacing_days` apart (default 3 origins, 28 days).
+The latest origin ends `max_horizon` days (default 91) before the data's last day, so every
+origin is scored at every horizon. Origins are in time order, with no random split.
+
+**For each origin B:**
+1. The cube is cut at B.
+2. The models are fitted exactly as a nightly run with data through B would fit them:
+   training targets at least 56 days before B.
+3. Every area and series is forecast at horizons 1..`max_horizon`.
+4. Only then are the actuals after B read.
+
+A test multiplies every day after B by seven and checks that B's forecasts and baselines
+are unchanged. A second test removes the cut and checks that the first test then fails.
+
+**Compared:** the model; seasonal naive; the 364-day average; and, optionally, the Poisson
+GLM that `gold_ml/evaluation.py` already fits.
+
+**Metrics:** MAE, WAPE, RMSE, Poisson deviance, bias, 80% coverage, sample size and
+missing-prediction rate. They are reported per predictor × crime target (and all) × horizon
+bucket × period (each origin, and all origins).
+
+**Storage:**
+- Aggregates go to PostgreSQL: about 1,080 rows per run.
+- Per-prediction detail is one zstd Parquet file in MinIO
+  (`s3://<bucket>/forecast-backtests/`, or `FORECAST_ARTIFACT_ROOT`), referenced with its
+  size and SHA-256. It is never stored as rows.
+- The run id hashes the area type, data version, configuration, feature version and code
+  commit, so repeating the same backtest is a no-op.
+
+## Promotion gate (report-only)
+
+`gold_ml/gate.py` decides deterministically. It never moves `@champion` and never changes a
+lifecycle state; `enforced` mode raises. Outcomes:
+
+| Outcome | When |
+|---|---|
+| `unavailable` | The champion has no finalized production evaluation slice with enough samples. The reason given is exactly "promotion gate unavailable — insufficient finalized production outcomes". |
+| `no_gate_configured` | Evidence exists but no thresholds have been agreed. Every comparison is still listed: candidate, champion and both baselines, with n, MAE, WAPE, bias and coverage. |
+| `pass` / `fail` | Every check of a `GateConfig`: MAE vs the champion and vs each baseline, absolute bias, coverage range, important-slice regressions and minimum sample. Each check gives a reason with its numbers. |
+
+`GateConfig` has no defaults, and **no thresholds are set**. They must be chosen from real
+evaluations, which do not exist yet. Every nightly studio run writes a report; today each one
+says `unavailable`. The backtest DAG writes one for each backtest.
+
+## Resource budgets
+
+The VM has no GPU and shares 4 vCPUs and 16 GB with PostgreSQL, Neo4j, Airflow, the chat
+service, the API and the website. Limits are environment variables.
+
+| Guard | Default | Variable |
+|---|---|---|
+| One training or backtest process (advisory lock in `nyc_crime_analytics`) | backtest: refuse at once; nightly studio: wait ≤ 1 h | `FORECAST_LOCK_WAIT_SECONDS`, `FORECAST_NIGHTLY_LOCK_WAIT_SECONDS` |
+| Peak RSS, checked between origins | 5000 MB | `FORECAST_MAX_RSS_MB` |
+| Backtest scratch disk | 2048 MB | `FORECAST_MAX_SCRATCH_MB` |
+| Free disk left at start | 10 GB | `FORECAST_MIN_FREE_DISK_GB` |
+| Statement timeout on ledger connections | 300 s | `FORECAST_STATEMENT_TIMEOUT_MS` |
+| Rows per staged insert | 50,000 | `FORECAST_LEDGER_BATCH_ROWS` |
+| Ledger size (tables + indexes) before writes are refused | 10 GB | `FORECAST_MAX_LEDGER_GB` |
+
+The backend's own `train` task (DockerOperator, training image) does not take the lock. It
+runs only when new data arrives or on request, and it was already scheduled independently of
+the studio before this change.
+
+**Backtest measurements.** Synthetic data shaped like production (17 series), default
+configuration (3 origins, horizons 1–91), full model parameters, run in the project's Airflow
+image limited to 4 CPUs and 5 GB:
+
+| Areas | Duration | Peak RSS | Predictions | Parquet (= scratch) |
+|---|---|---|---|---|
+| 78 (precinct) | 28 s | 487 MB | 362,000 | 6.5 MB |
+| 262 (neighborhood) | 103 s | 1,015 MB | 1,216,000 | 19.5 MB |
+
+Synthetic series are simpler than real ones, and the VM is slower than this laptop. The
+nightly DAG notes about 65 minutes of training per area type in production, so a backtest
+on the VM could take up to *origins* × that. Duration on the VM is **not measured**; the DAG
+allows 6 hours.
+
+**Measured storage** (PostgreSQL, synthetic rows, including indexes): `forecast_issued` 344
+bytes/row, `forecast_outcome` 362, `forecast_evaluation` 467, `forecast_backtest_metric` 228,
+`forecast_gate_report` 717.
+
+**Annual growth estimate.** These are upper bounds, assuming quarterly NYPD releases (as
+observed) and 391 areas across the three area types:
+
+| Table | Rows a year | Size |
+|---|---|---|
+| studio forecasts: 391 × 17 × (365 + 4 releases × ~60 days of lag) | ≤ 4.0 M | ≤ 1.4 GB |
+| backend forecasts: 391 × (365 + 240) | ≤ 0.24 M | ≤ 0.1 GB |
+| outcomes: one per forecast day, plus revisions | ≤ 2.6–5.1 M | ≤ 0.9–1.9 GB |
+| evaluations: incremental; per-area slices only at n ≥ 30 | ≈ 0.44 M | ≈ 0.2 GB |
+| backtests (50 a year) and gate reports | ≈ 0.06 M | < 0.02 GB |
+| **PostgreSQL total** | | **≈ 2.6–3.6 GB/year** (budget: < 10 GB) |
+| Parquet in MinIO (50 backtests) | | ≈ 0.3–1.0 GB/year |
+
+The estimate depends on the data cutoff changing about quarterly. If the cutoff began to
+change daily, each night would re-issue a full horizon (hundreds of thousands of rows). The
+ledger-size guard then stops recording and fails the task; it does not grow past the budget
+silently.
 
 ## Methodology
 
@@ -126,6 +282,22 @@ have.
 - Every row carries its sample size `n`. A consumer must treat `n < MIN_SAMPLE` (30) as
   insufficient evidence.
 
+**Incremental.** Each evaluation scores only forecasts whose day was finalized since the
+previous evaluation of that area type. So each forecast is scored once, and rows from
+different evaluations cover disjoint periods (`period_start`..`period_end`). Combine them by
+weighting with `n`:
+- MAE and bias: weight by `n`.
+- RMSE: weight the squared values by `n`.
+- WAPE: from MAE × `n` and the actual totals.
+- Coverage: weight by `interval_n`.
+
+Outcomes are appended only for new days or revised counts. Revisions up to 90 days before the
+previous evaluation are kept, so the finalization lag can be measured, but forecasts are not
+re-scored. Per-area slices are stored only when they have at least 30 forecasts. A nightly
+run that added a single day would otherwise store hundreds of n = 1 rows; such forecasts
+still count in the all-areas slices. A crime target the data has no series for is a missing
+outcome, never a zero.
+
 **Idempotence and reporting.** One evaluation runs per (area type, data version). Running the
 DAG again on the same release does nothing. Each run records:
 - the number of forecasts matched;
@@ -142,11 +314,25 @@ DAG again on the same release does nothing. Each run records:
 | Model | LightGBM Poisson (mean) and quantile 0.1/0.9 (interval), direct multi-horizon up to 150 days past the data |
 | Features | area, series, horizon, weekday, month, weekend, holiday, recent and same-weekday means, same days a year earlier (`studio.FEATURES`) |
 | Training data | `gold.daily_area_counts` (NYPD complaints, NYC Open Data), weekly origins over two years |
-| Validation | Time-ordered holdout of the last 56 days, all after the training cutoff (`model_evaluation`); now also forward evaluation of issued forecasts (this ledger) |
-| Promotion | Every nightly run becomes `@champion`. The ledger records this as `promoted_without_gate`. Gates are not implemented yet |
+| Validation | Time-ordered holdout of the last 56 days, all after the training cutoff (`model_evaluation`); rolling-origin backtests (manual); forward evaluation of issued forecasts (this ledger) |
+| Promotion | Every nightly run becomes `@champion`. The ledger records this as `promoted_without_gate`, and a report-only gate report says `unavailable` until finalized production outcomes exist |
 | Intended use | Aggregate planning-style context ("how many robbery complaints are typical next week in this precinct") |
 | Not for | Predicting when or where an individual crime occurs; judging whether a place or time is safe; anything about individuals; enforcement decisions about people |
 | Known biases | Reported complaints, not all crime. Reporting varies by area, crime type and over time. Areas with few residents (parks, airports) have few complaints, which does not mean they are safe |
+
+## Model card: backend daily totals
+
+| | |
+|---|---|
+| Output | Expected reported complaints per area per day (all types), with the API's 80% area range |
+| Areas | precinct, council district, neighborhood; one model per area type (`crime_count_<area_type>`) |
+| Model | LightGBM Poisson, one step ahead, applied recursively (each predicted day feeds the next day's lags) |
+| Features | weekday, weekend, month, year, holiday, lags 1/7/14/364, rolling means 7/28/364 (`backend/ml/features.py`) |
+| Training data | `nyc_crime.crime_incidents` by `INCIDENT_DATE`, the last 60 days held out |
+| Intervals | Split-conformal: errors of the recursive forecast replayed over the held-out days (`backend/ml/intervals.py`) |
+| Ledger | crime target `all_complaints`, scored against the same actuals as the studio's `total_count` |
+| Promotion | `train.py` moves `@champion` on every retrain. Recorded as `promoted_without_gate` |
+| Not for | As for the studio model above |
 
 ## Limitations
 
@@ -156,10 +342,12 @@ DAG again on the same release does nothing. Each run records:
   will arrive months after deployment.
 - **The finalization lag is not measured.** Measuring it needs two consecutive releases. The
   outcome table keeps every data version, so the revision size can be computed then.
-- **The backend's daily citywide and borough totals** (`nyc_crime.predictions`, written by
-  `backend/ml/predict_daily.py`) are not in the ledger yet. That writer replaces its rows per
-  date.
-- **No promotion gate.** Every studio run still becomes champion. Champion/challenger gates
-  need thresholds derived from the evaluations this ledger will produce; none are invented
-  here.
+- **The backend's citywide total** is not recorded: it is a sum computed by the API. The
+  backend's area forecasts are recorded.
+- **No promotion gate.** Every studio and backend run still becomes champion. The gate is
+  report-only and has no thresholds. They need to come from finalized production
+  evaluations, and none exist yet.
+- **Revisions are not re-scored.** A forecast is scored once, against the count known when its
+  day was finalized. Later revisions are recorded but do not change past evaluations.
+- **Backtest duration on the VM is unmeasured** (see Resource budgets).
 - **Time bucket is `day` only.** Hour-of-day forecasts do not exist.

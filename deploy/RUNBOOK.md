@@ -179,9 +179,15 @@ docker exec nyc_crime_airflow_scheduler printenv BACKEND_IMAGE   # nyc-crime-bac
 # first gold_ml or evaluation run (or apply it now: it is additive and idempotent)
 docker exec nyc_crime_airflow_scheduler airflow dags list-import-errors        # none
 docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger upgrade
-# after the next nyc_crime_gold_ml run: one champion per area type, issued rows > 0
-#   SELECT area_type, lifecycle_state, count(*) FROM forecast_model_run GROUP BY 1, 2;
-#   SELECT geography_type, count(*) FROM forecast_issued GROUP BY 1;
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger status  # version 2
+# after the next nyc_crime_gold_ml and nyc_crime_predict_daily runs: one champion per model
+# name, issued rows > 0 (studio crime types and the backend's all_complaints), and gate
+# reports saying "unavailable"
+#   SELECT model_name, lifecycle_state, count(*) FROM forecast_model_run GROUP BY 1, 2;
+#   SELECT geography_type, crime_target = 'all_complaints', count(*) FROM forecast_issued GROUP BY 1, 2;
+#   SELECT outcome, count(*) FROM forecast_gate_report GROUP BY 1;
+# Never trigger nyc_crime_forecast_backtest during the nightly window (23:00-03:00 New York):
+# it holds the training lock and the nightly studio run waits for it (at most an hour).
 
 # The chat's database role cannot write (prints no credentials; exit 1 = stop and roll back)
 docker exec -i nyc_crime_rag python - < rag/scripts/verify_readonly.py
@@ -301,6 +307,9 @@ history and needs explicit approval:
 
 ```bash
 docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger status
+# rolling back the governance release only (keeps forecasts, outcomes and evaluations;
+# drops backtest and gate-report tables): only with approval
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 1 --confirm-drop
 # only with approval; irreversible:
 docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger downgrade --confirm-drop
 ```

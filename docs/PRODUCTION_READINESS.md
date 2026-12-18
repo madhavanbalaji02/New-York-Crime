@@ -197,11 +197,18 @@ three batches over three days. No database migration.
 * **Inline styles.** The CSP allows `style-src 'unsafe-inline'` (Leaflet, Recharts and Framer
   Motion set style attributes). Scripts are strict.
 * **Forecast accuracy is not yet measured in production.** The forecast ledger
-  ([FORECAST_LEDGER.md](FORECAST_LEDGER.md)) records every issued per-crime-type forecast and
-  scores it once its day is finalized. NYPD publishes quarterly and the finalization lag is 30
-  days, so the first forward metrics arrive months after deployment. Every nightly studio run
-  is still promoted to champion without a gate (recorded as `promoted_without_gate`). The
-  backend's daily totals (`predictions`) are not in the ledger.
+  ([FORECAST_LEDGER.md](FORECAST_LEDGER.md)) records every issued forecast, both the studio's
+  per-crime-type and the backend's daily area totals, and scores each once its day is
+  finalized. NYPD publishes quarterly and the finalization lag is 30 days, so the first
+  forward metrics arrive months after deployment.
+* **No promotion gate.** Champion/challenger decisions are report-only, with no thresholds:
+  until finalized production outcomes exist, each report says "promotion gate unavailable —
+  insufficient finalized production outcomes". Every nightly run is still promoted
+  (`promoted_without_gate`).
+* **Backtests on the VM are unmeasured.** The rolling-origin backtest is manual and
+  resource-guarded (one training process, memory, disk, ledger size). Its duration on the VM
+  has not been measured; synthetic runs in a 4-CPU container took 28–103 s and peaked at
+  0.5–1.0 GB.
 * **Legacy table.** `answer_cache` is no longer written; dropping it is a destructive migration
   and was left out.
 
