@@ -85,12 +85,16 @@ class Evidence:
     caveats: list[str] = field(default_factory=list)
     crime_types: list[str] = field(default_factory=list)
     extra: dict = field(default_factory=dict)  # visit lookups, forecast coverage, ...
+    # Two-period comparisons: {"earlier": label, "later": label}, from the normalized plan's
+    # comparison windows (None for a window that cannot be determined).
+    comparison: dict = field(default_factory=dict)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
         packet = {
             "dataset": self.dataset, "data_version": self.data_version,
             "entities": self.entities, "period": self.period,
+            **({"comparison_periods": self.comparison} if self.comparison else {}),
             "query": {"query_id": claim_rules.query_id(self.query, self.params),
                       "language": self.query_language, "parameters": self.params},
             "result": {"columns": self.columns, "row_count": self.row_count,
@@ -106,7 +110,7 @@ class Evidence:
             self.question, self.period or "", self.data_version or "", " ".join(self.entities),
             json.dumps(self.params, default=str), json.dumps(self.rows, default=str),
             json.dumps(self.summary, default=str), " ".join(self.caveats),
-            json.dumps(self.extra, default=str),
+            json.dumps(self.extra, default=str), json.dumps(self.comparison, default=str),
         ])
 
 
@@ -168,10 +172,15 @@ def cell_claim(ev: Evidence, i: int, column: str) -> dict:
              for c in ev.columns}
     unit = claim_rules.column_unit(column, kinds.get(column, "non_additive"))
     role = claim_rules.forecast_role(column)
+    dims = [c for c in ev.columns if kinds.get(c) == "dimension" and row.get(c) is not None]
+    if all(f"{s}_period" in dims for s in claim_rules.SIDES):
+        # A two-period row: a one-period figure carries its own period label only, a figure of
+        # both periods (population, percent change) neither.
+        side = column.split("_", 1)[0] if column.startswith(("earlier_", "later_")) else None
+        dims = [c for c in dims if not c.endswith("_period") or c == f"{side}_period"]
     claim: dict = {"claim_type": "metric_value", "metric": column, "value": row.get(column),
                    "unit": unit if unit != "ratio" else "percent",
-                   "dimensions": {c: row[c] for c in ev.columns
-                                  if kinds.get(c) == "dimension" and row.get(c) is not None},
+                   "dimensions": {c: row[c] for c in dims},
                    "evidence": {"query_id": claim_rules.query_id(ev.query, ev.params),
                                 "row_id": f"r{i}", "column": column}}
     if role in ("lower", "upper") or (role == "prediction" and ev.dataset == "forecast"):

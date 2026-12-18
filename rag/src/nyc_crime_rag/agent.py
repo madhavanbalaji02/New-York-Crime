@@ -24,7 +24,7 @@ from pydantic import Field
 
 from nyc_crime_rag import answer_cache, contract, llm, prompts, resolve, semantic
 from nyc_crime_rag.charts import build_chart
-from nyc_crime_rag.compiler import Clarify, Compiled, compile_plan
+from nyc_crime_rag.compiler import Clarify, Compiled, comparison_windows, compile_plan, plan_period
 from nyc_crime_rag.config import settings, today_ny, window_start
 from nyc_crime_rag.evidence import Evidence, data_only_answer, validate_answer
 from nyc_crime_rag.knowledge.lookup import _match as _lookup_match
@@ -817,6 +817,22 @@ _KIND = {"neighborhood": "neighborhood", "precinct": "precinct",
          "council_district": "council district", "borough": "borough"}
 
 
+def comparison_periods(plan: dict, ctx: dict) -> dict:
+    """The two windows a comparison plan sets side by side, from the same normalized-plan logic
+    the compiler uses (never from the question text). A window the data does not cover is
+    labelled so; one that cannot be determined is None."""
+    try:
+        earlier, later = comparison_windows(plan, *plan_period(plan, ctx), ctx)
+    except (KeyError, TypeError, ValueError):
+        return {"earlier": None, "later": None}
+
+    def label(w) -> str:
+        return w.label if w.known else f"{w.label} (no data)"
+
+    return {"earlier": label(earlier), "later": label(later),
+            "span": f"{earlier.start.isoformat()} to {later.end.isoformat()}"}
+
+
 def build_evidence(state: State) -> Evidence:
     plan, ctx = state["plan"], state["context"]
     columns, rows = state.get("columns", []), state.get("rows", [])
@@ -835,6 +851,12 @@ def build_evidence(state: State) -> Evidence:
     period = desc.get("period") or period
     if state.get("route") in ("none", "knowledge", "clarify") and not period:
         period = f"2006-01-01 to {ctx['data_through']}"
+    comparison = {}
+    if state.get("language") == "sql" and plan.get("intent") == "data" \
+            and plan.get("dataset") not in ("subway", "compstat") and semantic.compares_periods(plan):
+        comparison = comparison_periods(plan, ctx)
+        # The evidence covers both windows (each figure is still bound to its own one).
+        period = comparison.pop("span", None) or period
     notes = ([state["period_note"]] if state.get("period_note") else []) + \
         list(state.get("caveats") or [])
     notes += [g["text"] for g in state.get("glossary", [])]
@@ -853,6 +875,7 @@ def build_evidence(state: State) -> Evidence:
         summary=metric_summary(columns, rows, sem, bool(state.get("truncated"))),
         caveats=notes, crime_types=list(plan.get("crime_types") or []),
         extra={"visit": state["visit"]} if state.get("visit") else {},
+        comparison=comparison,
     )
 
 

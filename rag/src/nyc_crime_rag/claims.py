@@ -17,6 +17,10 @@ A claim is checked field by field against that cell, never against the evidence 
 * every claimed dimension must agree with that row (or, for a dimension the result has no
   column for, with the question's resolved areas and period), so a value from one row can never
   support a claim about another row;
+* in a two-period result (`earlier_period` / `later_period` label columns), each `earlier_*` /
+  `later_*` figure belongs to its own period only: a "year" or period dimension must be that
+  period's, never the other one, and a figure of both periods (the population, the percent
+  change) takes no year at all;
 * rates must reference a ratio column computed by the query (optionally with its numerator and
   denominator cells, which are then recomputed); forecasts must say whether they quote the
   prediction or the lower or upper bound, and the column must be that one;
@@ -28,7 +32,9 @@ A claim is checked field by field against that cell, never against the evidence 
 `bind_text` then checks the prose: each number in it must be a validated claim's value (at the
 precision written) or come from the context (question, period, parameters, caveats, row labels),
 and a number may not sit in a sentence that names a different area, year or category than the
-row its claim points at.
+row its claim points at. A one-period figure of a two-period result must also sit with its own
+year: in the clause that names years (or, if the clause names none, the sentence), never with
+only the other period's year ("1,683.6 in 2024" for the 2023 rate is rejected).
 """
 
 from __future__ import annotations
@@ -153,6 +159,7 @@ _AREA_KEYS = {"area", "borough", "neighborhood", "neighbourhood", "precinct", "c
               "place", "nta_name", "area_name", "precinct_name", "council_district_name",
               "location", "station_complex"}
 _DATE_COLS = ("date", "week_end", "week_start", "target_date", "period", "process_date")
+SIDES = ("earlier", "later")  # the two periods of a comparison result
 
 
 def norm(v: Any) -> str:
@@ -239,6 +246,20 @@ class Table:
     crime_types: list[str] = field(default_factory=list)
     period: tuple[dt.date, dt.date] | None = None
     data_through: dt.date | None = None
+    # Two-period results: the period ("earlier"/"later") each one-period column belongs to.
+    sides: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def comparison(self) -> bool:
+        return all(f"{s}_period" in self.columns and self.kinds.get(f"{s}_period") == "dimension"
+                   for s in SIDES)
+
+    def side_window(self, row: dict, col: str) -> tuple[str, tuple[dt.date, dt.date] | None] | None:
+        """(side, its window in this row) for a one-period column; None for other columns."""
+        side = self.sides.get(col)
+        if side is None:
+            return None
+        return side, period_bounds(str(row.get(f"{side}_period") or ""))
 
     @classmethod
     def from_evidence(cls, ev) -> Table:
@@ -248,11 +269,16 @@ class Table:
         m = re.search(r"data through (\d{4}-\d{2}-\d{2})", ev.data_version or "")
         if m:
             through = dt.date.fromisoformat(m.group(1))
-        return cls(query_id(ev.query, ev.params), list(ev.columns), list(ev.rows), kinds, cols,
-                   dict(ev.summary or {}), bool(ev.truncated),
-                   bool(re.search(r"\bLIMIT\b", ev.query or "", re.IGNORECASE)),
-                   list(ev.entities), [str(t) for t in ev.crime_types],
-                   period_bounds(ev.period), through)
+        table = cls(query_id(ev.query, ev.params), list(ev.columns), list(ev.rows), kinds, cols,
+                    dict(ev.summary or {}), bool(ev.truncated),
+                    bool(re.search(r"\bLIMIT\b", ev.query or "", re.IGNORECASE)),
+                    list(ev.entities), [str(t) for t in ev.crime_types],
+                    period_bounds(ev.period), through)
+        if table.comparison:
+            table.sides = {c: c.split("_", 1)[0] for c in table.columns
+                           if c.startswith(("earlier_", "later_"))
+                           and not c.endswith("_period") and kinds.get(c) != "dimension"}
+        return table
 
     def row(self, row_id: str) -> dict | None:
         if not isinstance(row_id, str) or not _ROW.match(row_id):
@@ -278,6 +304,7 @@ class Checked:
     rows: list[dict]  # rows it is bound to (for sentence-level binding)
     labels: set[str]  # dimension values bound to it (normalised)
     unit: str = ""
+    years: set[int] = field(default_factory=set)  # one-period figures: the years of its period
 
 
 class ClaimError(ValueError):
@@ -312,8 +339,49 @@ def _ref(table: Table, ev_ref: Any) -> tuple[dict | None, str, str]:
     return row, r, c
 
 
-def _check_dimensions(table: Table, dims: Any, row: dict | None, summary_ref: tuple | None
-                      ) -> set[str]:
+def _years(window: tuple[dt.date, dt.date] | None) -> set[int]:
+    return set(range(window[0].year, window[1].year + 1)) if window else set()
+
+
+def _check_period_dimension(table: Table, k: str, val: Any, row: dict, col: str) -> bool:
+    """Period dimensions of a claim on a two-period result. True if `k` was one of them.
+
+    A one-period figure (earlier_* / later_*) takes only its own period: its year, its own
+    period label, or dates inside its window. A figure of both periods takes none.
+    """
+    period_keys = ("year", "period", "date", "month", *(f"{s}_period" for s in SIDES))
+    if not table.comparison or k not in period_keys:
+        return False
+    sw = table.side_window(row, col)
+    if sw is None:
+        raise ClaimError(f"{col} is not one period's figure: give it no year or period")
+    side, window = sw
+    if k.endswith("_period") and k != "period":
+        if k != f"{side}_period":
+            raise ClaimError(f"{col} is a figure of the {side} period, not the "
+                             f"{k.split('_', 1)[0]} period")
+        if not _same(val, row.get(k)):
+            raise ClaimError(f"{_key_label(k)}={val} does not match the referenced row")
+        return True
+    if window is None:
+        raise ClaimError(f"the {side} period of that row is unknown")
+    if k == "year":
+        if _year_of(val) not in _years(window):
+            raise ClaimError(f"{col} is the {side} period's figure "
+                             f"({window[0].isoformat()} to {window[1].isoformat()}), not {val}")
+        return True
+    d0, d1 = parse_period_value(val, False), parse_period_value(val, True)
+    if not (d0 and d1 and window[0] <= d0 and d1 <= window[1]):
+        raise ClaimError(f"{k}={val} is not inside the {side} period of {col}")
+    return True
+
+
+def _key_label(k: str) -> str:
+    return k.replace("_", " ")
+
+
+def _check_dimensions(table: Table, dims: Any, row: dict | None, summary_ref: tuple | None,
+                      col: str | None = None) -> set[str]:
     """Every claimed dimension must agree with the bound row (or the question's context)."""
     if dims is None:
         dims = {}
@@ -326,6 +394,10 @@ def _check_dimensions(table: Table, dims: Any, row: dict | None, summary_ref: tu
                 (isinstance(val, str) and not _str_ok(val)):
             raise ClaimError("malformed dimensions")
         k = key.lower()
+        if row is not None and col is not None and _check_period_dimension(table, k, val, row,
+                                                                           col):
+            labels.add(norm(val))
+            continue
         if row is not None:
             if k in table.columns and table.kinds.get(k) == "dimension":
                 if not _same(val, row.get(k)):
@@ -440,15 +512,20 @@ def _value_claim(table: Table, claim: dict, expect_units: set[str] | None = None
         raise ClaimError(f"{col} is not a computed rate or share")
     unit = _check_unit(claim, col, kind, expect_units)
     value, tol = _check_value(table, claim, row, col, stat)
-    labels = _check_dimensions(table, claim.get("dimensions"), row, (col, stat) if stat else None)
+    labels = _check_dimensions(table, claim.get("dimensions"), row, (col, stat) if stat else None,
+                               col if row is not None else None)
     if ctype == "rate" and (claim.get("numerator") or claim.get("denominator")):
         _check_rate_parts(table, claim, col, value, tol)
     bound_rows = [row] if row is not None else []
+    years: set[int] = set()
     if row is not None:
         labels |= {norm(row[c]) for c in table.dims() if row.get(c) is not None}
+        sw = table.side_window(row, col)
+        if sw is not None:
+            years = _years(sw[1])
     elif stat in ("max", "min") and table.summary[col].get(f"{stat}_at") is not None:
         labels.add(norm(table.summary[col][f"{stat}_at"]))
-    return Checked(claim, [(value, tol)], bound_rows, labels, unit)
+    return Checked(claim, [(value, tol)], bound_rows, labels, unit, years)
 
 
 def _check_rate_parts(table: Table, claim: dict, col: str, value: float, tol: float) -> None:
@@ -542,7 +619,8 @@ def _comparison(table: Table, claim: dict) -> Checked:
     if sign != _RELATION[rel]:
         raise ClaimError(f"{l_val:g} is not {rel} than {r_val:g}")
     return Checked(claim, sides[0].values + sides[1].values, sides[0].rows + sides[1].rows,
-                   sides[0].labels | sides[1].labels, sides[0].unit)
+                   sides[0].labels | sides[1].labels, sides[0].unit,
+                   sides[0].years | sides[1].years if sides[0].years and sides[1].years else set())
 
 
 def _period(table: Table, claim: dict) -> Checked:
@@ -622,6 +700,21 @@ _DOWN = re.compile(r"\b(fell|fall|fallen|drop(ped)?|decline[sd]?|decrease[sd]?|d
 
 
 _ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_YEAR_WORD = re.compile(r"(?<![\d,.])((?:19|20)\d{2})(?!\d|[,.]\d)")
+# Where one period's figure ends and the other's begins in a sentence comparing two periods.
+_CLAUSE = re.compile(r";|:|\bfrom\b|\bto\b|\bversus\b|\bvs\b\.?|\bcompared\s+(?:with|to)\b|"
+                     r"\bwhile\b|\bwhereas\b|\bagainst\b|\bthan\b|\bdesde\b|\bhasta\b|"
+                     r"\bfrente\s+a\b|\bmientras\b", re.IGNORECASE)
+
+
+def _years_near(text: str, pos: int, span: tuple[int, int]) -> set[int]:
+    """Years written in the clause around `pos`, or in its sentence if the clause has none."""
+    s0, s1 = span
+    cuts = [s0] + [s0 + m.end() for m in _CLAUSE.finditer(text[s0:s1])] + [s1]
+    c0 = max(c for c in cuts if c <= pos)
+    c1 = min((c for c in cuts if c > pos), default=s1)
+    clause = {int(y) for y in _YEAR_WORD.findall(_blank_dates(text[c0:c1]))}
+    return clause or {int(y) for y in _YEAR_WORD.findall(_blank_dates(text[s0:s1]))}
 
 
 def _blank_dates(text: str) -> str:
@@ -717,6 +810,12 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table) -> list[str]:
         if named and all(c.labels and not (c.labels & named) for c in matches):
             misplaced.append(f"{raw} (the sentence names {', '.join(sorted(named)[:3])}, but "
                              "its evidence is another row)")
+            continue
+        if matches and all(c.years for c in matches):
+            near = _years_near(_blank_dates(text), pos, (s0, s1))
+            if near and all(not (c.years & near) for c in matches):
+                misplaced.append(f"{raw} (written with {', '.join(map(str, sorted(near)))}, but "
+                                 "it is the other period's figure)")
     if unbound:
         problems.append("numbers not bound to a validated claim: " + ", ".join(unbound[:8]))
     if misplaced:
