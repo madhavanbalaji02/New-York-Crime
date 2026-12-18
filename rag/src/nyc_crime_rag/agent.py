@@ -268,11 +268,12 @@ async def _slot_reply_turn(state: State, ctx: dict, slots: dict,
 
 
 def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict,
-                      clarification: str | None) -> tuple[dict, dict, list[dict] | None,
-                                                          str | None]:
-    """A planned forecast as slots: forward windows read from the words, the planner's own
-    slot questions dropped (the gate asks), a pending request's slots kept when this message
-    doesn't name them. -> (plan, slots, preset places, period note)."""
+                      clarification: str | None, follow_up: bool = False,
+                      ) -> tuple[dict, dict, list[dict] | None, str | None]:
+    """A planned forecast as slots: the period read from the user's words only (never the
+    planner's dates), the planner's own slot questions dropped (the gate asks), a pending
+    request's slots kept when this message doesn't name them; a follow-up to an answered
+    forecast keeps its period. -> (plan, slots, preset places, period note)."""
     plan = dict(planned)
     if not clarification:
         plan["clarification"] = None  # the gate asks for missing slots, with fixed text
@@ -280,9 +281,8 @@ def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict
         # "the drug category" is the Drug rollup even when the planner said Dangerous Drugs
         plan["crime_types"] = forecast_slots.category_override(message, plan["crime_types"])
     note = None
-    window = forecast_slots.forward_window(message, today)
+    window = forecast_slots.explicit_window(message, today)
     if window:
-        plan["time_start"], plan["time_end"] = window.start.isoformat(), window.end.isoformat()
         note = f"'{window.phrase}' was read as {window.start} to {window.end}."
     citywide = bool(forecast_slots._CITYWIDE.search(message)) and not plan.get("places")
     all_crimes = bool(forecast_slots._ALL_CRIMES.search(message))
@@ -297,16 +297,14 @@ def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict
             preset = list(pending.get("places") or [])
             citywide = bool(pending.get("citywide"))
             plan["places"] = [p.get("mentioned") for p in preset]
-        if not plan.get("time_start") and not pending.get("period_defaulted"):
-            plan["time_start"], plan["time_end"] = prev.get("time_start"), prev.get("time_end")
-    defaulted = not plan.get("time_start")
-    if defaulted:
-        w = forecast_slots.default_window(today)
-        plan["time_start"], plan["time_end"] = w.start.isoformat(), w.end.isoformat()
+    prior = pending if pending.get("status") == "pending" or (
+        follow_up and pending.get("status") == "complete") else None
+    plan["time_start"], plan["time_end"], source = forecast_slots.resolve_period(
+        plan, window, prior, today)
     slots = {"status": "draft", "plan": plan, "places": preset or [], "citywide": citywide,
              "all_crimes": all_crimes or not plan.get("crime_types"),
-             "rejected_types": rejected,
-             "period_defaulted": defaulted, "ambiguous": None,
+             "rejected_types": rejected, "period_source": source,
+             "period_defaulted": source == forecast_slots.PERIOD_DEFAULT, "ambiguous": None,
              "asks_method": bool(forecast_slots.ML_WORDS.search(message)) or bool(
                  pending.get("asks_method") and pending.get("status") == "pending"),
              "language": "es" if forecast_slots.spanish(message) else "en"}
@@ -342,8 +340,8 @@ async def plan_node(state: State) -> dict:
     message = state["message"]
     planned = semantic.normalize(plan.model_dump(), message)
     if planned.get("intent") == "data" and forecast_slots.is_forecast_request(message) and \
-            not planned.get("other_dataset") and not (
-                planned.get("time_start") and str(planned["time_start"]) < today.isoformat()):
+            not planned.get("other_dataset") and \
+            not forecast_slots.names_past_period(message, today):
         # "murder prediction", "forecast robberies": a forecast whatever the planner said
         planned = semantic.normalize({**planned, "intent": "forecast"}, message)
     # Deterministic resolution and validation: relative periods in New York time, catalog
@@ -353,7 +351,8 @@ async def plan_node(state: State) -> dict:
     previous = (state.get("last") or {}).get("semantic")
     changed: list[str] = []
     reuse_places = False
-    if semantic.is_follow_up(message, planned, previous):
+    follow_up = semantic.is_follow_up(message, planned, previous)
+    if follow_up:
         planned, changed = semantic.merge_follow_up(previous, planned, message,
                                                     types_in=resolve.crime_types_in_text)
         planned = semantic.normalize(planned, message)
@@ -367,7 +366,7 @@ async def plan_node(state: State) -> dict:
     preset = None
     if planned.get("intent") == "forecast":
         planned, new_slots, preset, note = _forecast_request(
-            planned, message, today, slots, clarification)
+            planned, message, today, slots, clarification, follow_up=follow_up)
         period_note = note or period_note
         if preset is not None:
             reuse_places = False
@@ -942,9 +941,10 @@ async def forecast_analyst(state: State) -> dict:
     if by_type and any(a is None or a["area_type"] == "borough" for a in usable):
         caveats.append("Borough and citywide figures add up neighborhood forecasts, so they "
                        "have no likely range.")
-    if slots.get("period_defaulted"):
-        caveats.append(f"No period was named, so this uses the next 7 days ({start} to {end}); "
-                       "name other dates to change it.")
+    source = forecast_slots.period_source(slots) if slots else forecast_slots.PERIOD_DEFAULT
+    if source == forecast_slots.PERIOD_DEFAULT:
+        caveats.append(f"No period was named, so this uses the next 7 days ({asked[0]} to "
+                       f"{asked[1]}); name other dates to change it.")
     if slots.get("asks_method"):
         caveats.append(forecast_slots.METHOD_NOTE
                        + (f" The newest per-crime-type batch was trained on data through "
@@ -964,6 +964,7 @@ async def forecast_analyst(state: State) -> dict:
             "description": {"dataset": "forecast", "areas": names,
                             "period": f"{start} to {end}",
                             "requested_period": f"{asked[0]} to {asked[1]}",
+                            "period_source": source,
                             "grain": "daily",
                             "bounds": ("low/high: 10th-90th percentile range" if by_type
                                        else "none for daily totals"),
@@ -1142,6 +1143,7 @@ def build_evidence(state: State) -> Evidence:
         dataset=desc.get("dataset") or plan.get("dataset"),
         data_version=f"{ctx.get('dataset_version')}; data through {ctx['data_through']}",
         entities=entities, period=period, query_language=state.get("language"),
+        period_source=desc.get("period_source"),
         query=state.get("query"),
         params={k: (v.isoformat() if isinstance(v, dt.date) else v)
                 for k, v in (state.get("params") or {}).items()},
@@ -1304,6 +1306,8 @@ def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dic
                    for k, v in (state.get("params") or {}).items()},
         "dataset_version": state["context"].get("dataset_version"),
         "result_ref": answer_cache.result_ref(columns, rows), "columns": columns,
+        **({"period_source": forecast_slots.period_source(state["forecast_slots"])}
+           if plan.get("intent") == "forecast" and state.get("forecast_slots") else {}),
     }
 
 
