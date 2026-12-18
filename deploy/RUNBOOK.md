@@ -90,9 +90,10 @@ curl -fsS http://127.0.0.1:8080/rag-api/health          # chat, any version
 ```bash
 cd ~/New-York-Crime
 git status --short                                   # must be empty
-git fetch origin && git checkout main && git merge --ff-only origin/main
+git fetch origin && git checkout main && git merge --ff-only origin/main \
+  && git rev-parse HEAD > airflow/DEPLOYED_COMMIT     # the forecast ledger's code lineage (below)
 cd infra
-docker compose build backend rag frontend
+docker compose build backend frontend                # the chat service: build a candidate (2b)
 docker compose --profile training build backend-training
 docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep nyc-crime-backend
 ```
@@ -107,6 +108,71 @@ git fetch origin
 git checkout main
 git merge --ff-only origin/main
 git rev-parse HEAD                  # record it: the commit being deployed
+git rev-parse HEAD > airflow/DEPLOYED_COMMIT
+```
+
+**The deployed commit file.** Every forecast-ledger write records the commit of the code
+that made it, read from `airflow/DEPLOYED_COMMIT` (docs/FORECAST_LEDGER.md, *Code lineage*).
+A missing or invalid file makes the ledger tasks refuse and fail; they never store NULL.
+Write it right after every checkout change: the merge above, and step 7's rollback. The
+file is git-ignored and reaches the scheduler through the existing bind mount, with no
+restart:
+
+```bash
+cd ~/New-York-Crime
+git status --short                                                     # still empty
+cmp <(git rev-parse HEAD) airflow/DEPLOYED_COMMIT && echo same         # same
+docker exec nyc_crime_airflow_scheduler python -c \
+  "from nyc_crime_scripts.gold_ml.ledger import deployed_commit; print(deployed_commit())"
+# prints the same 40 characters; an error here means the ledger tasks would refuse
+```
+
+### 2b. Chat service: a candidate image first
+
+Build and check the new chat image under its own tag. `nyc-crime-rag:latest` keeps serving
+until the candidate has passed every check below. `RAG_CANDIDATE_IMAGE` makes compose build
+it with the service's own build definition (context `rag/`, `rag/Dockerfile`, no target, no
+build args, the host's platform) and run it with the service's own environment and network.
+Set it only on these command lines, never in `infra/.env`:
+
+```bash
+cd ~/New-York-Crime/infra
+docker tag nyc-crime-rag:latest nyc-crime-rag:pre-v2                # the running image, kept throughout
+RAG_CANDIDATE_IMAGE=nyc-crime-rag:v2-candidate docker compose build rag
+docker image inspect -f '{{.Id}}' nyc-crime-rag:latest nyc-crime-rag:pre-v2   # identical: latest untouched
+
+# 1. Offline evaluation in the candidate: no network at all, so no model call and no database
+docker run --rm --network none nyc-crime-rag:v2-candidate python -m nyc_crime_rag.evals.offline
+echo "exit $?"                                                       # exit 0, every line 100%
+
+# 2. A temporary candidate container beside the live one: no published port, no restart
+#    policy, removed when stopped. Its startup runs the same idempotent
+#    `CREATE ... IF NOT EXISTS` conversation-store setup as the live service.
+RAG_CANDIDATE_IMAGE=nyc-crime-rag:v2-candidate \
+  docker compose run -d --rm --no-deps --name nyc_crime_rag_candidate rag
+for i in $(seq 1 24); do                                            # at most 2 minutes
+  s=$(docker inspect -f '{{.State.Health.Status}}' nyc_crime_rag_candidate); echo "$s"
+  [ "$s" = healthy ] && break; sleep 5
+done
+docker exec nyc_crime_rag_candidate python -c "import urllib.request as u, json; \
+  print(json.load(u.urlopen('http://localhost:8000/rag-api/health/ready', timeout=10)))"
+# /health/ready reads in-memory state (model availability from rate limits already seen,
+# graph freshness, queue depth); it makes no model call
+
+# 3. The candidate cannot write (prints no credentials; exit 1 = stop)
+docker exec -i nyc_crime_rag_candidate python - < ../rag/scripts/verify_readonly.py
+
+docker stop -t 45 nyc_crime_rag_candidate                           # removed on stop (--rm)
+```
+
+Stop at any failure. Nothing has changed for visitors yet: remove the candidate container
+if it is still there, and keep `latest`. Only after all three checks pass, promote the
+candidate and recreate the chat service alone:
+
+```bash
+cd ~/New-York-Crime/infra
+docker tag nyc-crime-rag:v2-candidate nyc-crime-rag:latest
+docker compose up -d --no-deps --no-build --timeout 45 rag          # only nyc_crime_rag is recreated
 ```
 
 **Before recreating anything, start the new frontend image the way production will.** Every
@@ -179,15 +245,15 @@ docker exec nyc_crime_airflow_scheduler printenv BACKEND_IMAGE   # nyc-crime-bac
 # first gold_ml or evaluation run (or apply it now: it is additive and idempotent)
 docker exec nyc_crime_airflow_scheduler airflow dags list-import-errors        # none
 docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger upgrade
-docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger status  # version 2
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger status  # version 3
 # after the next nyc_crime_gold_ml and nyc_crime_predict_daily runs: one champion per model
 # name, issued rows > 0 (studio crime types and the backend's all_complaints), and gate
 # reports saying "unavailable"
 #   SELECT model_name, lifecycle_state, count(*) FROM forecast_model_run GROUP BY 1, 2;
 #   SELECT geography_type, crime_target = 'all_complaints', count(*) FROM forecast_issued GROUP BY 1, 2;
 #   SELECT outcome, count(*) FROM forecast_gate_report GROUP BY 1;
-# Never trigger nyc_crime_forecast_backtest during the nightly window (23:00-03:00 New York):
-# it holds the training lock and the nightly studio run waits for it (at most an hour).
+#   SELECT code_commit, count(*) FROM forecast_model_run GROUP BY 1;   -- the deployed commit only
+# A manual backtest only with approval, and only as described in "Manual backtest" below.
 
 # The chat's database role cannot write (prints no credentials; exit 1 = stop and roll back)
 docker exec -i nyc_crime_rag python - < rag/scripts/verify_readonly.py
@@ -274,7 +340,7 @@ rate rises:
 cd ~/New-York-Crime
 # Keep the failed release's images tagged for diagnosis (the retag below would orphan them)
 for i in backend rag frontend; do docker tag nyc-crime-$i:latest nyc-crime-$i:failed-$(date +%Y%m%d); done
-git checkout --detach "$(cat ~/backups/previous-sha)"
+git checkout --detach "$(cat ~/backups/previous-sha)" && git rev-parse HEAD > airflow/DEPLOYED_COMMIT
 for i in backend rag frontend; do docker tag nyc-crime-$i:rollback nyc-crime-$i:latest; done
 cd infra && docker compose up -d --no-build --timeout 45   # previous images and compose (BACKEND_IMAGE back to the old default)
 docker compose ps
@@ -310,6 +376,8 @@ docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledg
 # rolling back the governance release only (keeps forecasts, outcomes and evaluations;
 # drops backtest and gate-report tables): only with approval
 docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 1 --confirm-drop
+# rolling back only the code-lineage columns and checks (v3): only with approval
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 2 --confirm-drop
 # only with approval; irreversible:
 docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger downgrade --confirm-drop
 ```
@@ -325,6 +393,47 @@ damaged, which this release cannot cause:
 
 Delete the snapshot only after a few days of normal operation:
 `qm delsnapshot 101 pre-deploy-<date>`.
+
+## Manual backtest (only with approval)
+
+**The training lock.** Only two things take it: the nightly studio runs (`nyc_crime_gold_ml`,
+23:30 New York, and whenever new data triggers it) and the backtest. A backtest refuses at
+once if the lock is held. A nightly studio run that finds a backtest holding it waits up to
+an hour, then fails without changing the served forecasts. The backend's own training
+(`nyc_crime_predict_daily`, 23:00, DockerOperator) does not take the lock, so a backtest
+must not overlap it either. Start a backtest only between 10:00 and 16:00 New York time,
+after checking that no `nyc_crime_gold_ml`, `nyc_crime_predict_daily` or
+`nyc_crime_bronze_etl` run is active:
+
+```bash
+docker exec nyc_crime_airflow_scheduler airflow dags list-runs nyc_crime_gold_ml --state running
+docker exec nyc_crime_airflow_scheduler airflow dags list-runs nyc_crime_predict_daily --state running
+docker exec nyc_crime_airflow_scheduler airflow dags list-runs nyc_crime_bronze_etl --state running
+```
+
+**Run it with `timeout` inside the container.** `docker exec` does not forward signals to the
+process it starts, so a `timeout` on the VM would stop only the client and leave Python
+running. Inside the container, `timeout` sends SIGTERM to Python at the limit. The backtest
+turns SIGTERM into `Terminated`, marks its run `failed` ("terminated by signal 15"), removes
+its scratch and releases the lock. If Python has not exited 120 s later, `timeout` sends
+SIGKILL:
+
+```bash
+docker exec nyc_crime_airflow_scheduler timeout --signal=TERM --kill-after=120 3600 \
+  python -m nyc_crime_scripts.gold_ml.backtest --area-type precinct
+echo "exit $?"   # 0 done; 124 timed out (run marked failed); 137 killed (see below)
+```
+
+**A killed run cannot stay `running`.** A run is `running` only while its process holds the
+training lock, a PostgreSQL session lock that the server releases when that process's
+connection closes, even after SIGKILL. The next backtest marks any run left `running`
+without a lock as `failed` ("abandoned: …"). To mark such runs now, without deleting
+anything:
+
+```bash
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.backtest --mark-abandoned
+# {"marked_failed": N}; refused (and nothing changed) while any training or backtest runs
+```
 
 ## 8. Monitoring (recommended, not set up)
 

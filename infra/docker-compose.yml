@@ -309,7 +309,10 @@ services:
   rag:
     build: ../rag
     # A fixed tag: the neo4j_sync DAG runs this image to build the knowledge corpus.
-    image: nyc-crime-rag:latest
+    # RAG_CANDIDATE_IMAGE exists only for deploy/RUNBOOK.md's candidate build and check
+    # (compose builds the candidate under that tag with this exact build definition, and
+    # runs it beside the live service); never set it in infra/.env.
+    image: ${RAG_CANDIDATE_IMAGE:-nyc-crime-rag:latest}
     container_name: nyc_crime_rag
     # No Neo4j credentials here: the chat service reaches Neo4j only through neo4j-mcp.
     environment:

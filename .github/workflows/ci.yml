@@ -182,6 +182,9 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+          # the chat image is latest unless the runbook's candidate build names another tag
+          docker compose config --images | grep -qx 'nyc-crime-rag:latest'
+          RAG_CANDIDATE_IMAGE=nyc-crime-rag:v2-candidate docker compose config --images | grep -qx 'nyc-crime-rag:v2-candidate'
           SITE_DOMAIN=example.org docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
           CLOUDFLARE_TUNNEL_TOKEN=x ORIGIN_SECRET=x docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml config --quiet
           docker compose -f docker-compose.yml -f proxmox/docker-compose.proxmox.yml config --quiet

@@ -59,19 +59,19 @@ nyc_crime_forecast_evaluation (05:00 New York, daily; never trains)
                        for forecasts of days finalized since the previous evaluation)
 ```
 
-## Schema (nyc_crime_analytics, schema version 2)
+## Schema (nyc_crime_analytics, schema version 3)
 
 | Table | One row per | Written | Notes |
 |---|---|---|---|
 | `forecast_ledger_schema` | applied schema version | upgrade | |
-| `forecast_model_run` | trained model version | studio | MLflow name, version and run id; code commit (`GIT_COMMIT`/`SOURCE_COMMIT` if set); feature version (hash of features and parameters); training window; `data_through`; data version; parameters; holdout summary; lifecycle `candidate`/`champion`/`retired`; promotion decision and reason |
+| `forecast_model_run` | trained model version | studio | MLflow name, version and run id; code commit (see *Code lineage*); feature version (hash of features and parameters); training window; `data_through`; data version; parameters; holdout summary; lifecycle `candidate`/`champion`/`retired`; promotion decision and reason |
 | `forecast_issued` | forecast: area type, area, crime target, target day, time bucket, data cutoff | studio | Insert-only: a trigger refuses UPDATE and DELETE. Schema CHECKs: target after cutoff, bounds paired and ordered, interval level present with bounds, non-negative mean |
 | `forecast_outcome` | actual count: key, day, data version | evaluation | Insert-only (trigger). A revised count is a new row under a new data version |
-| `forecast_evaluation_run` | (area type, outcome data version) | evaluation | matched, unmatched forecasts, unforecast outcomes, stale flag |
+| `forecast_evaluation_run` | (area type, outcome data version) | evaluation | matched, unmatched forecasts, unforecast outcomes, stale flag; the evaluator's code commit (v3) |
 | `forecast_evaluation` | slice: model run, predictor, crime target, area, horizon bucket, time bucket | evaluation | n, totals, MAE, WAPE, RMSE, Poisson deviance, bias, interval coverage, period |
 | `forecast_backtest_run` (v2) | rolling-origin backtest | backtest | configuration, origins, code commit, feature and data version, status (`running`/`completed`/`failed`/`refused`), duration, peak RSS, scratch bytes, artifact URI, size and SHA-256 |
 | `forecast_backtest_metric` (v2) | predictor × crime target × horizon bucket × period | backtest | n, expected n, missing-prediction rate, the evaluation metrics |
-| `forecast_gate_report` (v2) | champion/challenger report | studio, backtest DAG | candidate, champion, evidence source, mode (`report_only`), outcome, the gate used (none so far), checks, reasons |
+| `forecast_gate_report` (v2) | champion/challenger report | studio, backtest DAG | candidate, champion, evidence source, mode (`report_only`), outcome, the gate used (none so far), checks, reasons; the writer's code commit (v3) |
 
 Indexes serve the expected reads: forecasts by area type, crime target and day; forecasts by
 model run; outcomes by key; evaluation slices by area type, crime target, area and horizon,
@@ -98,12 +98,47 @@ write. `downgrade` drops only the ledger's own tables and function. Neither touc
 ```bash
 python -m nyc_crime_scripts.gold_ml.ledger status
 python -m nyc_crime_scripts.gold_ml.ledger upgrade
-python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 1 --confirm-drop  # drops v2 only
+python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 2 --confirm-drop  # drops v3 only
+python -m nyc_crime_scripts.gold_ml.ledger downgrade --to-version 1 --confirm-drop  # v3 and v2
 python -m nyc_crime_scripts.gold_ml.ledger downgrade --confirm-drop   # deletes the ledger's history
 ```
 
-`--to-version 1` drops only the backtest and gate-report tables; the forecasts, outcomes and
-evaluations stay.
+`--to-version 2` drops only the evaluation-run and gate-report commit columns and the four
+commit checks. `--to-version 1` also drops the backtest and gate-report tables. In both
+cases the forecasts, outcomes and evaluations stay.
+
+## Code lineage
+
+Every model run, backtest run, evaluation run and gate report records the full commit of
+the code that wrote it. The commit comes from the deployed checkout itself. The deployment
+writes it next to the Airflow code:
+
+```bash
+git rev-parse HEAD > airflow/DEPLOYED_COMMIT    # deploy/RUNBOOK.md, step 2 and rollback
+```
+
+`airflow/` is bind-mounted into every Airflow container, so each task process reads the file
+at `/opt/airflow/project/DEPLOYED_COMMIT` (`ledger.deployed_commit()`). Writing it needs no
+image rebuild and no container restart. It changes in the same step as the code it
+describes. The file is git-ignored, so it never dirties the checkout.
+
+- **Strict.** The value must be exactly 40 lowercase hexadecimal characters. A missing,
+  empty, short, upper-case or placeholder value (`unknown`) raises `LineageError`, and
+  nothing is written. There is no fallback: no `git` call (which could read a developer's
+  checkout), no environment default, no image label. Schema v3 enforces the same rule with
+  a CHECK on all four tables, so even a writer that bypassed the Python check cannot store
+  NULL. Production had no ledger before v3, so the checks validate no old rows.
+- **Read once, at the start.** Each entry point reads the commit before reading data or
+  training: `backend_ledger.run`, `forecast_eval.run`, `backtest.run`, `studio.run` and the
+  backtest DAG's gate report. A forecast therefore records the commit that produced it,
+  even if a deployment lands while it trains. If the studio's commit is missing, its
+  forecasts are still served. Only the ledger write is refused, which fails the task.
+- **Evaluations keep the forecast's lineage.** `forecast_evaluation_run.code_commit` is the
+  evaluator's commit. Each `forecast_evaluation` row still names the model run, and through
+  it the commit, that issued the forecast. A forecast issued under commit A and evaluated
+  under commit B shows both; the tests check this.
+- **Backtests.** The commit is part of the backtest run id, so the same backtest under new
+  code is a new run.
 
 ## The backend's daily forecasts
 
@@ -162,6 +197,20 @@ bucket × period (each origin, and all origins).
 - The run id hashes the area type, data version, configuration, feature version and code
   commit, so repeating the same backtest is a no-op.
 
+**Interrupted runs are never left `running`.** A run is `running` only while its process
+holds the training lock. `run()` takes the lock before marking the run and keeps it to the
+end. The lock is a PostgreSQL session lock, which the server releases when the process's
+connection closes, also on SIGKILL or a container stop.
+- **SIGTERM** (`timeout`, `docker stop`, Airflow's task kill and timeout) raises
+  `Terminated`. The run is marked `failed` with the reason, and scratch is removed.
+- **Anything harder** (SIGKILL, the OOM killer) leaves the row `running` but releases the
+  lock. The next backtest marks such rows `failed` with the reason "abandoned: …". So does
+  `python -m nyc_crime_scripts.gold_ml.backtest --mark-abandoned`, which refuses while any
+  training or backtest process holds the lock.
+
+Rows are never deleted. A test SIGKILLs a real process holding the lock and checks every
+step.
+
 ## Promotion gate (report-only)
 
 `gold_ml/gate.py` decides deterministically. It never moves `@champion` and never changes a
@@ -210,8 +259,44 @@ nightly DAG notes about 65 minutes of training per area type in production, so a
 on the VM could take up to *origins* × that. Duration on the VM is **not measured**; the DAG
 allows 6 hours.
 
-**Measured storage** (PostgreSQL, synthetic rows, including indexes): `forecast_issued` 344
-bytes/row, `forecast_outcome` 362, `forecast_evaluation` 467, `forecast_backtest_metric` 228,
+**Recording at production volume.** These measurements use the real recording code
+(`studio.record_to_ledger`, `backend_ledger.record`), one transaction per area type as the
+nightly tasks run it. The volume matches production on 2026-12-18:
+- 571,642 studio forecasts: 17 series × 86 days × (78 + 51 + 262) areas;
+- 33,196 backend forecasts: 86 days × (78 + 51 + 257) areas, with intervals.
+
+The setup was the production PostgreSQL image and settings (`shared_buffers=512MB`,
+`work_mem=32MB`), capped at 2 GiB and 4 CPUs, and the Airflow image capped at 4 CPUs and
+6 GB. The values were synthetic.
+
+| Pass | Inserted | Time | Longest transaction | DB growth | WAL |
+|---|---|---|---|---|---|
+| first release | 604,838 | 10.9 s | 7.1 s (neighborhood, 8 batches) | 191 MB | 396 MB |
+| identical rerun | 0 | 5.3 s | 3.3 s | 0 | 3.8 MB |
+| nightly retrain, same data cutoff | 0 (3 new model runs, 3 gate reports) | 5.3 s | 3.3 s | 0 | 3.8 MB |
+| next data release (+1 day cutoff) | 604,838 | 12.9 s | 8.0 s | 182 MB | 422 MB |
+
+- **Batches.** 16 batches of at most 50,000 rows each pass.
+- **Memory.** Peak Python RSS was 238 MB; the recording added under 5 MB to the forecast
+  frame already in memory. Rows are generated one at a time and staged a batch at a time,
+  so no list holds the full set. Peak PostgreSQL memory was 571–699 MiB of 2 GiB.
+- **Temporary files.** The recording itself wrote none. With `log_temp_files=0`, every temp
+  file came from the test's own duplicate-count query.
+- **Integrity.** No duplicate keys. Every issued row has its interval. `forecast_issued` had
+  0 updates and 0 deletes. No model run lacks a commit.
+- **Size.** `forecast_issued` was 190.8 MB per release (104 MB heap and 87 MB indexes; the
+  unique key is 62 MB), which is 331 bytes/row.
+- **Reads.** Chat-shaped reads use the indexes:
+  - one area's next days: an index scan, 0.02 ms;
+  - the lowest five areas on a day: a bitmap scan, 0.6 ms;
+  - the latest cutoff for an area: index-only, 0.02 ms.
+- **Size guard.** With the budget set just below the current size, the next pass was
+  refused before writing anything: 0 rows and 0 model runs, because the transaction rolled
+  back. The guard is checked before each area type's write, so it can overshoot by at most
+  one area type (about 120 MB, the neighborhood forecasts).
+
+**Measured storage** (PostgreSQL, synthetic rows, including indexes): `forecast_issued` 331
+bytes/row at production volume (344 in the small test), `forecast_outcome` 362, `forecast_evaluation` 467, `forecast_backtest_metric` 228,
 `forecast_gate_report` 717.
 
 **Annual growth estimate.** These are upper bounds, assuming quarterly NYPD releases (as
@@ -219,18 +304,20 @@ observed) and 391 areas across the three area types:
 
 | Table | Rows a year | Size |
 |---|---|---|
-| studio forecasts: 391 × 17 × (365 + 4 releases × ~60 days of lag) | ≤ 4.0 M | ≤ 1.4 GB |
+| studio forecasts: 391 × 17 × (365 + 4 releases × ~60 days of lag) | ≤ 4.0 M | ≤ 1.3 GB |
 | backend forecasts: 391 × (365 + 240) | ≤ 0.24 M | ≤ 0.1 GB |
 | outcomes: one per forecast day, plus revisions | ≤ 2.6–5.1 M | ≤ 0.9–1.9 GB |
 | evaluations: incremental; per-area slices only at n ≥ 30 | ≈ 0.44 M | ≈ 0.2 GB |
 | backtests (50 a year) and gate reports | ≈ 0.06 M | < 0.02 GB |
-| **PostgreSQL total** | | **≈ 2.6–3.6 GB/year** (budget: < 10 GB) |
+| **PostgreSQL total** | | **≈ 2.5–3.5 GB/year** (budget: < 10 GB) |
 | Parquet in MinIO (50 backtests) | | ≈ 0.3–1.0 GB/year |
 
-The estimate depends on the data cutoff changing about quarterly. If the cutoff began to
-change daily, each night would re-issue a full horizon (hundreds of thousands of rows). The
-ledger-size guard then stops recording and fails the task; it does not grow past the budget
-silently.
+The estimate depends on the data cutoff changing about quarterly. Each change of cutoff
+re-issues the full horizon: 604,838 rows, about 190 MB (measured above). Weekly cutoffs
+would add about 9.9 GB a year, and daily cutoffs about 69 GB. In either case the ledger-size
+guard stops recording at the budget and fails the task; it never grows past it silently.
+WAL is about twice the stored bytes (396 MB for 191 MB). Checkpoints recycle it; it matters
+only if WAL archiving is enabled.
 
 ## Methodology
 
