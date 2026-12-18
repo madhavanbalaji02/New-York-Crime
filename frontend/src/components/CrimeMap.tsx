@@ -22,12 +22,14 @@ import {
 import { StatusMessage } from './StatusMessage'
 import { cssVar, useTheme } from '../shell/theme'
 
-type Metric = 'count' | 'rate'
+export type MapMetric = 'count' | 'rate'
 
 // Fill for areas with no meaningful rate (too few residents): a neutral gray,
 // distinct from the ramp's palest red, so they read as "no rate" rather than
 // "low crime".
 const noRateFill = () => cssVar('--no-rate')
+
+const FORECAST_NOTE = 'forecast reported complaints'
 
 export interface SelectedArea {
   id: string
@@ -45,6 +47,12 @@ interface Props {
   onSelect: (area: SelectedArea | null) => void
   // Per-area totals from the gold_ml pipeline, used for the hover tooltips.
   studioTotals?: StudioSnapshot
+  // Which measure the map opens on; the visitor can switch.
+  defaultMetric?: MapMetric
+  // The sentence after the description: what clicking an area does on this page.
+  hint?: string
+  // Replaces the heading, e.g. when the overview filters to one crime type.
+  title?: string
 }
 
 // Centered between the five boroughs so zoom 10 shows all of them.
@@ -91,10 +99,10 @@ function tooltipContent(
       studio.predicted_count_low !== null && studio.predicted_count_high !== null
         ? ` (${formatCount(studio.predicted_count_low)}–${formatCount(studio.predicted_count_high)})`
         : ''
-    root.append(row('Predicted', `${formatCount(studio.predicted_count)}${range}`))
+    root.append(row('Forecast', `${formatCount(studio.predicted_count)}${range}`))
   } else {
     // No gold_ml forecast for this area — fall back to the map's own number.
-    root.append(row(note === 'predicted crimes' ? 'Predicted' : 'Crimes', value))
+    root.append(row(note === FORECAST_NOTE ? 'Forecast' : 'Complaints', value))
   }
   if (rate !== null) root.append(row('Per 100k residents', rate))
 
@@ -104,7 +112,7 @@ function tooltipContent(
   if (topCrimes.length) {
     const heading = document.createElement('div')
     heading.className = 'map-tooltip-heading'
-    heading.textContent = 'Top crimes'
+    heading.textContent = 'Most reported categories'
     root.append(heading)
     const list = document.createElement('ul')
     list.className = 'map-tooltip-list'
@@ -131,9 +139,12 @@ export function CrimeMap({
   selectedId,
   onSelect,
   studioTotals,
+  defaultMetric = 'count',
+  hint = 'Click an area to focus the forecast and trend on it.',
+  title,
 }: Props) {
   const { theme } = useTheme()
-  const [metric, setMetric] = useState<Metric>('count')
+  const [metric, setMetric] = useState<MapMetric>(defaultMetric)
   const features = useMemo(() => data?.features ?? [], [data])
   const hasRates = features.some((f) => f.properties.rate_per_100k != null)
   const showRate = metric === 'rate' && hasRates
@@ -156,7 +167,7 @@ export function CrimeMap({
 
   const isPrediction = features[0]?.properties.source === 'prediction'
   const format = isPrediction ? formatPredicted : formatCount
-  const valueNote = isPrediction ? 'predicted crimes' : 'crimes on record'
+  const valueNote = isPrediction ? FORECAST_NOTE : 'complaints on record'
   // Historical rates cover the latest 12 months of data (see map_service.py).
   const ratePeriod =
     features[0]?.properties.rate_period === 'year' ? 'in the last 12 months' : 'that day'
@@ -211,9 +222,10 @@ export function CrimeMap({
       <div className="card-head">
         <div className="card-head-row">
           <h2>
-            {isPrediction && date
-              ? `Predicted crimes, ${formatLongDate(date)}`
-              : 'All crimes on record'}
+            {title ??
+              (isPrediction && date
+                ? `Forecast reported complaints, ${formatLongDate(date)}`
+                : 'Reported complaints on record')}
           </h2>
           {hasRates && (
             <Segmented
@@ -231,9 +243,9 @@ export function CrimeMap({
         <p className="card-sub">
           {GRANULARITIES[granularity].label}
           {showRate
-            ? `, crimes per 100,000 residents ${isPrediction ? 'that day' : 'over the latest 12 months of data'} (2020 Census). Gray areas (parks, airports, cemeteries, Rikers Island) have no meaningful rate`
+            ? `, complaints per 100,000 residents ${isPrediction ? 'that day' : 'over the latest 12 months of data'} (2020 Census). Gray areas (parks, airports, cemeteries, Rikers Island) have no meaningful rate`
             : ''}
-          . Click an area to focus the forecast and trend on it.
+          . {hint}
         </p>
       </div>
 
@@ -263,7 +275,7 @@ export function CrimeMap({
                   <tr>
                     <th>{GRANULARITIES[granularity].singular}</th>
                     <th className="num">
-                      {isPrediction ? 'Predicted crimes' : 'Crimes on record'}
+                      {isPrediction ? 'Forecast complaints' : 'Complaints on record'}
                     </th>
                     {hasRates && (
                       <th className="num">

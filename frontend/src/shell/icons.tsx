@@ -106,3 +106,9 @@ export const CaseStudyIcon = () => (
     <path d="M9.5 12.5h5M9.5 16h5" transform="translate(-0.5 0)" />
   </Icon>
 )
+
+export const OverviewIcon = () => (
+  <Icon>
+    <path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z" />
+  </Icon>
+)

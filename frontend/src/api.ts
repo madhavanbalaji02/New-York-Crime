@@ -404,6 +404,7 @@ export const endpoints = {
     areaType: string,
     params: {
       area_id?: string
+      crime_type?: string
       crime_type_kind?: string
       date?: string | null
     },

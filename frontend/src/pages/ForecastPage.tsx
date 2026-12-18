@@ -1,7 +1,8 @@
 import { Segmented } from '../components/Segmented'
-import { lazy, Suspense, useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { Link, useLocation } from 'react-router'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import type { AreaCollection, Granularity, StudioSnapshot, Trend } from '../api'
 import { endpoints, GRANULARITIES } from '../api'
 import { AlertsCard } from '../components/AlertsCard'
@@ -13,6 +14,8 @@ import { forecastDays, nyToday } from '../forecast'
 import { formatFullDate, formatShortDate, formatWeekday } from '../format'
 import { useApi } from '../useApi'
 
+const META = pageMeta('/forecasts')
+
 // Leaflet (the map) and Recharts (the trend chart) are the largest libraries on this page:
 // they load after the page's own code, so the header, controls and tables paint first.
 const CrimeMap = lazy(() => import('../components/CrimeMap').then((m) => ({ default: m.CrimeMap })))
@@ -20,10 +23,14 @@ const TrendChart = lazy(() =>
   import('../components/TrendChart').then((m) => ({ default: m.TrendChart })),
 )
 
+// The size of what is coming, so nothing jumps when the chart or map arrives.
 function Loading({ what }: { what: string }) {
   return (
-    <section className="card">
-      <p className="status">Loading {what}…</p>
+    <section className="card skeleton-host">
+      <p className="visually-hidden" role="status">
+        Loading {what}…
+      </p>
+      <div className="skeleton skeleton-chart" aria-hidden="true" />
     </section>
   )
 }
@@ -65,6 +72,14 @@ export function ForecastPage() {
     }),
   )
 
+  // Links from the overview and the More menu name a section (#weekly, #trend): go there once
+  // the data above it has arrived, so the jump lands in the right place.
+  const { hash } = useLocation()
+  useEffect(() => {
+    if (!hash) return
+    document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
+  }, [hash, trend.data, map.data])
+
   const areaLabel = area && (area.name ?? `${GRANULARITIES[granularity].singular} ${area.id}`)
   const lastUpdated = trend.data?.last_actual_date
 
@@ -74,8 +89,8 @@ export function ForecastPage() {
   }
 
   return (
-    <main className="page">
-      <PageHeader eyebrow="Crime forecast" title="The week ahead, citywide.">
+    <main className="page" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
         <p>
           NYPD complaint data, published quarterly. Days between the latest data and today are
           forecast too
@@ -177,17 +192,21 @@ export function ForecastPage() {
         onSelect={setChosenDate}
       />
 
-      <CompstatCard granularity={granularity} area={area} dataThrough={lastUpdated} />
+      <div id="weekly" className="anchor">
+        <CompstatCard granularity={granularity} area={area} dataThrough={lastUpdated} />
+      </div>
 
-      <Suspense fallback={<Loading what="the trend chart" />}>
-        <TrendChart
-          data={trend.data}
-          loading={trend.loading}
-          error={trend.error}
-          scopeLabel={areaLabel ?? 'Whole city'}
-          today={today}
-        />
-      </Suspense>
+      <div id="trend" className="anchor">
+        <Suspense fallback={<Loading what="the trend chart" />}>
+          <TrendChart
+            data={trend.data}
+            loading={trend.loading}
+            error={trend.error}
+            scopeLabel={areaLabel ?? 'Whole city'}
+            today={today}
+          />
+        </Suspense>
+      </div>
 
       <AlertsCard />
     </main>

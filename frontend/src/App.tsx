@@ -1,77 +1,87 @@
-import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
-import { lazy, Suspense, useLayoutEffect } from 'react'
-import { Route, Routes, useLocation } from 'react-router'
-import { ForecastPage } from './pages/ForecastPage'
+import { MotionConfig } from 'framer-motion'
+import { lazy, Suspense, useLayoutEffect, type ComponentType } from 'react'
+import { Navigate, Route, Routes, useLocation } from 'react-router'
+import { OverviewPage } from './pages/OverviewPage'
+import { NotFoundPage } from './pages/NotFoundPage'
+import { ChunkBoundary } from './shell/ChunkBoundary'
 import { Footer } from './shell/Footer'
 import { Navigation } from './shell/Navigation'
+import { RouteFallback } from './shell/RouteFallback'
+import { RouteMeta } from './shell/RouteMeta'
 import { Sky } from './shell/Sky'
-import { useReveal } from './shell/useReveal'
 
-// Every page but the landing page is its own chunk, so a first visit downloads only the
-// forecast page (whose map and trend chart load lazily too). The chat page pulls in Vega and
-// Markdown rendering; the other pages pull in Recharts and Leaflet only when opened.
-const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })))
-const AreaPage = lazy(() => import('./pages/AreaPage').then((m) => ({ default: m.AreaPage })))
-const AnalyticsPage = lazy(() =>
-  import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })),
-)
-const ShootingsPage = lazy(() =>
-  import('./pages/ShootingsPage').then((m) => ({ default: m.ShootingsPage })),
-)
-const SubwayPage = lazy(() => import('./pages/SubwayPage').then((m) => ({ default: m.SubwayPage })))
-const ArchitecturePage = lazy(() =>
-  import('./pages/ArchitecturePage').then((m) => ({ default: m.ArchitecturePage })),
-)
-const CaseStudyPage = lazy(() =>
-  import('./pages/CaseStudyPage').then((m) => ({ default: m.CaseStudyPage })),
-)
+// The overview is in the first download; every other page is its own chunk, so a first visit
+// fetches only what the overview needs (its map and chart load lazily too). The chat page pulls
+// in Vega and Markdown rendering; the other pages pull in Recharts and Leaflet when opened.
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) =>
+  lazy(() => load().then((m) => ({ default: m[name] })))
 
-// Apple's standard "ease out" for things arriving on screen
-const EASE_OUT = [0.22, 1, 0.36, 1] as const
+const ForecastPage = page(() => import('./pages/ForecastPage'), 'ForecastPage')
+const ChatPage = page(() => import('./pages/ChatPage'), 'ChatPage')
+const AreaPage = page(() => import('./pages/AreaPage'), 'AreaPage')
+const AnalyticsPage = page(() => import('./pages/AnalyticsPage'), 'AnalyticsPage')
+const ShootingsPage = page(() => import('./pages/ShootingsPage'), 'ShootingsPage')
+const SubwayPage = page(() => import('./pages/SubwayPage'), 'SubwayPage')
+const ArchitecturePage = page(() => import('./pages/ArchitecturePage'), 'ArchitecturePage')
+const CaseStudyPage = page(() => import('./pages/CaseStudyPage'), 'CaseStudyPage')
 
-// The shared chrome (sky, glass navigation) plus the route table, with a soft
-// cross-fade between pages. Each page owns its own data fetching and layout: see pages/.
+const LAZY: [string, ComponentType][] = [
+  ['/forecasts', ForecastPage],
+  ['/area', AreaPage],
+  ['/analytics', AnalyticsPage],
+  ['/shootings', ShootingsPage],
+  ['/subway', SubwayPage],
+  ['/architecture', ArchitecturePage],
+  ['/case-study', CaseStudyPage],
+  ['/chat', ChatPage],
+]
+
+// The shared chrome (navigation, and the skyline on the overview only) plus the route table.
+// Content is visible from its first frame: the arrival animation moves it a few pixels
+// (CSS, .route) and never starts it transparent, and reduced motion turns it off.
 export default function App() {
   const location = useLocation()
-  useReveal(location.pathname)
 
   return (
     <MotionConfig reducedMotion="user">
-      <Sky />
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <RouteMeta />
+      {location.pathname === '/' && <Sky />}
       <Navigation />
 
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={location.pathname}
-          className="route"
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0, transition: { duration: 0.5, ease: EASE_OUT } }}
-          exit={{ opacity: 0, y: -8, transition: { duration: 0.16, ease: 'easeIn' } }}
-        >
-          <ScrollToTop />
-          <Suspense fallback={<p className="status page">Loading…</p>}>
-            <Routes location={location}>
-              <Route path="/" element={<ForecastPage />} />
-              <Route path="/area" element={<AreaPage />} />
-              <Route path="/analytics" element={<AnalyticsPage />} />
-              <Route path="/shootings" element={<ShootingsPage />} />
-              <Route path="/subway" element={<SubwayPage />} />
-              <Route path="/architecture" element={<ArchitecturePage />} />
-              <Route path="/case-study" element={<CaseStudyPage />} />
-              <Route path="/chat" element={<ChatPage />} />
-            </Routes>
-          </Suspense>
-          <Footer />
-        </motion.div>
-      </AnimatePresence>
+      <div className="route" key={location.pathname}>
+        <ScrollToTop />
+        <Routes location={location}>
+          <Route path="/" element={<OverviewPage />} />
+          {LAZY.map(([path, Page]) => (
+            <Route
+              key={path}
+              path={path}
+              element={
+                <ChunkBoundary path={path}>
+                  <Suspense fallback={<RouteFallback path={path} />}>
+                    <Page />
+                  </Suspense>
+                </ChunkBoundary>
+              }
+            />
+          ))}
+          <Route path="/forecast" element={<Navigate to="/forecasts" replace />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+        <Footer />
+      </div>
     </MotionConfig>
   )
 }
 
-// A new page starts at the top (it mounts after the old one has faded out)
+// A new page starts at the top, unless the address names a section (#evaluation).
 function ScrollToTop() {
+  const { hash } = useLocation()
   useLayoutEffect(() => {
-    window.scrollTo(0, 0)
-  }, [])
+    if (!hash) window.scrollTo(0, 0)
+  }, [hash])
   return null
 }

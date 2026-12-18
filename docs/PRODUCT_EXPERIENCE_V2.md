@@ -115,13 +115,19 @@ The responsible-use limitations on `/case-study` and in the footer are clear and
 2. **This week in NYC.** CompStat cards: total major felonies, change from the same week last
    year, largest category increase and largest category decrease. Preliminary CompStat is
    never combined with quarterly complaint totals.
-3. **Explore the city.** One choropleth, defaulting to neighborhoods and complaints per
-   100,000 residents, with a count/rate toggle, an area-level control and a selected-area
-   inspector.
+3. **Explore the city.** One choropleth of neighborhoods, defaulting to complaints per
+   100,000 residents, with a period selector (latest 12 months, or one forecast day), a
+   crime-type selector, a count/rate toggle and a selected-area inspector. The API has no
+   per-type historical map, so choosing a crime type switches the map to a forecast day (the
+   page says so). Other area levels stay on `/forecasts` ("Open full explorer").
 4. **The next seven days.** Observed values as a solid line, the forecast dashed, the 80%
-   likely range shaded, and a divider labelled "Last observed data". It shows the cutoff,
-   issue and end dates, with a table alternative.
-5. **Find your place.** Address search, through the existing `/area` lookup.
+   likely range shaded, and a divider labelled "Last observed data". It shows the data cutoff
+   and the forecast window, with a table alternative. The API does not expose a forecast
+   issue date yet (the forecast ledger is not served), so none is shown rather than one
+   being guessed.
+5. **Find your place.** Address search, through the existing `/area` lookup (NYC GeoSearch).
+   Neighborhood, precinct and station names are not searchable yet: that needs the place
+   pages PR.
 6. **Ask NYC crime data.** Suggested questions link into the assistant. Nothing is sent
    until the visitor presses Send.
 7. **Trust strip.** It links to methods and limitations.
