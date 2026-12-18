@@ -91,6 +91,10 @@ class Evidence:
     # Forecasts: where the period came from (user_explicit, follow_up_preserved or
     # deterministic_default); a default period is labelled as such wherever it is shown.
     period_source: str | None = None
+    # Forecast arithmetic computed by code (quant.compute) from full-precision point values:
+    # typed results (operation, source field, source rows and dates, n, unrounded value,
+    # display value, unit). Kept out of `extra` so their figures are never claim-free context.
+    derived: list[dict] = field(default_factory=list)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
@@ -105,6 +109,13 @@ class Evidence:
                        "truncated": self.truncated, "rows_shown": len(shown), "rows": shown},
             "metric_semantics": self.semantics, "exact_summary": self.summary,
             "caveats": self.caveats, **({"details": self.extra} if self.extra else {}),
+            **({"derived_figures": [
+                {"derived_id": d["id"], "operation": d["operation"],
+                 "source_field": d["source_field"], "n": d["n"], "value": d["display"],
+                 "unit": d["unit"], "dates": f"{d['source_dates'][0]} to {d['source_dates'][-1]}",
+                 **({"area": d["area"]} if d.get("area") else {}),
+                 **({"crime_type": d["crime_type"]} if d.get("crime_type") else {})}
+                for d in self.derived]} if self.derived else {}),
         }
         return json.dumps(packet, default=str, ensure_ascii=False)
 

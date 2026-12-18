@@ -238,6 +238,9 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
         # Enumerated facts only (the eval suite reads them): no text, no parameters.
         "route": final.get("route") or "",
         "validation": (final.get("validation") or {}).get("status", ""),
+        # Enumerated outcome per part of a quantitative forecast answer (forecast,
+        # aggregations, weekly_interval, lineage, evaluation); {} for other answers.
+        "parts": (final.get("parts") or {}) if outcome not in ("error", "rate_limited") else {},
         "llm_calls": tm.llm_calls}})
     await channel.finish()
     with contextlib.suppress(Exception):
@@ -266,7 +269,8 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
                 final = chunk
         outcome = final.get("outcome") or "answered"
         turn = (final.get("turns") or [None])[-1]
-        if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn):
+        if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn,
+                                            final.get("parts")):
             with contextlib.suppress(Exception):
                 await answer_cache.put_answer(
                     app_state["cp_pool"], message, ctx["dataset_version"],

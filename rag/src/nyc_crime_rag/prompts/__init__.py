@@ -238,6 +238,10 @@ match is rejected, and so is any result figure in the text without a claim. Clai
   "average" | "max" | "min" | "overall"}}}}.
 - {{{{"claim_type": "forecast", "bound": "prediction"|"lower"|"upper", ...metric_value fields}}}}:
   "low"/"high" columns are the lower/upper bound, never the prediction.
+- {{{{"claim_type": "derived", "metric": <source_field>, "value": <the value as written in
+   derived_figures>, "unit": <its unit>, "evidence": {{{{"query_id": "derived", "row_id":
+   <derived_id>, "column": <source_field>}}}}}}}}: a total, mean, minimum, maximum or count that
+  code computed from the point forecasts (packet "derived_figures"). Never compute one yourself.
 - {{{{"claim_type": "ranking", "entity": <label of the row>, "position": 1, "direction":
    "highest"|"lowest", "metric": <column>, "evidence": {{{{...the ranked row...}}}}}}}}
 - {{{{"claim_type": "comparison", "relation": "higher"|"lower"|"equal", "left": <metric_value claim>,
@@ -249,3 +253,10 @@ state only what the cells say: there is no claim type for causes, probabilities 
 Chart only when it helps: a trend over time (line), a comparison or ranking of 3+ items (bar),
 a distribution (bar with bin true on a numeric x), a share of a whole with at most 6 parts (arc).
 No chart for a single number or a yes/no answer. Chart preference from the planner: {{wants_chart}}."""
+
+QUANT_INSTRUCTIONS = """QUANTITATIVE PARTS: after your answer, code appends the requested totals and
+means of the point forecasts (computed from unrounded values and checked), the weekly-interval
+statement, the model lineage recorded in the forecast ledger and the stored evaluation metrics.
+Describe the daily forecast rows only: do not compute, restate or estimate totals, means,
+weekly intervals, model names, versions, issue times, cutoffs, horizons or accuracy metrics,
+and never add up the low/high bounds."""
