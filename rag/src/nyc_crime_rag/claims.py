@@ -73,7 +73,8 @@ _UNIT_ALIASES = {
     "per 100,000 residents": "per_100k", "per_100000": "per_100k",
     "per_million_riders": "per_million_riders", "per million riders": "per_million_riders",
     "per_100_complaints": "per_100_complaints", "arrests per 100 complaints": "per_100_complaints",
-    "residents": "residents", "population": "residents",
+    "residents": "residents", "population": "residents", "people": "residents",
+    "persons": "residents", "inhabitants": "residents",
 }
 
 
@@ -121,7 +122,7 @@ def forecast_role(column: str) -> str | None:
 
 # ── numbers ──────────────────────────────────────────────────────────────────────────────
 
-_NUM_TEXT = re.compile(r"^\s*(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*"
+_NUM_TEXT = re.compile(r"^\s*([-\u2212]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-\u2212]?\d+(?:\.\d+)?)\s*"
                        r"(%|percent|million|thousand|k|m)?\s*$", re.IGNORECASE)
 _SCALE = {"million": 1e6, "m": 1e6, "thousand": 1e3, "k": 1e3}
 
@@ -142,7 +143,8 @@ def parse_value(v: Any) -> tuple[float, float] | None:
         m = _NUM_TEXT.match(v)
         if not m:
             return None
-        digits, suffix = m.group(1).replace(",", ""), (m.group(2) or "").lower()
+        digits = m.group(1).replace(",", "").replace("\u2212", "-")
+        suffix = (m.group(2) or "").lower()
         decimals = len(digits.split(".")[1]) if "." in digits else 0
         factor = _SCALE.get(suffix, 1.0)
         return float(digits) * factor, 0.5 * 10 ** -decimals * factor + 1e-9
@@ -370,7 +372,8 @@ def _check_period_dimension(table: Table, k: str, val: Any, row: dict, col: str)
             raise ClaimError(f"{col} is the {side} period's figure "
                              f"({window[0].isoformat()} to {window[1].isoformat()}), not {val}")
         return True
-    d0, d1 = parse_period_value(val, False), parse_period_value(val, True)
+    span = period_bounds(str(val)) if " to " in str(val) else None
+    d0, d1 = span or (parse_period_value(val, False), parse_period_value(val, True))
     if not (d0 and d1 and window[0] <= d0 and d1 <= window[1]):
         raise ClaimError(f"{k}={val} is not inside the {side} period of {col}")
     return True
@@ -690,8 +693,8 @@ def check_claims(table: Table, claims: Any) -> tuple[list[Checked], list[str]]:
 # ── binding the prose to the claims ──────────────────────────────────────────────────────
 
 _TEXT_NUMBER = re.compile(
-    r"(?<![\w.])(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(%|percent|million|thousand)?",
-    re.IGNORECASE)
+    r"(?<![\w.])([-\u2212]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-\u2212]?\d+(?:\.\d+)?)\s*"
+    r"(%|percent|million|thousand)?", re.IGNORECASE)
 _UNITS = {100.0, 1000.0, 100000.0, 1000000.0}
 _UP = re.compile(r"\b(rose|rise|risen|increase[sd]?|up|grew|grown|higher|more|climbed|jumped|"
                  r"subi[oó]|aument\w*)\b")
@@ -730,7 +733,7 @@ def text_numbers(text: str) -> list[tuple[float, float, str, int]]:
     text = _blank_dates(text)
     for m in _TEXT_NUMBER.finditer(text):
         raw, suffix = m.group(1), (m.group(2) or "").lower()
-        digits = raw.replace(",", "")
+        digits = raw.replace(",", "").replace("\u2212", "-")
         decimals = len(digits.split(".")[1]) if "." in digits else 0
         factor = _SCALE.get(suffix, 1.0)
         out.append((float(digits) * factor, 0.5 * 10 ** -decimals * factor + 1e-9,
@@ -766,9 +769,25 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def bind_text(text: str, checked: list[Checked], ev, table: Table) -> list[str]:
+def _is_change(claim: dict) -> bool:
+    """A change figure: a "change" claim, or any claim on a percent-change column."""
+    ref = claim.get("evidence") if isinstance(claim.get("evidence"), dict) else {}
+    col = str(ref.get("column") if ref.get("query_id") != SUMMARY_ID else ref.get("row_id"))
+    return claim.get("claim_type") == "change" or "percent_change" in col.lower()
+
+
+def bind_text(text: str, checked: list[Checked], ev, table: Table,
+              notes: list | None = None) -> list[str]:
     """Problems with the prose: numbers no claim or context supports, or a figure placed in a
-    sentence about a different area/year/category than the row its claim points at."""
+    sentence about a different area/year/category than the row its claim points at.
+
+    `notes`, if given, receives (problem kind, raw number, value, tolerance) for each rejected
+    number; only diagnostics.fingerprint uses it, and keeps neither the number nor its value.
+    """
+    def note(kind: str, raw: str, value: float, tol: float) -> None:
+        if notes is not None:
+            notes.append((kind, raw, value, tol))
+
     problems: list[str] = []
     ctx = context_numbers(ev, table)
     qctx = {v for v, _, _, _ in text_numbers(" ".join([ev.question, *ev.caveats]))}
@@ -776,18 +795,35 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table) -> list[str]:
                   if r.get(c) is not None and len(norm(r[c])) >= 3}
     unbound, misplaced = [], []
     spans = _sentences(text)
+    ordered = bool(re.search(r"\bORDER\s+BY\b", ev.query or "", re.IGNORECASE))
+    positions = {}  # label -> 1-based row position in an ordered result
+    for i, r in enumerate(table.rows):
+        for c in table.dims():  # the row's own labels (areas, categories), not its periods
+            if c in ("year", *_DATE_COLS) or c.endswith("_period"):
+                continue
+            if r.get(c) is not None and len(norm(r[c])) >= 3:
+                positions.setdefault(norm(r[c]), i + 1)
     for value, tol, raw, pos in text_numbers(text):
         pct = raw.endswith("%") or raw.lower().endswith("percent")
+        if ordered and not pct and raw.isdigit() and value >= 1:
+            # A rank written beside its row ("| 2 | Windsor Terrace |", "2) Windsor Terrace"):
+            # bound to the row the sentence names, and only if that row is in that position.
+            s0, s1 = next(((a, b) for a, b in spans if a <= pos <= b), (0, len(text)))
+            sentence = " " + norm(text[s0:s1]) + " "
+            if any(f" {lab} " in sentence and p == value for lab, p in positions.items()):
+                continue
         matches = [c for c in checked if any(_close(value, v, tol) for v, _ in c.values)]
         if not matches:
-            # "fell by 10%" quotes the magnitude of a -10 change: allowed, if the sentence's
-            # direction agrees with the sign.
-            signed = [c for c in checked if c.claim.get("claim_type") == "change"
+            # "fell by 10%" quotes the magnitude of a -10 change: allowed only if the sentence
+            # says it fell (and not that it rose); otherwise the sign is lost.
+            signed = [c for c in checked if _is_change(c.claim)
                       and any(v < 0 and _close(value, -v, tol) for v, _ in c.values)]
             s0, s1 = next(((a, b) for a, b in spans if a <= pos <= b), (0, len(text)))
             sentence = text[s0:s1].lower()
-            if signed and _UP.search(sentence) and not _DOWN.search(sentence):
-                misplaced.append(f"{raw} (a decrease described as an increase)")
+            if signed and (_UP.search(sentence) or not _DOWN.search(sentence)):
+                misplaced.append(f"{raw} (a decrease written without its minus sign or a word "
+                                 "saying it fell)")
+                note("sign_lost", raw, value, tol)
                 continue
             matches = signed
         if not matches:
@@ -799,10 +835,12 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table) -> list[str]:
                 ok = any(_close(value, a, tol) or _close(abs(value), a, tol) for a in ctx)
             if not ok:
                 unbound.append(raw)
+                note("unbound", raw, value, tol)
             continue
         if pct and not any(c.claim.get("claim_type") in ("share", "rate", "change", "comparison")
                            or unit_family(c.claim.get("unit")) == "percent" for c in matches):
             unbound.append(raw + " (written as a percentage, but the claim is not one)")
+            note("percent_of_non_percent_claim", raw, value, tol)
             continue
         s0, s1 = next(((a, b) for a, b in spans if a <= pos <= b), (0, len(text)))
         sentence = " " + norm(text[s0:s1]) + " "
@@ -810,12 +848,14 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table) -> list[str]:
         if named and all(c.labels and not (c.labels & named) for c in matches):
             misplaced.append(f"{raw} (the sentence names {', '.join(sorted(named)[:3])}, but "
                              "its evidence is another row)")
+            note("other_row", raw, value, tol)
             continue
         if matches and all(c.years for c in matches):
             near = _years_near(_blank_dates(text), pos, (s0, s1))
             if near and all(not (c.years & near) for c in matches):
                 misplaced.append(f"{raw} (written with {', '.join(map(str, sorted(near)))}, but "
                                  "it is the other period's figure)")
+                note("other_period", raw, value, tol)
     if unbound:
         problems.append("numbers not bound to a validated claim: " + ", ".join(unbound[:8]))
     if misplaced:

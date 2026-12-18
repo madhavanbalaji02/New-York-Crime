@@ -160,6 +160,7 @@ fixtures:
          later_complaints: 481, later_per_100k_residents: 2036.2, rate_percent_change: -10.1}
     period: "2023-01-01 to 2024-12-31"
     comparison: {earlier: "2023-01-01 to 2023-12-31", later: "2024-01-01 to 2024-12-31"}
+    query: SELECT ... ORDER BY later_per_100k_residents ASC
   single_period_synthetic:  # SYNTHETIC
     columns: [neighborhood, complaints]
     kinds: {neighborhood: dimension, complaints: additive}
@@ -523,6 +524,27 @@ cases:
    answer: "Borough Park had 1,729.4 per 100,000 in 2024, against a borough rate of 2,950.0.",
    claims: [{t: rate, c: r0.later_per_100k_residents, v: 1729.4, u: per_100k, d: {neighborhood: Borough Park, year: 2024}}],
    expect: {valid: false, kinds: [unbound_number]}}
+# The primary model's own claim shapes (seen once on the synthetic fixture, via the
+# privacy-safe fingerprint): population with unit "people", the percent change as a
+# metric_value quoted as a magnitude with "down", and rank ordinals beside each row.
+- {id: two_period_model_shapes_ok, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "| 1 | Borough Park | population 93,905 | 1,729.4 in 2024 | up 2.7% |\n| 2 | Windsor Terrace-South Slope | population 23,622 | 2,036.2 in 2024, down 10.1% from 2,264.8 in 2023 |",
+   claims: [{c: r0.population, v: 93905, u: people, d: {neighborhood: Borough Park}},
+            {t: rate, c: r0.later_per_100k_residents, v: 1729.4, u: per_100k, d: {neighborhood: Borough Park, year: 2024}},
+            {c: r0.rate_percent_change, v: 2.7, u: percent, d: {neighborhood: Borough Park}},
+            {c: r1.population, v: 23622, u: people, d: {neighborhood: Windsor Terrace-South Slope}},
+            {t: rate, c: r1.later_per_100k_residents, v: 2036.2, u: per_100k, d: {neighborhood: Windsor Terrace-South Slope, year: 2024}},
+            {c: r1.rate_percent_change, v: -10.1, u: percent, d: {neighborhood: Windsor Terrace-South Slope}},
+            {t: rate, c: r1.earlier_per_100k_residents, v: 2264.8, u: per_100k, d: {neighborhood: Windsor Terrace-South Slope, year: 2023}}],
+   expect: {valid: true}}
+- {id: two_period_negative_change_sign_lost, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Windsor Terrace-South Slope's rate changed by 10.1% between 2023 and 2024.",
+   claims: [{c: r1.rate_percent_change, v: -10.1, u: percent, d: {neighborhood: Windsor Terrace-South Slope}}],
+   expect: {valid: false, kinds: [wrong_row]}}
+- {id: two_period_population_unknown_unit, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park has 93,905 residents.",
+   claims: [{c: r0.population, v: 93905, u: households, d: {neighborhood: Borough Park}}],
+   expect: {valid: false, kinds: [invalid_claim, unbound_number]}}
 - {id: single_period_header, category: rate-comparison, kind: answer, evidence: single_period_synthetic,
    answer: "Borough Park had 1,624 reported complaints in 2024.",
    claims: [{c: r0.complaints, v: 1624, u: complaints, d: {neighborhood: Borough Park, year: 2024}}],

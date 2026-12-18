@@ -305,6 +305,18 @@ it names:
   change) takes no year. In the prose, a one-period figure may not sit in a clause that names
   only the other period's year.
 
+A population figure takes the unit "residents" (or "people", "persons", "inhabitants"), only
+on a population column. A negative change quoted without its minus sign must sit in a sentence
+that says it fell (any percent-change column, whatever its claim type); U+2212 is a minus sign.
+A whole number beside a row label in an ordered result counts as that row's rank only if it is
+that row's position.
+
+When a written answer fails, setting `ANSWER_DIAGNOSTICS=true` logs a fingerprint per attempt
+(`diagnostics.py`): rule IDs, claim structure (type, result column, its period side, dimension
+key names, unit family), each rejected number's kind and the evidence cell it equals (row index
+and column), and the contract parse stage. It never holds text, values, labels, SQL or
+addresses, and it is off by default.
+
 The evidence packet of a comparison carries both windows (`comparison_periods`, from the same
 normalized-plan logic the compiler uses), and the data-only answer heads such a result
 `Comparison: <earlier window> vs. <later window>` instead of a single `Period:`.

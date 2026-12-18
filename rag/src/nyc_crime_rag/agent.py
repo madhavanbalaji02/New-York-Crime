@@ -22,7 +22,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
-from nyc_crime_rag import answer_cache, contract, llm, prompts, resolve, semantic
+from nyc_crime_rag import answer_cache, contract, diagnostics, llm, prompts, resolve, semantic
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import Clarify, Compiled, comparison_windows, compile_plan, plan_period
 from nyc_crime_rag.config import settings, today_ny, window_start
@@ -950,7 +950,26 @@ async def _write(system: str, user: str) -> tuple[str, dict, list[str]]:
                                        [SystemMessage(system), HumanMessage(user)]):
         buf += token
     turn_metrics().llm_calls += 1
+    if _diagnostics_on():
+        diagnostics.contract_stage_var.set(diagnostics.contract_stage(buf))
     return parse_contract(buf)
+
+
+def _diagnostics_on() -> bool:
+    return bool(getattr(settings(), "answer_diagnostics", False))
+
+
+def _log_fingerprint(attempt: int, text: str, ev: Evidence, claims) -> None:
+    """Structure only (rule IDs, column names, number kinds): never text or values."""
+    if not _diagnostics_on():
+        return
+    try:
+        fp = diagnostics.fingerprint(text, ev, claims, diagnostics.contract_stage_var.get())
+    except Exception:  # noqa: BLE001 - diagnostics must never change the answer
+        log.warning("answer validation fingerprint (attempt %d) unavailable", attempt)
+        return
+    log.warning("answer validation fingerprint (attempt %d): %s", attempt,
+                diagnostics.compact(fp))
 
 
 def _emit_text(text: str, size: int = 48) -> None:
@@ -976,6 +995,7 @@ async def validated_answer(state: State, ev: Evidence) -> tuple[str, dict, dict]
     if not problems:
         return text, meta, {"status": "passed", "problems": [], "claims": len(checked)}
     log.warning("answer rejected by the validator: %s", problem_kinds(problems))
+    _log_fingerprint(1, text, ev, meta.get("claims"))
     retry = (user + "\n\nYour previous answer was REJECTED because:\n"
              + "\n".join(f"- {p}" for p in problems[:12])
              + "\nRewrite it using only the evidence packet, with a claim for every figure, "
@@ -992,6 +1012,7 @@ async def validated_answer(state: State, ev: Evidence) -> tuple[str, dict, dict]
                               "claims": len(checked2)}
     log.warning("regenerated answer rejected too: %s; returning the data-only answer",
                 problem_kinds(problems2))
+    _log_fingerprint(2, text2, ev, meta2.get("claims"))
     return data_only_answer(ev), meta, {"status": "data_only", "problems": problems + problems2,
                                         "claims": 0}
 
