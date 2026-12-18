@@ -10,6 +10,7 @@ import contextlib
 import datetime as dt
 import importlib.util
 import os
+import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +36,12 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 def _ledger_module():
     spec = importlib.util.spec_from_file_location("ledger_ddl", LEDGER)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # dataclasses look the defining module up in sys.modules (Python 3.14 fails without it)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
     return mod
 
 
