@@ -8,6 +8,8 @@ code that serves predictions is exactly the code that trains them.
     [retrain?] -> train -> predict           (train when triggered with {"retrain": true},
              \\-> predict                      e.g. by the ETL DAG after new data, or when no
                                                champion model exists yet)
+    predict -> record_ledger                   the issued forecast into the forecast ledger
+                                               (gold_ml/backend_ledger.py; never trains)
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import os
 
 import pendulum
 from airflow.providers.docker.operators.docker import DockerOperator
-from airflow.providers.standard.operators.python import BranchPythonOperator
+from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
 from airflow.sdk import DAG, Param
 
 # The training image (backend/Dockerfile, target training): the serving image has no ML packages.
@@ -41,6 +43,12 @@ def backend_task(task_id: str, module: str, args: str = "", **kwargs) -> DockerO
         mount_tmp_dir=False,  # Docker Desktop cannot bind-mount the Airflow container's /tmp
         **kwargs,
     )
+
+
+def record_ledger() -> list[dict]:
+    from nyc_crime_scripts.gold_ml.backend_ledger import run
+
+    return run()
 
 
 def needs_training(params) -> str:
@@ -80,5 +88,8 @@ with DAG(
     predict = backend_task(
         "predict", "ml.predict_daily", trigger_rule="none_failed_min_one_success"
     )
+    ledger = PythonOperator(task_id="record_ledger", python_callable=record_ledger,
+                            execution_timeout=pendulum.duration(minutes=20))
     quality >> branch >> [train, predict]
     train >> backtest >> intervals >> predict
+    predict >> ledger
