@@ -22,7 +22,7 @@ export function KpiCard({ kpis }: { kpis: KpiSummary }) {
         <div className="stat-tile">
           <span className="stat-tile-label">Complaints</span>
           <span className="stat-tile-value">{formatCount(kpis.total_complaints)}</span>
-          <span className="stat-tile-sub">reported crimes</span>
+          <span className="stat-tile-sub">reported complaints</span>
         </div>
       </div>
 

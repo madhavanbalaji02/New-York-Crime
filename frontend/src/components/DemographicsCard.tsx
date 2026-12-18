@@ -79,7 +79,7 @@ export function DemographicsCard({ startYear, endYear, crimeType }: Props) {
     <section className={`card${res.loading ? ' is-loading' : ''}`}>
       <div className="card-head">
         <div className="card-head-row">
-          <h2>Who is affected</h2>
+          <h2>Victim attributes and suspect descriptions as recorded</h2>
           <label className="field field-small">
             Borough
             <select value={borough} onChange={(e) => setBorough(e.target.value)}>

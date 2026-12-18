@@ -12,8 +12,11 @@ import { endpoints } from '../api'
 import { StatusMessage } from '../components/StatusMessage'
 import { formatFullDate } from '../format'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import { useApi } from '../useApi'
 import { LINKS } from '../shell/links'
+
+const META = pageMeta('/case-study')
 
 // The engineering case study: who built it, the decisions behind it, how well the forecast
 // does against simpler models (live from /api/model-evaluation), why each technology is in
@@ -152,8 +155,8 @@ export function CaseStudyPage() {
   }, [location.hash, report.data])
 
   return (
-    <main className="page case-study">
-      <PageHeader eyebrow="Case study" title="How it was built, and how well it works.">
+    <main className="page case-study" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
         <p>
           A full-stack crime analytics platform for New York City, designed and built by{' '}
           <a href={LINKS.portfolio}>Madhavan Balaji</a>: data pipeline, forecasting models, API, AI
@@ -178,16 +181,43 @@ export function CaseStudyPage() {
           <h2>What I built</h2>
         </div>
         <p className="case-prose">
-          New York publishes every reported crime complaint since 2006. This project turns that feed
-          into forecasts per neighborhood, precinct and council district, dashboards, and a chat
-          assistant that answers questions with the data and query behind each answer. It is
-          inspired by Vigneshwarr’s <a href={LINKS.chicagoSite}>Chicago Crime Project</a> (
-          <a href={LINKS.chicago}>source code</a>): it follows that project’s architecture, pages
-          and chat assistant design, rebuilt on NYPD data, and adds the Airflow, Spark and Iceberg
-          pipeline, data-quality checks, per-crime-type forecasts with likely ranges, the baseline
-          evaluation below, and the Cloudflare deployment. Everything runs from one Docker Compose
-          file, with tests on every change.
+          New York publishes every reported crime complaint since 2006. NYC Crime Intelligence turns
+          that feed into an evidence-first public data product: dashboards and maps of reported
+          complaints, forecasts with measured uncertainty, and an assistant whose every answer
+          carries the data and query behind it. The work I designed and built:
         </p>
+        <ul className="case-built">
+          <li>
+            <strong>Semantic analytics over NYPD data.</strong> Questions are mapped onto a semantic
+            layer of measures and dimensions and compiled into deterministic SQL, rather than
+            letting a model write queries freely.
+          </li>
+          <li>
+            <strong>Evidence and claim validation.</strong> Each figure in an answer is checked
+            against the rows the query returned; follow-up questions change the previous plan
+            instead of starting over.
+          </li>
+          <li>
+            <strong>Neighboring-area analysis.</strong> A Neo4j graph of precincts and neighborhoods
+            answers “which areas next to this one” questions.
+          </li>
+          <li>
+            <strong>An immutable forecast ledger.</strong> Every forecast is recorded with its model
+            lineage and code version, and evaluated against simple baselines once the outcomes are
+            known.
+          </li>
+          <li>
+            <strong>Uncertainty and privacy guardrails.</strong> Forecasts carry likely ranges;
+            questions about individuals and addresses are refused; nothing predicts who will commit
+            a crime.
+          </li>
+          <li>
+            <strong>Production deployment and observability.</strong> Airflow, Spark and Iceberg
+            pipelines with data-quality checks, a FastAPI backend, health and readiness checks, and
+            a Cloudflare-fronted deployment, all from one Docker Compose file with tests on every
+            change.
+          </li>
+        </ul>
         <ol className="case-decisions">
           {DECISIONS.map(([title, text]) => (
             <li key={title}>
@@ -234,6 +264,19 @@ export function CaseStudyPage() {
 
       <section className="card" id="responsible-use">
         <ResponsibleUse />
+      </section>
+
+      <section className="card" id="acknowledgements">
+        <div className="card-head">
+          <h2>Acknowledgements and inspiration</h2>
+        </div>
+        <p className="case-prose">
+          The idea of an open crime-data dashboard with a chat assistant was inspired by
+          Vigneshwarr’s <a href={LINKS.chicagoSite}>Chicago Crime Project</a> (
+          <a href={LINKS.chicago}>source code</a>). Data comes from NYC Open Data, NYPD CompStat,
+          the MTA and the 2020 Census; maps use OpenStreetMap. This is an independent project, not
+          affiliated with the NYPD or the City of New York.
+        </p>
       </section>
     </main>
   )

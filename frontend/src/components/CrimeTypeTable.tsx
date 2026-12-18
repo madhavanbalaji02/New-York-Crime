@@ -67,7 +67,7 @@ export function CrimeTypeTable({
         <p className="card-sub">
           {area
             ? `${area.name ?? `${singular} ${area.id}`}, broken down by crime type.`
-            : `Predicted totals per ${singular.toLowerCase()}. Select an area for its breakdown by crime type.`}
+            : `Forecast reported complaints per ${singular.toLowerCase()}. Select an area for its breakdown by crime type.`}
           {data?.target_date && ` For ${formatLongDate(data.target_date)}.`}
         </p>
       </div>
@@ -87,13 +87,13 @@ export function CrimeTypeTable({
               {area ? (
                 <tr>
                   <th>Crime type</th>
-                  <th className="num">Predicted</th>
+                  <th className="num">Forecast</th>
                   <th className="num">Likely range</th>
                 </tr>
               ) : (
                 <tr>
                   <th>{singular}</th>
-                  <th className="num">Predicted</th>
+                  <th className="num">Forecast</th>
                   <th className="num">Likely range</th>
                   <th>Top crime types</th>
                 </tr>
