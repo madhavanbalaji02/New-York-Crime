@@ -92,6 +92,47 @@ def unit_family(unit: Any) -> str | None:
     return None
 
 
+# Words that may qualify a count unit without changing what is counted ("reported complaints",
+# "expected complaints"); a crime-type word must be the referenced row's own crime type.
+_COUNT_QUALIFIERS = {"reported", "expected", "predicted", "forecast", "forecasted", "estimated",
+                     "total", "previstas", "esperadas", "pronosticadas", "reportadas",
+                     "estimadas"}
+_PER_DAY = re.compile(r"\s*(?:/\s*day|(?:per|a|each)\s+day|daily|por\s+d[ií]a|al\s+d[ií]a|"
+                      r"diarias?)$", re.IGNORECASE)
+_CRIME_COLS = ("crime_type", "category", "offense", "law_category", "crime_category")
+
+
+def _stem(w: str) -> str:
+    return w[:-3] + "y" if w.endswith("ies") else w.rstrip("s")
+
+
+def qualified_count_unit(unit: Any, row: dict | None, dims: list[str]) -> bool:
+    """A count unit with qualifiers: "violent complaints", "expected complaints per day".
+    "Per day" only on one row of a daily result (never on a total); a crime-type word only if
+    it is the row's own crime type."""
+    if not isinstance(unit, str) or len(unit) > 60:
+        return False
+    u = unit.strip().lower()
+    per_day = _PER_DAY.search(u)
+    if per_day:
+        if row is None or not any(c in ("date", "target_date") for c in dims):
+            return False
+        u = u[:per_day.start()]
+    words = re.findall(r"[a-záéíóúñ]+", u)
+    if not words:
+        return False
+    spanish = words[0] in ("denuncias", "delitos", "denuncia", "delito")
+    head, quals = (words[0], words[1:]) if spanish else (words[-1], words[:-1])
+    if not (head in _COUNT_UNITS or _stem(head) in _COUNT_UNITS or spanish):
+        return False
+    own = set()
+    if row is not None:
+        for c in dims:
+            if c in _CRIME_COLS and row.get(c) is not None:
+                own |= {_stem(w) for w in norm(row[c]).split()}
+    return all(q in _COUNT_QUALIFIERS or _stem(q) in own for q in quals)
+
+
 def column_unit(column: str, kind: str) -> str:
     c = column.lower()
     if "per_100k" in c or "per_100000" in c:
@@ -403,6 +444,9 @@ def _check_dimensions(table: Table, dims: Any, row: dict | None, summary_ref: tu
             continue
         if row is not None:
             if k in table.columns and table.kinds.get(k) == "dimension":
+                if k in _DATE_COLS and _same_written_date(val, row.get(k)):
+                    labels.add(norm(row.get(k)))
+                    continue
                 if not _same(val, row.get(k)):
                     raise ClaimError(f"{key}={val} does not match the referenced row "
                                      f"({key}={row.get(k)})")
@@ -476,8 +520,11 @@ def _check_value(table: Table, claim: dict, row: dict | None, col: str, stat: st
     return float(actual), tol
 
 
-def _check_unit(claim: dict, col: str, kind: str, expect: set[str] | None = None) -> str:
+def _check_unit(claim: dict, col: str, kind: str, expect: set[str] | None = None,
+                row: dict | None = None, dims: list[str] | None = None) -> str:
     fam, col_fam = unit_family(claim.get("unit")), column_unit(col, kind)
+    if fam is None and qualified_count_unit(claim.get("unit"), row, dims or []):
+        fam = "count"
     if fam is None:
         raise ClaimError(f"unknown unit {claim.get('unit')!r}")
     if fam != col_fam and not (col_fam == "ratio" and fam not in ("count", "residents")):
@@ -513,7 +560,7 @@ def _value_claim(table: Table, claim: dict, expect_units: set[str] | None = None
             raise ClaimError(f"{col} is not the forecast {bound}")
     if ctype in ("rate", "share") and kind != "ratio":
         raise ClaimError(f"{col} is not a computed rate or share")
-    unit = _check_unit(claim, col, kind, expect_units)
+    unit = _check_unit(claim, col, kind, expect_units, row, table.dims())
     value, tol = _check_value(table, claim, row, col, stat)
     labels = _check_dimensions(table, claim.get("dimensions"), row, (col, stat) if stat else None,
                                col if row is not None else None)
@@ -733,10 +780,109 @@ def _years_near(text: str, pos: int, span: tuple[int, int]) -> set[int]:
     return clause or {int(y) for y in _YEAR_WORD.findall(_blank_dates(text[s0:s1]))}
 
 
+_MONTH_NUM = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3, "april": 4,
+    "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7, "august": 8, "aug": 8,
+    "september": 9, "sept": 9, "sep": 9, "october": 10, "oct": 10, "november": 11, "nov": 11,
+    "december": 12, "dec": 12, "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5,
+    "junio": 6, "julio": 7, "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10,
+    "noviembre": 11, "diciembre": 12}
+_MON_RX = "|".join(sorted(_MONTH_NUM, key=len, reverse=True))
+# "December 17", "Dec. 17th, 2026", "17 December 2026", "17 de diciembre de 2026"
+_WRITTEN_DATE = re.compile(
+    r"\b(?:(?P<m1>" + _MON_RX + r")\.?\s+(?P<d1>[0-3]?\d)(?:st|nd|rd|th)?\b(?:,?\s+(?P<y1>(?:19|20)\d{2}))?"
+    r"|(?P<d2>[0-3]?\d)(?:st|nd|rd|th)?\s+(?:of\s+|de\s+)?(?P<m2>" + _MON_RX
+    + r")\b(?:,?\s+(?:de\s+)?(?P<y2>(?:19|20)\d{2}))?)", re.IGNORECASE)
+# Two dates joined as a range ("2026-12-17 to 2026-12-24"): a period, not one row's date.
+_DATE_TOKEN = r"(?:\d{4}-\d{2}-\d{2}|(?:" + _MON_RX + r")\.?\s+[0-3]?\d(?:st|nd|rd|th)?(?:,?\s+\d{4})?" \
+    r"|[0-3]?\d(?:st|nd|rd|th)?\s+(?:of\s+|de\s+)?(?:" + _MON_RX + r")(?:,?\s+(?:de\s+)?\d{4})?)"
+_DATE_RANGE = re.compile(r"(?:between\s+|from\s+|del?\s+|entre\s+)?" + _DATE_TOKEN
+                         + r"\s*(?:-|–|to|through|until|and|al|a|hasta|y)\s*" + _DATE_TOKEN,
+                         re.IGNORECASE)
+# Clauses for date binding: the year clauses plus commas and "and" ("51.9 on Dec 17, and 53.8
+# on Dec 18").
+_DATE_CLAUSE = re.compile(_CLAUSE.pattern + r"|,\s|\band\b|\by\b", re.IGNORECASE)
+_DAY_COUNT_TAIL = re.compile(r"^\s*-?\s*(days?|d[ií]as)\b", re.IGNORECASE)
+
+
+def _written_dates(text: str) -> list[tuple[int, int, int | None, int, int]]:
+    """(start, end, year or None, month, day) of every date in the text, ISO or in words.
+    A lowercase "may" before a number is the verb, not May."""
+    out = []
+    for m in _ISO_DATE.finditer(text):
+        out.append((m.start(), m.end(), int(m.group(1)), int(m.group(2)), int(m.group(3))))
+    for m in _WRITTEN_DATE.finditer(text):
+        mon = m.group("m1") or m.group("m2")
+        if mon == "may":
+            continue
+        day, year = int(m.group("d1") or m.group("d2")), m.group("y1") or m.group("y2")
+        if 1 <= day <= 31:
+            out.append((m.start(), m.end(), int(year) if year else None,
+                        _MONTH_NUM[mon.lower()], day))
+    return sorted(out)
+
+
+def _same_written_date(val: Any, actual: Any) -> bool:
+    """A date dimension written in words ("December 17", "Dec 17, 2026") that is exactly the
+    row's date (its year, when written, must match too)."""
+    try:
+        d = actual if isinstance(actual, dt.date) else dt.date.fromisoformat(str(actual)[:10])
+    except ValueError:
+        return False
+    found = _written_dates(str(val))
+    if len(found) != 1 or found[0][0] != 0 or found[0][1] < len(str(val).strip()) - 1:
+        return False
+    _, _, y, mo, day = found[0]
+    return (y in (None, d.year)) and (mo, day) == (d.month, d.day)
+
+
 def _blank_dates(text: str) -> str:
-    """ISO dates are one token: their month and day are not figures ("2024-12-31" must not
-    make "12" or "31" look like evidence). Each date keeps only its year."""
-    return _ISO_DATE.sub(lambda m: m.group(1) + " " * (len(m.group(0)) - 4), text)
+    """Dates are one token: their month and day are not figures ("2024-12-31" or "December
+    31, 2024" must not make "12" or "31" look like evidence). Each date keeps only its year."""
+    text = _ISO_DATE.sub(lambda m: m.group(1) + " " * (len(m.group(0)) - 4), text)
+
+    def blank(m: re.Match) -> str:
+        if (m.group("m1") or m.group("m2")) == "may":
+            return m.group(0)
+        s = m.group(0)
+        year = m.group("y1") or m.group("y2")
+        cut = s.rfind(year) if year else -1
+        head = re.sub(r"\d", " ", s[:cut] if year else s)
+        return head + (s[cut:] if year else "")
+    return _WRITTEN_DATE.sub(blank, text)
+
+
+def _dates_near(text: str, pos: int, span: tuple[int, int],
+                dates: list[tuple[int, int, int | None, int, int]]) -> list[tuple]:
+    """Single dates (not ranges) written in the clause around `pos`."""
+    s0, s1 = span
+    masked = _ISO_DATE.sub(lambda m: "D" * len(m.group(0)), text[s0:s1])
+    masked = _WRITTEN_DATE.sub(lambda m: "D" * len(m.group(0)), masked)
+    cuts = [s0] + [s0 + m.end() for m in _DATE_CLAUSE.finditer(masked)] + [s1]
+    c0 = max(c for c in cuts if c <= pos)
+    c1 = min((c for c in cuts if c > pos), default=s1)
+    ranges = [(s0 + m.start(), s0 + m.end()) for m in _DATE_RANGE.finditer(text[s0:s1])]
+    return [d for d in dates if c0 <= d[0] < c1
+            and not any(a <= d[0] < b for a, b in ranges)]
+
+
+def _row_dates(c: Checked) -> set[dt.date]:
+    out = set()
+    for r in c.rows:
+        for k in ("date", "target_date"):
+            v = r.get(k)
+            if v is None:
+                continue
+            try:
+                out.add(v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v)[:10]))
+            except ValueError:
+                continue
+    return out
+
+
+def _period_days(ev) -> int | None:
+    b = period_bounds(ev.period)
+    return (b[1] - b[0]).days + 1 if b else None
 
 
 def text_numbers(text: str) -> list[tuple[float, float, str, int]]:
@@ -840,6 +986,8 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table,
     markers = _list_markers(text)
     starts = {m.start(1) for m in _LIST_MARKER.finditer(text)}  # every line-start "N." / "N)"
     row_counts = {float(len(table.rows)), float(ev.row_count)}
+    period_days = _period_days(ev)
+    written = _written_dates(text)
     for value, tol, raw, pos in text_numbers(text):
         pct = raw.endswith("%") or raw.lower().endswith("percent")
         s0, s1 = next(((a, b) for a, b in spans if a <= pos <= b), (0, len(text)))
@@ -856,6 +1004,8 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table,
             continue
         if value in row_counts and _ROW_COUNT_TAIL.match(text[pos + len(raw):]):
             continue
+        if raw.isdigit() and value == period_days and _DAY_COUNT_TAIL.match(text[pos + len(raw):]):
+            continue  # "over the 8 days": the length of the evidence period
         # A rank written beside its row ("| 2 | Windsor Terrace |", "2) Windsor Terrace"):
         # bound to the row the sentence names, and only if that row is in that position.
         if ordered and not pct and raw.isdigit() and value >= 1 and any(
@@ -899,6 +1049,16 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table,
                              "its evidence is another row)")
             note("other_row", raw, value, tol)
             continue
+        dated = [_row_dates(c) for c in matches]
+        if matches and all(dated):
+            # A row figure written beside a date must be that row's date ("51.9 on December
+            # 19" for the December 17 row is rejected).
+            near = _dates_near(text, pos, (s0, s1), written)
+            if near and not any((y in (None, d.year)) and (mo, day) == (d.month, d.day)
+                                for _, _, y, mo, day in near for ds in dated for d in ds):
+                misplaced.append(f"{raw} (written beside another date than its row's)")
+                note("other_date", raw, value, tol)
+                continue
         if matches and all(c.years for c in matches):
             near = _years_near(_blank_dates(text), pos, (s0, s1))
             if near and all(not (c.years & near) for c in matches):
