@@ -365,7 +365,13 @@ normalized-plan logic the compiler uses), and the data-only answer heads such a 
 
 Then `evidence.validate_answer()` binds the prose to the checked claims. Every number in the
 text must be a checked claim's value, or come from the question or packet context (the period,
-parameters, row labels, small integers, row counts). A sentence that names one row while
+parameters, row labels, fixed caveats). There is no blanket allowance for small numbers or
+unit-sized numbers: a forecast of 4, or of 0 (also spelled "zero"), needs a claim on its cell.
+Non-result numbers pass only by structure: a correct rank beside its row in an ordered result,
+a numbered list marker (markers counting 1, 2, 3, ...; beside a row of an ordered result it is
+a rank and must be right), a unit denominator inside a unit expression ("per 100,000
+residents", "per 1 million riders", "arrests per 100 complaints"), and a row count said as
+one ("6 rows"). A sentence that names one row while
 quoting another row's number is flagged `wrong_row`, and a truncated result must say so.
 Boroughs and crime types must be in the evidence. "Safe/safer/safest/dangerous", probabilities
 of victimisation, individual risk and causal claims are rejected. On failure the answer is regenerated once with the violations

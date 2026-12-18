@@ -824,9 +824,8 @@ async def test_forecast_answers_rejected_twice_log_fingerprints_without_content(
         chat.answer_calls += 1
         if agent._diagnostics_on():
             agent.diagnostics.contract_stage_var.set("meta_ok")
-        # unclaimed figures outside 0-10 (small integers are allowed without a claim)
-        return "Queens should see 37.5 robberies on 2026-12-18 (21.25 to 52.75).", \
-            {"claims": []}, []
+        # the forecast's own small figures, unclaimed: each one needs a claim
+        return "Queens should see 4.0 robberies on 2026-12-18 (2.0 to 6.0).", {"claims": []}, []
 
     monkeypatch.setattr(agent, "_write", unbound)
     caplog.set_level(logging.DEBUG)
@@ -837,7 +836,9 @@ async def test_forecast_answers_rejected_twice_log_fingerprints_without_content(
     lines = [r.getMessage() for r in caplog.records]
     prints = [m for m in lines if "validation fingerprint" in m]
     assert len(prints) == 2 and all("unavailable" not in m for m in prints)
+    assert all('"problem":"unbound"' in m for m in prints)  # 4.0, 2.0 and 6.0 each rejected
+    assert chat.out["answer"] == agent.data_only_answer(agent.build_evidence(chat.out))
     text = "\n".join(lines)
     for private in ("Queens", "robber", "Robbery", "Forecast robberies", "2026-12-18",
-                    "37.5", "21.25", "52.75", "should see", "SELECT", "studio_area_snapshot"):
+                    "4.0", "2.0", "6.0", "should see", "SELECT", "studio_area_snapshot"):
         assert private.lower() not in text.lower(), private

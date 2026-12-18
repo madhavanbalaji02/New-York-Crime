@@ -695,7 +695,20 @@ def check_claims(table: Table, claims: Any) -> tuple[list[Checked], list[str]]:
 _TEXT_NUMBER = re.compile(
     r"(?<![\w.])([-\u2212]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-\u2212]?\d+(?:\.\d+)?)\s*"
     r"(%|percent|million|thousand)?", re.IGNORECASE)
+# Denominators of a rate, allowed only inside a unit expression ("per 100,000 residents",
+# "per 1 million riders", "arrests per 100 complaints"): never as figures on their own.
 _UNITS = {100.0, 1000.0, 100000.0, 1000000.0}
+_PER = re.compile(r"(?:\bper|\bpor(?:\s+cada)?)\s+$", re.IGNORECASE)
+_UNIT_TAIL = re.compile(
+    r"^(k\b)?\s*(residents?|people|persons|population|inhabitants|riders?|complaints?|"
+    r"residentes|habitantes|personas|pasajeros|denuncias)\b", re.IGNORECASE)
+# A numbered Markdown list marker ("1. ", "2) " at the start of a line).
+_LIST_MARKER = re.compile(r"(?m)^[ \t]*(\d{1,2})[.)][ \t]+(?=\S)")
+# A count of result rows, said as such ("6 rows", "12 results").
+_ROW_COUNT_TAIL = re.compile(r"^\s*(rows?|results?|records?|filas|resultados|registros)\b",
+                             re.IGNORECASE)
+# A spelled zero is a figure too ("zero robberies"): it needs a claim like "0".
+_ZERO_WORD = re.compile(r"\b(zero|cero)\b", re.IGNORECASE)
 _UP = re.compile(r"\b(rose|rise|risen|increase[sd]?|up|grew|grown|higher|more|climbed|jumped|"
                  r"subi[oó]|aument\w*)\b")
 _DOWN = re.compile(r"\b(fell|fall|fallen|drop(ped)?|decline[sd]?|decrease[sd]?|down|lower|fewer|"
@@ -738,7 +751,28 @@ def text_numbers(text: str) -> list[tuple[float, float, str, int]]:
         factor = _SCALE.get(suffix, 1.0)
         out.append((float(digits) * factor, 0.5 * 10 ** -decimals * factor + 1e-9,
                     m.group(0).strip(), m.start()))
-    return out
+    out += [(0.0, 1e-9, m.group(0), m.start()) for m in _ZERO_WORD.finditer(text)]
+    return sorted(out, key=lambda n: n[3])
+
+
+def _unit_expression(text: str, raw: str, value: float, pos: int) -> bool:
+    """The number is the denominator of a unit ("per 100,000 residents"), not a figure."""
+    if not _PER.search(text[max(0, pos - 12):pos]):
+        return False
+    tail = _UNIT_TAIL.match(text[pos + len(raw):].lstrip())
+    if not tail:
+        return False
+    scale = 1000.0 if tail.group(1) else 1.0
+    return value * scale in _UNITS
+
+
+def _list_markers(text: str) -> dict[int, int]:
+    """offset -> n for numbered-list markers, only when the markers count 1, 2, 3, ... in
+    order (a list, not a figure that happens to start a line)."""
+    found = [(m.start(1), int(m.group(1))) for m in _LIST_MARKER.finditer(text)]
+    if not found or [n for _, n in found] != list(range(1, len(found) + 1)):
+        return {}
+    return dict(found)
 
 
 def context_numbers(ev, table: Table) -> set[float]:
@@ -755,9 +789,9 @@ def context_numbers(ev, table: Table) -> set[float]:
             if r.get(c) is not None:
                 blob += f" {r.get(c)}"
     vals = {v for v, _, _, _ in text_numbers(blob)}
-    vals |= {abs(v) for v in vals} | _UNITS | {float(i) for i in range(11)}
-    vals |= {float(len(table.rows)), float(ev.row_count)}
-    return vals
+    # No blanket allowances: small integers, unit denominators and row counts are figures
+    # unless bind_text finds them in a rank, a list marker, a unit expression or a row count.
+    return vals | {abs(v) for v in vals}
 
 
 def _sentences(text: str) -> list[tuple[int, int]]:
@@ -803,15 +837,30 @@ def bind_text(text: str, checked: list[Checked], ev, table: Table,
                 continue
             if r.get(c) is not None and len(norm(r[c])) >= 3:
                 positions.setdefault(norm(r[c]), i + 1)
+    markers = _list_markers(text)
+    starts = {m.start(1) for m in _LIST_MARKER.finditer(text)}  # every line-start "N." / "N)"
+    row_counts = {float(len(table.rows)), float(ev.row_count)}
     for value, tol, raw, pos in text_numbers(text):
         pct = raw.endswith("%") or raw.lower().endswith("percent")
-        if ordered and not pct and raw.isdigit() and value >= 1:
-            # A rank written beside its row ("| 2 | Windsor Terrace |", "2) Windsor Terrace"):
-            # bound to the row the sentence names, and only if that row is in that position.
-            s0, s1 = next(((a, b) for a, b in spans if a <= pos <= b), (0, len(text)))
-            sentence = " " + norm(text[s0:s1]) + " "
-            if any(f" {lab} " in sentence and p == value for lab, p in positions.items()):
-                continue
+        s0, s1 = next(((a, b) for a, b in spans if a <= pos <= b), (0, len(text)))
+        if pos in starts:
+            # "2. Borough Park": the sentence splitter cuts after "2.", so a line-start number
+            # is read with its whole line.
+            s0 = text.rfind("\n", 0, pos) + 1
+            s1 = text.find("\n", pos) if "\n" in text[pos:] else len(text)
+        segment = " " + norm(text[s0:s1]) + " "
+        names_row = ordered and any(f" {lab} " in segment for lab in positions)
+        if pos in markers and not names_row:
+            continue  # a list marker; beside a row of an ordered result it is a rank (below)
+        if _unit_expression(text, raw, value, pos):
+            continue
+        if value in row_counts and _ROW_COUNT_TAIL.match(text[pos + len(raw):]):
+            continue
+        # A rank written beside its row ("| 2 | Windsor Terrace |", "2) Windsor Terrace"):
+        # bound to the row the sentence names, and only if that row is in that position.
+        if ordered and not pct and raw.isdigit() and value >= 1 and any(
+                f" {lab} " in segment and p == value for lab, p in positions.items()):
+            continue
         matches = [c for c in checked if any(_close(value, v, tol) for v, _ in c.values)]
         if not matches:
             # "fell by 10%" quotes the magnitude of a -10 change: allowed only if the sentence
