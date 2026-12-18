@@ -38,7 +38,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 INTERVAL_LEVEL = 0.8  # studio's 10th-90th percentile models
 LIFECYCLE = ("candidate", "champion", "retired")
 
@@ -171,7 +171,84 @@ UPGRADE = [
     """INSERT INTO forecast_ledger_schema (version) VALUES (1) ON CONFLICT DO NOTHING""",
 ]
 
+# Version 2: rolling-origin backtests (aggregates here; per-prediction detail is a Parquet
+# artifact, never rows) and champion/challenger gate reports. Additive.
+UPGRADE_V2 = [
+    """CREATE TABLE IF NOT EXISTS forecast_backtest_run (
+        backtest_run_id   text        PRIMARY KEY,
+        area_type         text        NOT NULL,
+        model_name        text        NOT NULL,
+        feature_version   text        NOT NULL,
+        code_commit       text,
+        data_version      text        NOT NULL,
+        data_through      date        NOT NULL,
+        config            jsonb       NOT NULL,
+        origins           date[]      NOT NULL,
+        status            text        NOT NULL
+            CHECK (status IN ('running', 'completed', 'failed', 'refused')),
+        status_reason     text,
+        started_at        timestamptz NOT NULL DEFAULT now(),
+        finished_at       timestamptz,
+        duration_seconds  double precision,
+        peak_rss_mb       double precision,
+        scratch_bytes     bigint,
+        prediction_rows   bigint,
+        artifact_uri      text,
+        artifact_bytes    bigint,
+        artifact_sha256   text)""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_backtest_run_area
+        ON forecast_backtest_run (area_type, model_name, started_at DESC)""",
+    """CREATE TABLE IF NOT EXISTS forecast_backtest_metric (
+        backtest_run_id   text        NOT NULL
+            REFERENCES forecast_backtest_run (backtest_run_id) ON DELETE CASCADE,
+        predictor         text        NOT NULL
+            CHECK (predictor IN ('model', 'seasonal_naive', 'historical_average',
+                                 'poisson_glm')),
+        crime_target      text        NOT NULL,
+        horizon_bucket    text        NOT NULL,
+        period            text        NOT NULL,
+        n                 integer     NOT NULL CHECK (n >= 0),
+        expected_n        integer     NOT NULL CHECK (expected_n >= n),
+        missing_rate      double precision NOT NULL,
+        actual_total      double precision,
+        predicted_total   double precision,
+        mae               double precision,
+        wape              double precision,
+        rmse              double precision,
+        poisson_deviance  double precision,
+        bias              double precision,
+        interval_coverage double precision,
+        interval_n        integer     NOT NULL DEFAULT 0,
+        interval_level    double precision,
+        PRIMARY KEY (backtest_run_id, predictor, crime_target, horizon_bucket, period))""",
+    """CREATE TABLE IF NOT EXISTS forecast_gate_report (
+        report_id         bigserial   PRIMARY KEY,
+        created_at        timestamptz NOT NULL DEFAULT now(),
+        area_type         text        NOT NULL,
+        model_name        text        NOT NULL,
+        candidate         text        NOT NULL,
+        champion          text,
+        evidence_source   text        NOT NULL,
+        mode              text        NOT NULL CHECK (mode IN ('report_only', 'enforced')),
+        outcome           text        NOT NULL
+            CHECK (outcome IN ('unavailable', 'no_gate_configured', 'pass', 'fail')),
+        gate_config       jsonb,
+        checks            jsonb       NOT NULL,
+        reasons           jsonb       NOT NULL)""",
+    """CREATE INDEX IF NOT EXISTS ix_forecast_gate_report_area
+        ON forecast_gate_report (area_type, model_name, created_at DESC)""",
+    """INSERT INTO forecast_ledger_schema (version) VALUES (2) ON CONFLICT DO NOTHING""",
+]
+
+DOWNGRADE_V2 = [
+    "DROP TABLE IF EXISTS forecast_gate_report",
+    "DROP TABLE IF EXISTS forecast_backtest_metric",
+    "DROP TABLE IF EXISTS forecast_backtest_run",
+    "DELETE FROM forecast_ledger_schema WHERE version = 2",
+]
+
 DOWNGRADE = [
+    *DOWNGRADE_V2[:3],
     "DROP TABLE IF EXISTS forecast_evaluation",
     "DROP TABLE IF EXISTS forecast_evaluation_run",
     "DROP TABLE IF EXISTS forecast_outcome",
@@ -184,13 +261,16 @@ DOWNGRADE = [
 
 def upgrade(conn) -> None:
     """Additive and idempotent: safe to run before every write."""
-    for stmt in UPGRADE:
+    for stmt in [*UPGRADE, *UPGRADE_V2]:
         conn.execute(stmt)
 
 
-def downgrade(conn) -> None:
-    """Drops only the ledger (destroys its history: for a rollback of this release only)."""
-    for stmt in DOWNGRADE:
+def downgrade(conn, to_version: int = 0) -> None:
+    """to_version 1: drops only version 2's backtest and gate tables (the ledger's forecasts,
+    outcomes and evaluations stay). 0: drops the whole ledger, destroying its history."""
+    if to_version not in (0, 1):
+        raise ValueError("to_version must be 0 or 1")
+    for stmt in DOWNGRADE_V2 if to_version == 1 else DOWNGRADE:
         conn.execute(stmt)
 
 
@@ -250,16 +330,18 @@ def record_model_run(conn, run: ModelRun) -> bool:
 
 
 def set_lifecycle(conn, model_run_id: str, state: str, decision: str, reason: str) -> None:
-    """Moves one run to a lifecycle state; promoting a champion retires the area type's
-    previous champion. The decision and reason are recorded with it."""
+    """Moves one run to a lifecycle state; promoting a champion retires the previous champion
+    of the same model name (studio_count_precinct and crime_count_precinct are separate
+    models of the same area type, each with its own champion). The decision and reason are
+    recorded with it."""
     if state not in LIFECYCLE:
         raise ValueError(f"unknown lifecycle state {state!r}")
     if state == "champion":
         conn.execute(
             "UPDATE forecast_model_run SET lifecycle_state = 'retired', "
             "promotion_decision = 'replaced', promotion_reason = %s "
-            "WHERE lifecycle_state = 'champion' AND model_run_id <> %s AND area_type = "
-            "(SELECT area_type FROM forecast_model_run WHERE model_run_id = %s)",
+            "WHERE lifecycle_state = 'champion' AND model_run_id <> %s AND model_name = "
+            "(SELECT model_name FROM forecast_model_run WHERE model_run_id = %s)",
             (f"replaced by {model_run_id}", model_run_id, model_run_id))
     conn.execute(
         "UPDATE forecast_model_run SET lifecycle_state = %s, promotion_decision = %s, "
@@ -292,23 +374,34 @@ def issued_rows(snapshot, model_run_id: str, created_at: datetime) -> list[tuple
     return out
 
 
-def record_issued(conn, rows: list[tuple]) -> int:
+BATCH_ROWS = int(os.environ.get("FORECAST_LEDGER_BATCH_ROWS", "50000"))
+
+
+def record_issued(conn, rows: list[tuple], batch_rows: int | None = None) -> int:
     """Appends issued forecasts; one already issued for the same key is never replaced.
+    Staged and inserted in batches of at most `batch_rows` (bounded memory and lock time).
     Returns the number of new rows."""
     if not rows:
         return 0
+    size = batch_rows or BATCH_ROWS
+    if size < 1:
+        raise ValueError("batch_rows must be positive")
+    inserted = 0
     # One transaction (a savepoint inside the caller's): the staging table lives until it ends.
     with conn.transaction():
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _issued (LIKE forecast_issued "
                      "INCLUDING DEFAULTS) ON COMMIT DROP")
-        conn.execute("TRUNCATE _issued")
-        with conn.cursor().copy(f"COPY _issued ({', '.join(ISSUED_COLUMNS)}) FROM STDIN") as copy:
-            for row in rows:
-                copy.write_row(row)
-        cur = conn.execute(
-            f"INSERT INTO forecast_issued ({', '.join(ISSUED_COLUMNS)}) "
-            f"SELECT {', '.join(ISSUED_COLUMNS)} FROM _issued ON CONFLICT DO NOTHING")
-        return cur.rowcount
+        for start in range(0, len(rows), size):
+            conn.execute("TRUNCATE _issued")
+            with conn.cursor().copy(
+                    f"COPY _issued ({', '.join(ISSUED_COLUMNS)}) FROM STDIN") as copy:
+                for row in rows[start:start + size]:
+                    copy.write_row(row)
+            cur = conn.execute(
+                f"INSERT INTO forecast_issued ({', '.join(ISSUED_COLUMNS)}) "
+                f"SELECT {', '.join(ISSUED_COLUMNS)} FROM _issued ON CONFLICT DO NOTHING")
+            inserted += cur.rowcount
+    return inserted
 
 
 def _as_date(v) -> date:
@@ -331,6 +424,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=("status", "upgrade", "downgrade"))
     p.add_argument("--confirm-drop", action="store_true",
                    help="required by downgrade: it deletes the ledger's history")
+    p.add_argument("--to-version", type=int, choices=(0, 1), default=0,
+                   help="downgrade target: 1 keeps forecasts and evaluations, drops backtests "
+                        "and gate reports; 0 drops everything")
     args = p.parse_args(argv)
     if args.action == "downgrade" and not args.confirm_drop:
         p.error("downgrade drops every ledger table and its history; add --confirm-drop")
@@ -339,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "upgrade":
             upgrade(conn)
         elif args.action == "downgrade":
-            downgrade(conn)
+            downgrade(conn, args.to_version)
         exists = conn.execute("SELECT to_regclass('forecast_ledger_schema')").fetchone()[0]
         version = (conn.execute("SELECT max(version) FROM forecast_ledger_schema").fetchone()[0]
                    if exists else None)

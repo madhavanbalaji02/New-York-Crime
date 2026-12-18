@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import io
 import logging
+import os
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -260,19 +261,36 @@ def fit(x: pd.DataFrame, y: np.ndarray, objective: str, alpha: float | None = No
     return model
 
 
-def train(cube: Cube, max_horizon: int) -> tuple[dict, dict, list[dict]]:
-    """The three LightGBM models, MLflow metrics, and the holdout comparison with the
-    baselines (gold_ml.evaluation)."""
-    from nyc_crime_scripts.gold_ml import evaluation as ev
-
+def fit_models(cube: Cube, max_horizon: int):
+    """The served models, fitted exactly as every nightly run fits them: on training rows
+    whose target day is at least HOLDOUT_DAYS before the cube's last day. Shared by train()
+    and the rolling-origin backtest (gold_ml.backtest), which calls it on a cube cut at each
+    origin. -> (models, x, y, train_mask)"""
     x, y, t, _ = training_rows(cube, max_horizon)
-    cutoff = cube.last - HOLDOUT_DAYS
-    train_mask = t <= cutoff
+    train_mask = t <= cube.last - HOLDOUT_DAYS
     models = {
         "mean": fit(x[train_mask], y[train_mask], "poisson"),
         "low": fit(x[train_mask], y[train_mask], "quantile", 0.1),
         "high": fit(x[train_mask], y[train_mask], "quantile", 0.9),
     }
+    return models, x, y, train_mask
+
+
+def predict_models(models: dict, x: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(mean, low, high) as served: non-negative, and the range always contains the mean."""
+    pred = np.clip(models["mean"].predict(x[FEATURES]), 0, None)
+    low = np.clip(np.minimum(models["low"].predict(x[FEATURES]), pred), 0, None)
+    high = np.maximum(models["high"].predict(x[FEATURES]), pred)
+    return pred, low, high
+
+
+def train(cube: Cube, max_horizon: int) -> tuple[dict, dict, list[dict]]:
+    """The three LightGBM models, MLflow metrics, and the holdout comparison with the
+    baselines (gold_ml.evaluation)."""
+    from nyc_crime_scripts.gold_ml import evaluation as ev
+
+    models, x, y, train_mask = fit_models(cube, max_horizon)
+    cutoff = cube.last - HOLDOUT_DAYS
     xh, yh = holdout_rows(cube, cutoff)
     metrics = {"train_rows": int(train_mask.sum()), "holdout_rows": len(yh)}
     evaluation: list[dict] = []
@@ -307,9 +325,7 @@ def score(cube: Cube, models: dict, horizon: int) -> pd.DataFrame:
                                               np.arange(1, horizon + 1), indexing="ij"))
     o = np.full_like(a, cube.last)
     x = features(cube, a, s, o, h)
-    pred = np.clip(models["mean"].predict(x[FEATURES]), 0, None)
-    low = np.clip(np.minimum(models["low"].predict(x[FEATURES]), pred), 0, None)
-    high = np.maximum(models["high"].predict(x[FEATURES]), pred)
+    pred, low, high = predict_models(models, x)
     return pd.DataFrame({
         "area_id": np.asarray(cube.areas, dtype=object)[a],
         "crime_type": np.asarray(SERIES, dtype=object)[s],
@@ -431,8 +447,10 @@ def record_to_ledger(conn, rows: pd.DataFrame, area_type: str, model: dict, metr
                      cube: Cube, data_version: str) -> dict:
     """Lineage and the issued forecasts (gold_ml.ledger). Every studio run is served today, so
     it is recorded as the champion with that decision stated; the previous champion is
-    retired. Forecasts already issued from the same data cutoff are kept, never replaced."""
-    from nyc_crime_scripts.gold_ml import ledger
+    retired. A report-only gate report (gold_ml.gate) is stored for each new run: it never
+    changes the champion. Forecasts already issued from the same data cutoff are kept, never
+    replaced."""
+    from nyc_crime_scripts.gold_ml import gate, ledger
 
     ledger.upgrade(conn)
     run_id = f"{model['name']}/{model['version']}"
@@ -446,8 +464,13 @@ def record_to_ledger(conn, rows: pd.DataFrame, area_type: str, model: dict, metr
         params={**PARAMS, "max_horizon": MAX_HORIZON, "holdout_days": HOLDOUT_DAYS},
         evaluation_summary={k: v for k, v in metrics.items() if isinstance(v, int | float)}))
     if inserted:
+        previous = gate.current_champion(conn, model["name"], excluding=run_id)
+        gate.report_for_new_run(conn, area_type, model["name"], run_id, previous)
         ledger.set_lifecycle(conn, run_id, "champion", "promoted_without_gate",
                              "every studio run is served until champion/challenger gates exist")
+    from nyc_crime_scripts.gold_ml import resources
+
+    resources.check_ledger_size(conn, resources.Limits.from_env())
     issued = ledger.record_issued(conn, ledger.issued_rows(rows, run_id, datetime.now(UTC)))
     return {"model_run_id": run_id, "new_run": inserted, "issued_new": issued}
 
@@ -480,7 +503,15 @@ def run(area_type: str, use_mlflow: bool = True) -> dict:
     horizon = forecast_horizon(process_date, datetime.now(NY_TZ).date(), s.forecast_days_ahead)
     log.info("%s: %d areas x %d series, data through %s, forecasting %d days", area_type,
              len(areas), len(SERIES), process_date, horizon)
-    models, metrics, evaluation = train(cube, MAX_HORIZON)
+    if use_mlflow:  # production: one training or backtest process at a time (gold_ml.resources)
+        from nyc_crime_scripts.gold_ml import resources
+
+        limits = resources.Limits.from_env(lock_wait_seconds=float(
+            os.environ.get("FORECAST_NIGHTLY_LOCK_WAIT_SECONDS", "3600")))
+        with resources.single_training(s.pg_conninfo(s.pg_analytics_db), limits):
+            models, metrics, evaluation = train(cube, MAX_HORIZON)
+    else:
+        models, metrics, evaluation = train(cube, MAX_HORIZON)
     log.info("%s metrics: %s", area_type, {k: round(v, 3) for k, v in metrics.items()})
     model = (log_to_mlflow(area_type, models, metrics, horizon) if use_mlflow
              else {"name": f"studio_count_{area_type}", "version": "local", "run_id": None})
