@@ -657,3 +657,48 @@ def test_reading_the_quantitative_parts():
         "min", "max"]
     assert quant.horizon_bucket([79, 85]) == "57-91"
     assert quant.horizon_bucket([88, 94]) == "all"  # spans two stored buckets
+
+
+# ── review fixes: arithmetic detection must not capture ordinary questions ──
+
+HISTORICAL = [
+    ("How many robberies were there in total last month?",
+     {"intent": "data", "crime_types": ["Robbery"]}),
+    ("What was the total number of robberies in Brooklyn last year?",
+     {"intent": "data", "crime_types": ["Robbery"], "places": ["Brooklyn"]}),
+    ("What is the average of these neighborhoods?", {"intent": "data"}),
+    ("What was the total of those robberies in 2024?",
+     {"intent": "data", "crime_types": ["Robbery"]}),
+]
+
+
+@pytest.mark.parametrize("message,planner", HISTORICAL)
+async def test_historical_totals_go_to_the_planner_in_a_new_thread(chat, message, planner):
+    out = await chat.say(message, planner)
+    assert chat.planned == 1 and out.get("answer") != quant.NO_FORECAST_TEXT
+    assert not out.get("derived")
+
+
+@pytest.mark.parametrize("message,planner", HISTORICAL)
+async def test_historical_totals_after_a_forecast_are_new_questions(chat, message, planner):
+    await chat.say(SIMPLE, ROBBERY_75)
+    out = await chat.say(message, planner)
+    assert chat.planned == 1 and not out.get("derived")
+    assert chat.queried == []  # the stored forecast is not re-run
+
+
+async def test_arithmetic_clarification_keeps_a_pending_forecast_request(chat):
+    await chat.say("Forecast robberies", {"intent": "forecast", "crime_types": ["Robbery"]})
+    pending = (await chat.committed())["forecast_slots"]
+    assert pending["status"] == "pending"
+    out = await chat.say(FOLLOW_UP)
+    assert out["outcome"] == "clarify" and out["answer"] == quant.NO_FORECAST_TEXT
+    assert (await chat.committed())["forecast_slots"] == pending
+
+
+@pytest.mark.parametrize("message", ["What is the total of those?", "Add up these values.",
+                                     "And the mean of them?"])
+async def test_bare_references_after_a_forecast_are_arithmetic(chat, message):
+    await chat.say(SIMPLE, ROBBERY_75)
+    out = await chat.say(message)
+    assert chat.planned == 0 and out["outcome"] == "answered" and out["derived"]

@@ -350,10 +350,14 @@ What a forecast question asks besides the rows is read from the user's words by 
 | lineage | "model name/version", "issue time", "training cutoff", "horizon", "commit" | `forecast_issued` ⋈ `forecast_model_run`, matched per row on (target date, training cutoff) **and** the issued point value equal to the one shown | "not recorded" per field, with the reason (ledger unreadable, summed forecasts, no matching row) |
 | evaluation | "MAE", "WAPE", "bias", "coverage", "out-of-sample", "accuracy", ... | `forecast_evaluation` (predictor `model`) ⋈ its run, the closest slice in a fixed order | *"No finalized matching evaluation is available yet."*; n < 30: insufficient evidence, no metrics |
 
-**Arithmetic follow-up.** A message that asks for an aggregation and refers back ("those",
-"these", "them", ...) without naming new dates re-runs the stored typed forecast request
-(area, crime type, dates and period source exactly as committed; no planner call). With no
-committed forecast it is a clarification (fixed text, no query). The rows may have been
+**Arithmetic follow-up.** A message is arithmetic on the forecast shown only when it asks for
+an aggregation, points back at the rows shown (it mentions forecasts, or "those" / "these" /
+"them" stand alone or before days, values, numbers, figures or rows) and names no dates, past
+period or year. It then re-runs the stored typed forecast request (area, crime type, dates
+and period source exactly as committed; no planner call). With no committed forecast, a
+message that mentions forecasts gets a clarification (fixed text, no query, the committed
+slots kept); anything else ("the total last month", "the average of these neighborhoods",
+"the total of those robberies in 2024") is an ordinary question for the planner. The rows may have been
 refreshed by the nightly batch since the previous answer: the figures are always computed
 from the rows shown with them.
 

@@ -290,7 +290,8 @@ async def _slot_reply_turn(state: State, ctx: dict, slots: dict,
             "quant": quant.read(message).as_dict()}
 
 
-def _arithmetic_turn(ctx: dict, prior: dict | None, req: quant.Request) -> dict:
+def _arithmetic_turn(ctx: dict, prior: dict | None, req: quant.Request,
+                     committed: dict | None = None) -> dict:
     """Arithmetic on the forecast already shown ("those seven point forecasts"): the stored
     typed forecast request re-run exactly (area, crime type, dates, period source), never the
     previous answer's prose; with no forecast in the conversation, a clarification. No planner
@@ -301,9 +302,10 @@ def _arithmetic_turn(ctx: dict, prior: dict | None, req: quant.Request) -> dict:
                 "standalone_question": "Arithmetic on a forecast", "places": [],
                 "crime_types": [], "clarification": quant.NO_FORECAST_TEXT}
         log.info("arithmetic follow-up without a forecast: clarification")
+        # The committed slots are proposed unchanged: a pending forecast request survives.
         return {**_RESET, "plan": plan, "context": ctx, "follow_up": [], "reuse_places": False,
-                "period_note": None, "turn_slots": {}, "quant": req.as_dict(),
-                "quant_clarify": True}
+                "period_note": None, "turn_slots": dict(committed or {}),
+                "quant": req.as_dict(), "quant_clarify": True}
     slots = {**prior, "plan": dict(prior["plan"])}
     plan = {**semantic.SemanticFields().model_dump(), **slots["plan"], "intent": "forecast",
             "clarification": None}
@@ -368,11 +370,16 @@ async def plan_node(state: State) -> dict:
     if slots is None:  # never set in this thread (e.g. an answer replayed from the cache)
         slots = forecast_slots.from_last(state.get("last"))
     req = quant.read(state["message"])
-    if quant.is_arithmetic_follow_up(state["message"], req, bool(
-            forecast_slots.explicit_window(state["message"], today))):
+    if quant.is_arithmetic_follow_up(
+            state["message"], req, bool(forecast_slots.explicit_window(state["message"], today)),
+            forecast_slots.names_past_period(state["message"], today)):
         prior = slots if (slots or {}).get("status") == "complete" else \
             forecast_slots.from_last(state.get("last"))
-        return _arithmetic_turn(ctx, prior, req)
+        if quant.refers_to_rows_shown(state["message"]) and (
+                prior.get("status") == "complete" or quant.mentions_forecast(state["message"])):
+            # Arithmetic on the forecast shown, or (no forecast yet) a clarification. Anything
+            # else ("the average of these neighborhoods") is an ordinary question.
+            return _arithmetic_turn(ctx, prior, req, state.get("forecast_slots"))
     if slots:
         # A reply to a forecast ("murder", "Brooklyn", "next week"): read without the planner.
         reply = await forecast_slots.read_reply(state["message"], today, _lookup_area)

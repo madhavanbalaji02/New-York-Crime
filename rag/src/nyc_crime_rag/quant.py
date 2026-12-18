@@ -70,9 +70,11 @@ _WEEKLY_INTERVAL = re.compile(
     r"\b(weekly|week'?s?|7-day|seven-day|total)\s+(likely\s+)?(interval|range|bounds?|"
     r"uncertainty)\b|\b(interval|range|bounds?)\s+(for|of|around|on)\s+(the\s+)?"
     r"(week|weekly|total|7-day|seven-day|sum)\b", re.IGNORECASE)
+# Words that point back at the rows already shown. Deliberately narrow: "last", "it" and "that"
+# also start ordinary new questions ("the total last month").
 _REFERS_BACK = re.compile(
-    r"\b(those|these|them|that|the\s+same|above|previous|earlier|last|it|esos|esas|estos|"
-    r"estas)\b", re.IGNORECASE)
+    r"\b(those|these|them|the\s+same|above|previous|esos|esas|estos|estas)\b", re.IGNORECASE)
+_YEAR = re.compile(r"\b(19|20)\d{2}\b")
 _LINEAGE = re.compile(
     r"\b(model\s+(name|version)|version\s+of\s+the\s+model|issue[ds]?\s+(time|at|date)|"
     r"forecast\s+issue|issued\s+when|training[\s-]+(data\s+)?cut-?off|data\s+cut-?off|"
@@ -121,11 +123,30 @@ def read(message: str) -> Request:
                    refers_back=bool(_REFERS_BACK.search(message)))
 
 
-def is_arithmetic_follow_up(message: str, req: Request, names_new_request: bool) -> bool:
+def is_arithmetic_follow_up(message: str, req: Request, names_new_request: bool,
+                            names_past: bool = False) -> bool:
     """"Using those seven point forecasts, calculate their total and daily mean": arithmetic on
-    the forecast already shown, not a new forecast request."""
+    the forecast already shown, not a new request. A message naming dates, a past period or a
+    year is a new question for the planner ("the total of those robberies in 2024")."""
     return bool(req.aggregations) and req.refers_back and not names_new_request \
-        and len(message.split()) <= 40
+        and not names_past and not _YEAR.search(message) and len(message.split()) <= 40
+
+
+_BARE_REFERENCE = re.compile(
+    r"\b(those|these|them|esos|esas|estos|estas)\b\s*(?:[?.!,;]|$|\b(?:(?:seven|7|daily)\s+)?"
+    r"(?:days?|values?|numbers?|figures?|rows?|points?)\b)", re.IGNORECASE)
+
+
+def refers_to_rows_shown(message: str) -> bool:
+    """"those seven point forecasts", "the total of those?", "these values": the rows shown,
+    not another subject ("the average of these neighborhoods")."""
+    return mentions_forecast(message) or bool(_BARE_REFERENCE.search(message))
+
+
+def mentions_forecast(message: str) -> bool:
+    """The message itself is about forecasts ("those seven point forecasts")."""
+    return bool(re.search(r"\b(forecast\w*|predict\w*|projections?|pron[oó]stic\w*)\b",
+                          message, re.IGNORECASE))
 
 
 # ── arithmetic ───────────────────────────────────────────────────────────────────────────
