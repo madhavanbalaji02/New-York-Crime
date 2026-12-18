@@ -85,12 +85,16 @@ class Evidence:
     caveats: list[str] = field(default_factory=list)
     crime_types: list[str] = field(default_factory=list)
     extra: dict = field(default_factory=dict)  # visit lookups, forecast coverage, ...
+    # Two-period comparisons: {"earlier": label, "later": label}, from the normalized plan's
+    # comparison windows (None for a window that cannot be determined).
+    comparison: dict = field(default_factory=dict)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
         packet = {
             "dataset": self.dataset, "data_version": self.data_version,
             "entities": self.entities, "period": self.period,
+            **({"comparison_periods": self.comparison} if self.comparison else {}),
             "query": {"query_id": claim_rules.query_id(self.query, self.params),
                       "language": self.query_language, "parameters": self.params},
             "result": {"columns": self.columns, "row_count": self.row_count,
@@ -106,7 +110,7 @@ class Evidence:
             self.question, self.period or "", self.data_version or "", " ".join(self.entities),
             json.dumps(self.params, default=str), json.dumps(self.rows, default=str),
             json.dumps(self.summary, default=str), " ".join(self.caveats),
-            json.dumps(self.extra, default=str),
+            json.dumps(self.extra, default=str), json.dumps(self.comparison, default=str),
         ])
 
 
@@ -168,10 +172,15 @@ def cell_claim(ev: Evidence, i: int, column: str) -> dict:
              for c in ev.columns}
     unit = claim_rules.column_unit(column, kinds.get(column, "non_additive"))
     role = claim_rules.forecast_role(column)
+    dims = [c for c in ev.columns if kinds.get(c) == "dimension" and row.get(c) is not None]
+    if all(f"{s}_period" in dims for s in claim_rules.SIDES):
+        # A two-period row: a one-period figure carries its own period label only, a figure of
+        # both periods (population, percent change) neither.
+        side = column.split("_", 1)[0] if column.startswith(("earlier_", "later_")) else None
+        dims = [c for c in dims if not c.endswith("_period") or c == f"{side}_period"]
     claim: dict = {"claim_type": "metric_value", "metric": column, "value": row.get(column),
                    "unit": unit if unit != "ratio" else "percent",
-                   "dimensions": {c: row[c] for c in ev.columns
-                                  if kinds.get(c) == "dimension" and row.get(c) is not None},
+                   "dimensions": {c: row[c] for c in dims},
                    "evidence": {"query_id": claim_rules.query_id(ev.query, ev.params),
                                 "row_id": f"r{i}", "column": column}}
     if role in ("lower", "upper") or (role == "prediction" and ev.dataset == "forecast"):
@@ -197,10 +206,20 @@ def data_only_claims(ev: Evidence) -> list[dict]:
             and not isinstance(ev.rows[i].get(c), bool)]
 
 
+def comparison_label(comparison: dict) -> str:
+    """"<earlier window> vs. <later window>", or a neutral label when one is unknown."""
+    earlier, later = comparison.get("earlier"), comparison.get("later")
+    if not (earlier and later):
+        return "two periods (the windows could not be determined; see the table)"
+    return f"{earlier} vs. {later}"
+
+
 def data_only_answer(ev: Evidence) -> str:
     """A short, code-built answer used when the written answer fails validation."""
     head = []
-    if ev.period:
+    if ev.comparison:
+        head.append("Comparison: " + comparison_label(ev.comparison))
+    elif ev.period:
         head.append(f"Period: {ev.period}")
     if ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
@@ -215,6 +234,11 @@ def data_only_answer(ev: Evidence) -> str:
         return "\n\n".join(lines)
     metric_cols = _metric_cols(ev)
     dim_cols = [c for c in ev.columns if c not in metric_cols]
+    if ev.comparison and all(
+            str(r.get(f"{side}_period")) == str(ev.comparison.get(side) or "")
+            for r in ev.rows for side in claim_rules.SIDES):
+        # The header already names both windows; rows labelled differently keep their labels.
+        dim_cols = [c for c in dim_cols if c not in ("earlier_period", "later_period")]
     for r in ev.rows[:5]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
         values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)

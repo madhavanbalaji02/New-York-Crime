@@ -174,6 +174,13 @@ def period(plan: dict, ctx: dict, default: str = "latest_full_year") -> tuple[dt
     return start, end
 
 
+def plan_period(plan: dict, ctx: dict) -> tuple[dt.date, dt.date]:
+    """The period `compile_plan` uses for a plan (yearly breakdowns default to all history)."""
+    default = "history" if (plan.get("time_grain") == "year" or "year" in plan.get(
+        "dimensions", [])) and not plan.get("time_start") else "latest_full_year"
+    return period(plan, ctx, default)
+
+
 def _area_filter(src: Source, b: _Builder, area: dict) -> str:
     t, aid = area["area_type"], area["id"]
     if t == "borough" and src.borough:
@@ -726,10 +733,8 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict) -> Compiled | Clarif
                        "by neighborhood or council district. Should I use the precinct or the "
                        "borough instead?")
     b = _Builder()
-    default = "history" if (plan.get("time_grain") == "year" or "year" in plan.get(
-        "dimensions", [])) and not plan.get("time_start") else "latest_full_year"
     try:
-        start, end = period(plan, ctx, default)
+        start, end = plan_period(plan, ctx)
         if start > end:
             return Clarify(f"There is no data for that period: complaint data runs from "
                            f"2006-01-01 to {ctx['data_through']}.")

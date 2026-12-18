@@ -298,7 +298,16 @@ it names:
 - for rankings, the order, ties and whether the list was truncated;
 - for comparisons, the direction and magnitude;
 - for forecasts, which bound;
-- for periods, the dates.
+- for periods, the dates;
+- for two periods side by side (`earlier_*` / `later_*` columns labelled by `earlier_period` /
+  `later_period`), that each figure is given its own period only: an earlier figure's "year" or
+  period label must be the earlier one, and a figure of both periods (population, percent
+  change) takes no year. In the prose, a one-period figure may not sit in a clause that names
+  only the other period's year.
+
+The evidence packet of a comparison carries both windows (`comparison_periods`, from the same
+normalized-plan logic the compiler uses), and the data-only answer heads such a result
+`Comparison: <earlier window> vs. <later window>` instead of a single `Period:`.
 
 Then `evidence.validate_answer()` binds the prose to the checked claims. Every number in the
 text must be a checked claim's value, or come from the question or packet context (the period,

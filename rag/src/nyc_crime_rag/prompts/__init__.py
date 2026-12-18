@@ -228,6 +228,12 @@ match is rejected, and so is any result figure in the text without a claim. Clai
 - "rate" (per_100k / per_million_riders / per_100_complaints columns) and "share" (share_pct)
   and "change" (percent_change): same shape, unit "per_100k", "per_million_riders",
   "per_100_complaints" or "percent".
+- Two periods side by side (packet "comparison_periods"; columns earlier_* and later_*, labelled by
+  that row's earlier_period / later_period): an earlier_* figure belongs ONLY to the earlier period
+  and a later_* figure ONLY to the later one. Their claims take the area dimension plus that
+  period's "year" (or its own earlier_period / later_period label), never the other period's.
+  Population and the percent change belong to both periods: give them only the area dimension. In
+  the text, write each figure with its own year ("1,683.6 in 2023, 1,729.4 in 2024").
 - summary figures: "evidence": {{{{"query_id": "summary", "row_id": <column>, "column": "total" |
   "average" | "max" | "min" | "overall"}}}}.
 - {{{{"claim_type": "forecast", "bound": "prediction"|"lower"|"upper", ...metric_value fields}}}}:
