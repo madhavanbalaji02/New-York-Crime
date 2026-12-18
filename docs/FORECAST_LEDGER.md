@@ -107,6 +107,26 @@ python -m nyc_crime_scripts.gold_ml.ledger downgrade --confirm-drop   # deletes 
 commit checks. `--to-version 1` also drops the backtest and gate-report tables. In both
 cases the forecasts, outcomes and evaluations stay.
 
+## Read by the chat assistant
+
+The chat assistant reads the ledger read-only (role `ai_agent`, parameterised queries in
+`rag/src/nyc_crime_rag/tools/forecast.py`) when a forecast question asks for lineage or
+evaluation (`rag/src/nyc_crime_rag/quant.py`, `rag/DESIGN.md` "Quantitative forecast
+follow-ups"):
+
+- **Lineage:** `forecast_issued` joined with `forecast_model_run` on the exact key of each row
+  shown (area type, area, crime target, target date, training cutoff = the snapshot batch's
+  `process_date`), and only where `predicted_mean` equals the served value. Model name,
+  version, issue time (`forecast_created_at`), cutoff, horizon and code commit are quoted as
+  stored, or "not recorded".
+- **Evaluation:** `forecast_evaluation` rows with predictor `model`, joined with their
+  evaluation run, the closest slice named explicitly; fewer than 30 matched forecasts is
+  insufficient evidence; baselines are not quoted as the model. With the evaluation DAG paused
+  there are no rows and the answer says so.
+
+No migration: the default privileges in `infra/postgres/init` already grant `ai_agent` SELECT
+on these tables.
+
 ## Code lineage
 
 Every model run, backtest run, evaluation run and gate report records the full commit of

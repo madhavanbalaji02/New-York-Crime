@@ -25,6 +25,8 @@ hardened, how to verify it, how to operate it, and what remains open.
 | Follow-ups | Rebuilt from a shortened previous answer | Merge into the stored previous plan, entities, parameters and dataset version | `semantic.merge_follow_up`, `agent.plan_node` |
 | Forecasts | One area only | Every area, labelled; clarification above 6 areas; out-of-coverage dates clamped (and said) or refused | `agent.forecast_analyst` |
 | Forecast conversations | An area-less forecast ran citywide; an unsupported target (Murder) queried an empty forecast and answered "No records matched"; one-word replies lost the stored crime type | Slots (target, area, window) filled deterministically across turns from stored state; fixed questions with no model call or query while one is missing; unsupported targets listed; empty forecasts classified (not generated, outside horizon, stale, no matching rows), never shown as zero; forecast freshness in readiness (not gating) | `forecast_slots.py`, `agent.plan_node` / `route_node` / `forecast_analyst` |
+| Failed turns (2026-12-18) | A turn that failed after planning (query error, answer-model error, validator crash, rate limit) left its forecast slots, plan and places in the checkpoint; the next short reply in that thread was read against the failed request. Any unexpected error ended as a generic "Something went wrong" whose log carried the exception message | Transactional turns: only the answer node commits `forecast_slots`/`last`, and only for answered, clarify, unavailable and off-topic outcomes. Failure logs name the kind (model / query / internal), the exception type and the code location only. A malformed claim is a rejection, not a crash | `agent.answer` (`COMMIT_OUTCOMES`), `api._answer`, `evidence.validate_answer` |
+| Quantitative forecast follow-ups (2026-12-18) | "Total and mean of those forecasts" had no deterministic path (planner, then an answer model forbidden to do arithmetic); compound questions with lineage and evaluation were not representable | Arithmetic (total, mean, min, max, day count) in code over full-precision point forecasts, re-running the stored request, checked as typed derived evidence; daily bounds never summed and no weekly interval built; lineage from forecast-ledger rows matched to the rows shown ("not recorded" otherwise); evaluation from the closest stored slice, n < 30 insufficient; per-part outcomes in `done.parts`; partial answers instead of errors | `quant.py`, `agent.forecast_analyst` / `_quant_sections`, `claims._derived`, `tools/forecast.py` |
 | Answers | Model output streamed unchecked | Evidence packet, then a post-generation validator (traceable numbers; area, period and crime type; no safe, probability, causal or individual-risk claims). Regenerate once, else a data-only answer | `evidence.py`, `agent.answer` |
 | Concurrency | Bare `create_task`; unbounded queue; no per-conversation lock; no drain | Global capacity (503 + Retry-After), one turn per conversation (429 + Retry-After), task registry, bounded SSE channel with heartbeats and disconnect handling, drain on shutdown | `concurrency.py`, `api.py` |
 | Cache | Keyed by question and day; stored any answered turn, including the question text | Plan / result / answer caches keyed by plan or query hash plus dataset, prompt and model versions. Results separate from prose; validated answers only; no question text or coordinates | `answer_cache.py` |
@@ -209,6 +211,20 @@ three batches over three days. No database migration.
   resource-guarded (one training process, memory, disk, ledger size). Its duration on the VM
   has not been measured; synthetic runs in a 4-CPU container took 28–103 s and peaked at
   0.5–1.0 GB.
+* **Production cause of the 2026-12-18 generic errors is inferred, not observed.** Offline, every
+  deterministic stage handles the exact production messages; the generic error is by
+  construction an unclassified exception, and the reachable ones are at the model boundary
+  (a Groq 4xx/5xx other than 429, a timeout, or a planner reply the schema refused, e.g.
+  after a 429 moved the call to the fallback model). The VM logs were not read for this fix.
+  Those failures now keep the conversation intact and log their kind, but they still end the
+  turn with the safe generic message (pinned by the privacy suite).
+* **Quantitative parts are read from words.** Aggregation, lineage and evaluation requests
+  are recognised by phrase patterns, not by the planner schema; unusual phrasings fall back
+  to a plain forecast. Only five operations are supported; no weekly intervals; no lineage or
+  evaluation for borough/citywide sums. Lineage covers only rows whose served value is the
+  one the ledger issued (a later retrain from the same data cutoff has no lineage).
+* **Evaluations are expected to be absent** while the evaluation DAG is paused: answers say
+  "No finalized matching evaluation is available yet."
 * **Legacy table.** `answer_cache` is no longer written; dropping it is a destructive migration
   and was left out.
 
