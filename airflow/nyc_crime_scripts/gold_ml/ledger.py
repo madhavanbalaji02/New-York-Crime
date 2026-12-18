@@ -33,12 +33,16 @@ read-only role (default privileges in infra/postgres/init grant SELECT on new ta
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 INTERVAL_LEVEL = 0.8  # studio's 10th-90th percentile models
 LIFECYCLE = ("candidate", "champion", "retired")
 
@@ -240,6 +244,35 @@ UPGRADE_V2 = [
     """INSERT INTO forecast_ledger_schema (version) VALUES (2) ON CONFLICT DO NOTHING""",
 ]
 
+# Version 3: every ledger write carries the deployed code commit (gold_ml.ledger.deployed_commit),
+# enforced by the database too: a full 40-character lowercase hexadecimal SHA, never NULL.
+_COMMIT_CHECK = "code_commit IS NOT NULL AND code_commit ~ '^[0-9a-f]{40}$'"
+_COMMIT_TABLES = ("forecast_model_run", "forecast_backtest_run", "forecast_evaluation_run",
+                  "forecast_gate_report")
+
+
+def _add_commit_check(table: str) -> str:
+    name = f"ck_{table}_code_commit"
+    return (f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}' "
+            f"AND conrelid = '{table}'::regclass) THEN ALTER TABLE {table} ADD CONSTRAINT {name} "
+            f"CHECK ({_COMMIT_CHECK}); END IF; END $$")
+
+
+UPGRADE_V3 = [
+    "ALTER TABLE forecast_evaluation_run ADD COLUMN IF NOT EXISTS code_commit text",
+    "ALTER TABLE forecast_gate_report ADD COLUMN IF NOT EXISTS code_commit text",
+    *[_add_commit_check(t) for t in _COMMIT_TABLES],
+    "INSERT INTO forecast_ledger_schema (version) VALUES (3) ON CONFLICT DO NOTHING",
+]
+
+DOWNGRADE_V3 = [
+    *[f"ALTER TABLE IF EXISTS {t} DROP CONSTRAINT IF EXISTS ck_{t}_code_commit"
+      for t in _COMMIT_TABLES],
+    "ALTER TABLE IF EXISTS forecast_gate_report DROP COLUMN IF EXISTS code_commit",
+    "ALTER TABLE IF EXISTS forecast_evaluation_run DROP COLUMN IF EXISTS code_commit",
+    "DELETE FROM forecast_ledger_schema WHERE version = 3",
+]
+
 DOWNGRADE_V2 = [
     "DROP TABLE IF EXISTS forecast_gate_report",
     "DROP TABLE IF EXISTS forecast_backtest_metric",
@@ -261,16 +294,18 @@ DOWNGRADE = [
 
 def upgrade(conn) -> None:
     """Additive and idempotent: safe to run before every write."""
-    for stmt in [*UPGRADE, *UPGRADE_V2]:
+    for stmt in [*UPGRADE, *UPGRADE_V2, *UPGRADE_V3]:
         conn.execute(stmt)
 
 
 def downgrade(conn, to_version: int = 0) -> None:
-    """to_version 1: drops only version 2's backtest and gate tables (the ledger's forecasts,
-    outcomes and evaluations stay). 0: drops the whole ledger, destroying its history."""
-    if to_version not in (0, 1):
-        raise ValueError("to_version must be 0 or 1")
-    for stmt in DOWNGRADE_V2 if to_version == 1 else DOWNGRADE:
+    """to_version 2: drops version 3's commit columns and checks. 1: also drops version 2's
+    backtest and gate tables (the ledger's forecasts, outcomes and evaluations stay).
+    0: drops the whole ledger, destroying its history."""
+    steps = {2: DOWNGRADE_V3, 1: [*DOWNGRADE_V3, *DOWNGRADE_V2], 0: DOWNGRADE}
+    if to_version not in steps:
+        raise ValueError("to_version must be 0, 1 or 2")
+    for stmt in steps[to_version]:
         conn.execute(stmt)
 
 
@@ -304,9 +339,46 @@ def feature_version(features: list[str], params: dict) -> str:
     return "fv_" + hashlib.sha256(blob.encode()).hexdigest()[:12]
 
 
-def code_commit() -> str | None:
-    """The image's source commit (set at build time), if known."""
-    return os.environ.get("GIT_COMMIT") or os.environ.get("SOURCE_COMMIT") or None
+# ── code lineage ────────────────────────────────────────────────────────────────────────
+#
+# The deployment writes the checkout's commit next to the code, in the bind-mounted project:
+#     git rev-parse HEAD > airflow/DEPLOYED_COMMIT        (VM: /opt/airflow/project/DEPLOYED_COMMIT)
+# The file is git-ignored, so it never dirties the worktree, and it is read, never computed:
+# there is deliberately no fallback to `git` or to an environment default, which could pick up
+# a developer's checkout or a stale image. Each run reads it once, at its start, so a forecast
+# carries the commit that produced it even if a deployment happens while it trains.
+
+COMMIT_FILE_ENV = "FORECAST_DEPLOYED_COMMIT_FILE"   # tests point it at a temporary file
+DEFAULT_COMMIT_FILE = Path(__file__).resolve().parents[2] / "DEPLOYED_COMMIT"
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class LineageError(RuntimeError):
+    """No valid deployed commit: nothing is written to the ledger."""
+
+
+def commit_file() -> Path:
+    return Path(os.environ.get(COMMIT_FILE_ENV) or DEFAULT_COMMIT_FILE)
+
+
+def valid_commit(value: str | None) -> str:
+    if not isinstance(value, str) or not _SHA.fullmatch(value):
+        raise LineageError("code commit must be a full 40-character lowercase hexadecimal SHA")
+    return value
+
+
+def deployed_commit() -> str:
+    """The commit of the deployed checkout, or LineageError (never None or "unknown")."""
+    path = commit_file()
+    try:
+        text = path.read_text(encoding="ascii").strip()
+    except (FileNotFoundError, UnicodeDecodeError) as e:
+        raise LineageError(f"no deployed commit at {path}: the deployment writes it with "
+                           "`git rev-parse HEAD > airflow/DEPLOYED_COMMIT`") from e
+    try:
+        return valid_commit(text)
+    except LineageError as e:
+        raise LineageError(f"{path} does not hold a full 40-character commit SHA") from e
 
 
 _RUN_COLUMNS = ("model_run_id", "model_name", "model_version", "mlflow_run_id", "area_type",
@@ -319,6 +391,7 @@ def record_model_run(conn, run: ModelRun) -> bool:
     """Inserts the run once; a run already recorded is left as it was. True if inserted."""
     if run.lifecycle_state not in LIFECYCLE:
         raise ValueError(f"unknown lifecycle state {run.lifecycle_state!r}")
+    valid_commit(run.code_commit)
     values = [getattr(run, c) for c in _RUN_COLUMNS]
     values[_RUN_COLUMNS.index("params")] = json.dumps(run.params, default=str)
     values[_RUN_COLUMNS.index("evaluation_summary")] = json.dumps(run.evaluation_summary,
@@ -356,51 +429,57 @@ ISSUED_COLUMNS = ("model_run_id", "forecast_created_at", "target_date", "time_bu
                   "interval_level", "training_data_cutoff")
 
 
-def issued_rows(snapshot, model_run_id: str, created_at: datetime) -> list[tuple]:
-    """studio_area_snapshot rows -> forecast_issued tuples. Crime targets keep the studio's
-    series names (Robbery, violent_count, total_count); intervals are the 10th-90th
-    percentile models."""
-    out = []
+def issued_rows(snapshot, model_run_id: str, created_at: datetime) -> Iterable[tuple]:
+    """studio_area_snapshot rows -> forecast_issued tuples, one at a time (never a second
+    full copy of the forecast in memory). Crime targets keep the studio's series names
+    (Robbery, violent_count, total_count); intervals are the 10th-90th percentile models."""
     for r in snapshot.itertuples(index=False):
         lo, hi = getattr(r, "predicted_count_low", None), getattr(r, "predicted_count_high", None)
         has_interval = lo is not None and hi is not None and lo == lo and hi == hi  # not NaN
         target, cutoff = _as_date(r.target_date), _as_date(r.process_date)
-        out.append((model_run_id, created_at, target, "day", (target - cutoff).days,
-                    r.area_type, str(r.area_id), getattr(r, "area_name", None), r.crime_type,
-                    float(r.predicted_count),
-                    float(min(lo, hi)) if has_interval else None,
-                    float(max(lo, hi)) if has_interval else None,
-                    INTERVAL_LEVEL if has_interval else None, cutoff))
-    return out
+        yield (model_run_id, created_at, target, "day", (target - cutoff).days,
+               r.area_type, str(r.area_id), getattr(r, "area_name", None), r.crime_type,
+               float(r.predicted_count),
+               float(min(lo, hi)) if has_interval else None,
+               float(max(lo, hi)) if has_interval else None,
+               INTERVAL_LEVEL if has_interval else None, cutoff)
 
 
 BATCH_ROWS = int(os.environ.get("FORECAST_LEDGER_BATCH_ROWS", "50000"))
 
 
-def record_issued(conn, rows: list[tuple], batch_rows: int | None = None) -> int:
+def record_issued(conn, rows: Iterable[tuple], batch_rows: int | None = None,
+                  stats: dict | None = None) -> int:
     """Appends issued forecasts; one already issued for the same key is never replaced.
-    Staged and inserted in batches of at most `batch_rows` (bounded memory and lock time).
-    Returns the number of new rows."""
-    if not rows:
-        return 0
+    `rows` is consumed lazily, at most `batch_rows` at a time (bounded memory and lock time).
+    Returns the number of new rows; `stats`, if given, receives rows, batches and inserted."""
     size = batch_rows or BATCH_ROWS
     if size < 1:
         raise ValueError("batch_rows must be positive")
-    inserted = 0
-    # One transaction (a savepoint inside the caller's): the staging table lives until it ends.
-    with conn.transaction():
-        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _issued (LIKE forecast_issued "
-                     "INCLUDING DEFAULTS) ON COMMIT DROP")
-        for start in range(0, len(rows), size):
-            conn.execute("TRUNCATE _issued")
-            with conn.cursor().copy(
-                    f"COPY _issued ({', '.join(ISSUED_COLUMNS)}) FROM STDIN") as copy:
-                for row in rows[start:start + size]:
-                    copy.write_row(row)
-            cur = conn.execute(
-                f"INSERT INTO forecast_issued ({', '.join(ISSUED_COLUMNS)}) "
-                f"SELECT {', '.join(ISSUED_COLUMNS)} FROM _issued ON CONFLICT DO NOTHING")
-            inserted += cur.rowcount
+    inserted = seen = batches = 0
+    rows = iter(rows)
+    batch = list(itertools.islice(rows, size))
+    if batch:
+        # One transaction (a savepoint inside the caller's): the staging table lives until
+        # it ends.
+        with conn.transaction():
+            conn.execute("CREATE TEMP TABLE IF NOT EXISTS _issued (LIKE forecast_issued "
+                         "INCLUDING DEFAULTS) ON COMMIT DROP")
+            while batch:
+                conn.execute("TRUNCATE _issued")
+                with conn.cursor().copy(
+                        f"COPY _issued ({', '.join(ISSUED_COLUMNS)}) FROM STDIN") as copy:
+                    for row in batch:
+                        copy.write_row(row)
+                cur = conn.execute(
+                    f"INSERT INTO forecast_issued ({', '.join(ISSUED_COLUMNS)}) "
+                    f"SELECT {', '.join(ISSUED_COLUMNS)} FROM _issued ON CONFLICT DO NOTHING")
+                inserted += cur.rowcount
+                seen += len(batch)
+                batches += 1
+                batch = list(itertools.islice(rows, size))
+    if stats is not None:
+        stats.update(rows=seen, batches=batches, inserted=inserted)
     return inserted
 
 
@@ -424,9 +503,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=("status", "upgrade", "downgrade"))
     p.add_argument("--confirm-drop", action="store_true",
                    help="required by downgrade: it deletes the ledger's history")
-    p.add_argument("--to-version", type=int, choices=(0, 1), default=0,
-                   help="downgrade target: 1 keeps forecasts and evaluations, drops backtests "
-                        "and gate reports; 0 drops everything")
+    p.add_argument("--to-version", type=int, choices=(0, 1, 2), default=0,
+                   help="downgrade target: 2 drops only the commit columns and checks; 1 also "
+                        "drops backtests and gate reports (forecasts and evaluations stay); "
+                        "0 drops everything")
     args = p.parse_args(argv)
     if args.action == "downgrade" and not args.confirm_drop:
         p.error("downgrade drops every ledger table and its history; add --confirm-drop")

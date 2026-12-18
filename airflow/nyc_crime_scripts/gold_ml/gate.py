@@ -172,23 +172,28 @@ def current_champion(conn, model_name: str, excluding: str | None = None) -> str
 
 
 def record(conn, area_type: str, model_name: str, candidate: str, champion: str | None,
-           evidence_source: str, decision: Decision, gate: GateConfig | None) -> int:
+           evidence_source: str, decision: Decision, gate: GateConfig | None,
+           commit: str) -> int:
+    """Stores a report with the commit of the code that wrote it (gold_ml.ledger)."""
+    from nyc_crime_scripts.gold_ml import ledger
+
+    commit = ledger.valid_commit(commit)
     return conn.execute(
         "INSERT INTO forecast_gate_report (area_type, model_name, candidate, champion, "
-        "evidence_source, mode, outcome, gate_config, checks, reasons) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING report_id",
+        "evidence_source, mode, outcome, gate_config, checks, reasons, code_commit) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING report_id",
         (area_type, model_name, candidate, champion, evidence_source, decision.mode,
          decision.outcome, json.dumps(asdict(gate)) if gate else None,
-         json.dumps(decision.checks), json.dumps(decision.reasons))).fetchone()[0]
+         json.dumps(decision.checks), json.dumps(decision.reasons), commit)).fetchone()[0]
 
 
 def report_for_new_run(conn, area_type: str, model_name: str, candidate: str,
-                       previous_champion: str | None) -> Decision:
+                       previous_champion: str | None, commit: str) -> Decision:
     """The nightly report for a newly trained run: report-only, no gate configured. With no
     finalized production outcomes for the champion it says so (UNAVAILABLE_REASON)."""
     champion_forward = forward_evidence(conn, previous_champion) if previous_champion else {}
     decision = decide(forward_evidence(conn, candidate), champion_forward, champion_forward,
                       None)
     record(conn, area_type, model_name, candidate, previous_champion, "production_forward",
-           decision, None)
+           decision, None, commit)
     return decision

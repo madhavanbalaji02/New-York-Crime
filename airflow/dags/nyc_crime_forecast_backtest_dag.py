@@ -23,8 +23,9 @@ def gate_report(ti) -> dict:
     import psycopg
 
     from nyc_crime_scripts.config import settings
-    from nyc_crime_scripts.gold_ml import gate
+    from nyc_crime_scripts.gold_ml import gate, ledger
 
+    commit = ledger.deployed_commit()  # the report's own code; the backtest keeps its commit
     result = ti.xcom_pull(task_ids="backtest")
     s = settings()
     with psycopg.connect(s.pg_conninfo(s.pg_analytics_db)) as conn, conn.transaction():
@@ -36,7 +37,7 @@ def gate_report(ti) -> dict:
         decision = gate.decide(gate.backtest_evidence(conn, result["backtest_run_id"]), None,
                                forward, None)
         gate.record(conn, area_type, model_name, result["backtest_run_id"], champion,
-                    "backtest", decision, None)
+                    "backtest", decision, None, commit)
     return decision.as_json() | {"checks": len(decision.checks)}
 
 

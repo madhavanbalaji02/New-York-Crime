@@ -73,27 +73,26 @@ def check_forecast(preds: pd.DataFrame, cutoff: date) -> str:
 
 
 def issued_rows(preds: pd.DataFrame, area_type: str, cutoff: date, model_run_id: str,
-                created_at: datetime, interval: tuple[float, float] | None) -> list[tuple]:
-    out = []
+                created_at: datetime, interval: tuple[float, float] | None):
+    """forecast_issued tuples, one at a time."""
     for r in preds.itertuples(index=False):
         target = pd.Timestamp(r.date).date()
         mean = float(r.predicted_count)
         lo, hi = area_range(mean, *interval) if interval else (None, None)
-        out.append((model_run_id, created_at, target, "day", (target - cutoff).days, area_type,
-                    str(r.geography_id), None, CRIME_TARGET, mean, lo, hi,
-                    ledger.INTERVAL_LEVEL if interval else None, cutoff))
-    return out
+        yield (model_run_id, created_at, target, "day", (target - cutoff).days, area_type,
+               str(r.geography_id), None, CRIME_TARGET, mean, lo, hi,
+               ledger.INTERVAL_LEVEL if interval else None, cutoff)
 
 
-def model_run(label: str, area_type: str, cutoff: date, first_day: date, mlflow_info: dict
-              ) -> ledger.ModelRun:
+def model_run(label: str, area_type: str, cutoff: date, first_day: date, mlflow_info: dict,
+              commit: str) -> ledger.ModelRun:
     name, _, version = label.partition("/")
     params = mlflow_info.get("params", {})
     train_end = (date.fromisoformat(params["train_end_date"]) if params.get("train_end_date")
                  else cutoff)
     return ledger.ModelRun(
         model_run_id=label, model_name=name, model_version=version, area_type=area_type,
-        mlflow_run_id=mlflow_info.get("run_id"), code_commit=ledger.code_commit(),
+        mlflow_run_id=mlflow_info.get("run_id"), code_commit=commit,
         feature_version=ledger.feature_version(["backend.ml.features.FEATURE_COLUMNS"],
                                                params),
         train_start=min(first_day, train_end), train_end=train_end, data_through=cutoff,
@@ -103,22 +102,23 @@ def model_run(label: str, area_type: str, cutoff: date, first_day: date, mlflow_
 
 
 def record(ledger_conn, area_type: str, preds: pd.DataFrame, cutoff: date, first_day: date,
-           interval_row: dict | None, mlflow_info: dict, created_at: datetime,
-           limits=None) -> dict:
+           interval_row: dict | None, mlflow_info: dict, created_at: datetime, commit: str,
+           limits=None, stats: dict | None = None) -> dict:
     from nyc_crime_scripts.gold_ml import resources
 
+    commit = ledger.valid_commit(commit)  # refuses before anything is written
     label = check_forecast(preds, cutoff)
     interval = ((interval_row["q_low"], interval_row["q_high"])
                 if interval_row and interval_row.get("model_name") == label else None)
     ledger.upgrade(ledger_conn)
     resources.check_ledger_size(ledger_conn, limits or resources.Limits.from_env())
     inserted = ledger.record_model_run(ledger_conn, model_run(label, area_type, cutoff,
-                                                              first_day, mlflow_info))
+                                                              first_day, mlflow_info, commit))
     if inserted:
         ledger.set_lifecycle(ledger_conn, label, "champion", "promoted_without_gate",
                              "train.py moves @champion to every new version; no gate exists")
     new = ledger.record_issued(ledger_conn, issued_rows(preds, area_type, cutoff, label,
-                                                        created_at, interval))
+                                                        created_at, interval), stats=stats)
     return {"area_type": area_type, "model_run_id": label, "new_run": inserted,
             "issued_new": new, "forecast_days": int(preds["date"].nunique()),
             "interval": interval is not None}
@@ -163,6 +163,7 @@ def run() -> list[dict]:
     from nyc_crime_scripts.gold_ml import resources
 
     s = settings()
+    commit = ledger.deployed_commit()  # before reading anything: no commit, no ledger write
     limits = resources.Limits.from_env()
     created_at = datetime.now(UTC)
     out = []
@@ -176,7 +177,7 @@ def run() -> list[dict]:
             label = check_forecast(preds, cutoff)
             with ledger_conn.transaction():
                 result = record(ledger_conn, area_type, preds, cutoff, first, interval,
-                                mlflow_info(label), created_at, limits)
+                                mlflow_info(label), created_at, commit, limits)
             log.info("backend ledger %s", result)
             out.append(result)
     return out

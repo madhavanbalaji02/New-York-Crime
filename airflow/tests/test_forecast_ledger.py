@@ -23,6 +23,9 @@ from nyc_crime_scripts.gold_ml import ledger
 DSN = os.environ.get("LEDGER_TEST_PG_DSN")
 CUTOFF = date(2026, 9, 30)
 NOW = datetime(2027, 1, 25, 12, tzinfo=UTC)
+# Two deployed commits (gold_ml.ledger.deployed_commit): A issues, B evaluates.
+COMMIT_A = "0123456789abcdef0123456789abcdef01234567"
+COMMIT_B = "89abcdef0123456789abcdef0123456789abcdef"
 
 
 # ── metrics ─────────────────────────────────────────────────────────────────────────────
@@ -242,7 +245,7 @@ def test_issued_rows_from_a_snapshot():
          "crime_type": "total_count", "predicted_count": 40.0, "predicted_count_low": np.nan,
          "predicted_count_high": np.nan, "target_date": date(2026, 10, 3),
          "process_date": CUTOFF}])
-    rows = ledger.issued_rows(snap, "run/v1", NOW)
+    rows = list(ledger.issued_rows(snap, "run/v1", NOW))
     assert rows[0][4] == 3 and rows[0][10:13] == (2.0, 7.0, 0.8)  # bounds ordered, 80%
     assert rows[1][10:13] == (None, None, None)
 
@@ -316,7 +319,8 @@ def model_run(run_id="studio_count_precinct/v1", **kw) -> ledger.ModelRun:
     return ledger.ModelRun(
         model_run_id=run_id, model_name="studio_count_precinct", model_version=run_id[-2:],
         area_type="precinct", feature_version="fv_test", train_start=date(2024, 1, 1),
-        train_end=date(2026, 8, 4), data_through=CUTOFF, data_version="gold@1", **kw)
+        train_end=date(2026, 8, 4), data_through=CUTOFF, data_version="gold@1",
+        **{"code_commit": COMMIT_A, **kw})
 
 
 def issue(c, run_id="studio_count_precinct/v1", mean=3.0, days=(1, 2, 3), area="75",
@@ -333,7 +337,7 @@ def test_migration_upgrade_downgrade_upgrade(conn):
     ledger.upgrade(conn)  # idempotent
     assert LEDGER_TABLES <= tables(conn)
     assert conn.execute("SELECT version FROM forecast_ledger_schema ORDER BY 1").fetchall() == \
-        [(1,), (2,)]
+        [(1,), (2,), (3,)]
     ledger.downgrade(conn)
     assert not (LEDGER_TABLES & tables(conn))
     assert conn.execute("SELECT count(*) FROM pg_proc WHERE proname = "
@@ -437,7 +441,8 @@ def test_end_to_end_evaluation_is_idempotent(conn):
     daily = synthetic_daily(["75", "76"], ["Robbery"], CUTOFF - timedelta(days=420), through)
     daily.loc[daily["date"] == pd.Timestamp(CUTOFF + timedelta(days=5)), "count"] = 0.0
     with conn.transaction():
-        out = fe.evaluate(conn, "precinct", daily, {"75", "76"}, "gold@2", through, now=NOW)
+        out = fe.evaluate(conn, "precinct", daily, {"75", "76"}, "gold@2", through, now=NOW,
+                          commit=COMMIT_A)
     assert out["status"] == "evaluated" and out["matched"] == 40
     assert out["missing_outcomes"] == 1
     assert out["unforecast_outcomes"] > 0  # area 76 had complaints nobody forecast
@@ -458,7 +463,8 @@ def test_end_to_end_evaluation_is_idempotent(conn):
     counts = conn.execute("SELECT (SELECT count(*) FROM forecast_outcome), "
                           "(SELECT count(*) FROM forecast_evaluation)").fetchone()
     with conn.transaction():
-        again = fe.evaluate(conn, "precinct", daily, {"75", "76"}, "gold@2", through, now=NOW)
+        again = fe.evaluate(conn, "precinct", daily, {"75", "76"}, "gold@2", through, now=NOW,
+                            commit=COMMIT_A)
     assert again["status"] == "already_evaluated"
     assert conn.execute("SELECT (SELECT count(*) FROM forecast_outcome), "
                         "(SELECT count(*) FROM forecast_evaluation)").fetchone() == counts
@@ -467,7 +473,8 @@ def test_end_to_end_evaluation_is_idempotent(conn):
     daily2.loc[(daily2["date"] == pd.Timestamp(CUTOFF + timedelta(days=5))) &
                (daily2["area_id"] == "75"), "count"] = 7.0
     with conn.transaction():
-        third = fe.evaluate(conn, "precinct", daily2, {"75", "76"}, "gold@3", through, now=NOW)
+        third = fe.evaluate(conn, "precinct", daily2, {"75", "76"}, "gold@3", through, now=NOW,
+                            commit=COMMIT_A)
     # only the revised day is appended; unchanged days are not re-recorded per release, and
     # forecasts already scored are not scored again (no newly finalized days)
     assert third["outcomes_recorded"] == 1 and third["matched"] == 0
@@ -486,7 +493,8 @@ def test_forecasts_of_unfinalized_days_are_not_scored(conn):
     through = date(2026, 12, 31)
     daily = synthetic_daily(["75"], ["Robbery"], CUTOFF - timedelta(days=420), through)
     with conn.transaction():
-        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@2", through, now=NOW)
+        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@2", through, now=NOW,
+                          commit=COMMIT_A)
     assert out["matched"] == 1 and out["finalized_through"] == "2026-12-01"
 
 
@@ -508,8 +516,9 @@ def test_evaluation_queries_use_indexes_at_volume(conn):
     run_id = conn.execute(
         "INSERT INTO forecast_evaluation_run (geography_type, outcome_data_version, "
         "data_through, finalized_through, matched, unmatched_forecasts, unforecast_outcomes, "
-        "stale_forecast) VALUES ('precinct', 'gold@2', '2026-12-31', '2026-12-01', 0, 0, 0, "
-        "false) RETURNING evaluation_run_id").fetchone()[0]
+        "stale_forecast, code_commit) VALUES ('precinct', 'gold@2', '2026-12-31', "
+        "'2026-12-01', 0, 0, 0, false, %s) RETURNING evaluation_run_id",
+        (COMMIT_A,)).fetchone()[0]
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO forecast_evaluation (evaluation_run_id, model_run_id, predictor, "
@@ -562,13 +571,14 @@ def test_studio_runs_are_recorded_with_lineage(conn):
     first = studio.record_to_ledger(
         conn, snapshot(3.0, 5), "precinct",
         {"name": "studio_count_precinct", "version": "v7", "run_id": "abc"},
-        {"mae": 1.2, "note": "skipped"}, cube, "gold@1")
+        {"mae": 1.2, "note": "skipped"}, cube, "gold@1", commit=COMMIT_A)
     assert first == {"model_run_id": "studio_count_precinct/v7", "new_run": True,
                      "issued_new": 5}
     # the next night: retrained on the same data, one more day
     second = studio.record_to_ledger(
         conn, snapshot(8.0, 6), "precinct",
-        {"name": "studio_count_precinct", "version": "v8", "run_id": "def"}, {}, cube, "gold@1")
+        {"name": "studio_count_precinct", "version": "v8", "run_id": "def"}, {}, cube, "gold@1",
+        commit=COMMIT_A)
     assert second["issued_new"] == 1
     run = conn.execute(
         "SELECT train_end, data_through, data_version, feature_version, evaluation_summary, "
@@ -600,10 +610,10 @@ def test_each_forecast_is_scored_once_as_days_finalize(conn):
                             date(2027, 1, 31))
     with conn.transaction():  # data through Dec 15: finalized through Nov 15
         first = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@2", date(2026, 12, 15),
-                            now=NOW)
+                            now=NOW, commit=COMMIT_A)
     with conn.transaction():  # data through Jan 31: finalized through Jan 1
         second = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@3", date(2027, 1, 31),
-                             now=NOW)
+                             now=NOW, commit=COMMIT_A)
     assert first["matched"] == 46 and second["matched"] == 14  # Nov 16 .. Nov 29
     assert second["scored_after"] == "2026-11-15"
     periods = conn.execute(

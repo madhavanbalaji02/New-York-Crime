@@ -77,3 +77,7 @@ CLAUDE.md
 
 # Data snapshot for the server (deploy/snapshot.sh): real data and password hashes.
 deploy/snapshot/
+
+# Deployment metadata: the deployed checkout's commit, written by deploy/RUNBOOK.md
+# (git rev-parse HEAD > airflow/DEPLOYED_COMMIT) and read by the forecast ledger.
+airflow/DEPLOYED_COMMIT
