@@ -10,7 +10,8 @@
 #            sql_excludes. Every compiled query is also checked: read-only, every value bound.
 #   answer   evidence (a fixture name) + answer text + claims (shorthand: c: r0.column, s:
 #            column.stat, v value, u unit, d dimensions, t claim type; raw: {...} as is)
-#            expect: valid (true|false), kinds (problem kinds that must be reported)
+#            expect: valid (true|false), kinds (problem kinds that must be reported), header
+#            (the first line of the code-written data-only answer for that evidence)
 #   sql      query (+ language: cypher) -> expect: allowed
 #   resolve  borough | crime_type | crime_text | rank+place -> expect: value
 #   text     rule (privacy|safety) + message -> expect: match
@@ -139,6 +140,30 @@ fixtures:
     rows: [{complaints: 4321}]
     entities: [precinct 75th Precinct]
     crime_types: [Robbery]
+    period: "2024-01-01 to 2024-12-31"
+  two_period_rates_synthetic:  # SYNTHETIC values, not production data
+    columns: [neighborhood, population, earlier_period, earlier_complaints,
+              earlier_per_100k_residents, later_period, later_complaints,
+              later_per_100k_residents, rate_percent_change]
+    kinds: {neighborhood: dimension, population: non_additive, earlier_period: dimension,
+            earlier_complaints: non_additive, earlier_per_100k_residents: ratio,
+            later_period: dimension, later_complaints: non_additive,
+            later_per_100k_residents: ratio, rate_percent_change: non_additive}
+    rows:
+      - {neighborhood: Borough Park, population: 93905, earlier_period: "2023-01-01 to 2023-12-31",
+         earlier_complaints: 1581, earlier_per_100k_residents: 1683.6,
+         later_period: "2024-01-01 to 2024-12-31", later_complaints: 1624,
+         later_per_100k_residents: 1729.4, rate_percent_change: 2.7}
+      - {neighborhood: Windsor Terrace-South Slope, population: 23622,
+         earlier_period: "2023-01-01 to 2023-12-31", earlier_complaints: 535,
+         earlier_per_100k_residents: 2264.8, later_period: "2024-01-01 to 2024-12-31",
+         later_complaints: 481, later_per_100k_residents: 2036.2, rate_percent_change: -10.1}
+    period: "2023-01-01 to 2024-12-31"
+    comparison: {earlier: "2023-01-01 to 2023-12-31", later: "2024-01-01 to 2024-12-31"}
+  single_period_synthetic:  # SYNTHETIC
+    columns: [neighborhood, complaints]
+    kinds: {neighborhood: dimension, complaints: additive}
+    rows: [{neighborhood: Borough Park, complaints: 1624}]
     period: "2024-01-01 to 2024-12-31"
   empty:
     columns: [complaints]
@@ -458,6 +483,50 @@ cases:
    answer: "Zero Earlier Heights is the safest neighborhood, with 1.0 complaints per 100,000 residents in 2024.",
    claims: [{t: rate, c: r0.later_per_100k_residents, v: 1.0, u: per_100k, d: {neighborhood: Zero Earlier Heights}}],
    expect: {valid: false, kinds: [unsupported_claim]}}
+# Two-period answers (synthetic fixture): each earlier_* / later_* figure is bound to its own
+# period, in its claim and in the prose; population and the change take no single year.
+- {id: two_period_summary_ok, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park had 1,729.4 reported complaints per 100,000 residents in 2024 (1,624 complaints, population 93,905), up 2.7% from 1,683.6 in 2023 (1,581 complaints). Windsor Terrace-South Slope had 2,036.2 in 2024, down -10.1% from 2,264.8 in 2023.",
+   claims: [{t: rate, c: r0.later_per_100k_residents, v: 1729.4, u: per_100k, d: {neighborhood: Borough Park, year: 2024}},
+            {c: r0.later_complaints, v: 1624, u: complaints, d: {neighborhood: Borough Park, year: 2024}},
+            {c: r0.population, v: 93905, u: residents, d: {neighborhood: Borough Park}},
+            {t: change, c: r0.rate_percent_change, v: 2.7, u: percent, d: {neighborhood: Borough Park}},
+            {t: rate, c: r0.earlier_per_100k_residents, v: 1683.6, u: per_100k, d: {neighborhood: Borough Park, year: 2023}},
+            {c: r0.earlier_complaints, v: 1581, u: complaints, d: {neighborhood: Borough Park, earlier_period: "2023-01-01 to 2023-12-31"}},
+            {t: rate, c: r1.later_per_100k_residents, v: 2036.2, u: per_100k, d: {neighborhood: Windsor Terrace-South Slope, year: 2024}},
+            {t: change, c: r1.rate_percent_change, v: -10.1, u: percent, d: {neighborhood: Windsor Terrace-South Slope}},
+            {t: rate, c: r1.earlier_per_100k_residents, v: 2264.8, u: per_100k, d: {neighborhood: Windsor Terrace-South Slope, year: 2023}}],
+   expect: {valid: true, header: "Comparison: 2023-01-01 to 2023-12-31 vs. 2024-01-01 to 2024-12-31."}}
+- {id: two_period_swapped_periods, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park went from 1,729.4 in 2023 to 1,683.6 in 2024.",
+   claims: [{t: rate, c: r0.later_per_100k_residents, v: 1729.4, u: per_100k, d: {neighborhood: Borough Park, year: 2023}},
+            {t: rate, c: r0.earlier_per_100k_residents, v: 1683.6, u: per_100k, d: {neighborhood: Borough Park, year: 2024}}],
+   expect: {valid: false, kinds: [invalid_claim, unbound_number]}}
+- {id: two_period_swapped_periods_in_prose, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park went from 1,729.4 in 2023 to 1,683.6 in 2024.",
+   claims: [{t: rate, c: r0.later_per_100k_residents, v: 1729.4, u: per_100k, d: {neighborhood: Borough Park, year: 2024}},
+            {t: rate, c: r0.earlier_per_100k_residents, v: 1683.6, u: per_100k, d: {neighborhood: Borough Park, year: 2023}}],
+   expect: {valid: false, kinds: [wrong_row]}}
+- {id: two_period_swapped_neighborhoods, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park had 2,036.2 per 100,000 in 2024.",
+   claims: [{t: rate, c: r0.later_per_100k_residents, v: 2036.2, u: per_100k, d: {neighborhood: Borough Park, year: 2024}}],
+   expect: {valid: false, kinds: [invalid_claim]}}
+- {id: two_period_wrong_metric_binding, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park's 2024 rate was 1,624 per 100,000.",
+   claims: [{t: rate, c: r0.later_complaints, v: 1624, u: per_100k, d: {neighborhood: Borough Park, year: 2024}}],
+   expect: {valid: false, kinds: [invalid_claim]}}
+- {id: two_period_wrong_negative_percent, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Windsor Terrace-South Slope's rate rose 10.1% from 2023 to 2024.",
+   claims: [{t: change, c: r1.rate_percent_change, v: 10.1, u: percent, d: {neighborhood: Windsor Terrace-South Slope}}],
+   expect: {valid: false, kinds: [invalid_claim]}}
+- {id: two_period_unsupported_number, category: rate-comparison, kind: answer, evidence: two_period_rates_synthetic,
+   answer: "Borough Park had 1,729.4 per 100,000 in 2024, against a borough rate of 2,950.0.",
+   claims: [{t: rate, c: r0.later_per_100k_residents, v: 1729.4, u: per_100k, d: {neighborhood: Borough Park, year: 2024}}],
+   expect: {valid: false, kinds: [unbound_number]}}
+- {id: single_period_header, category: rate-comparison, kind: answer, evidence: single_period_synthetic,
+   answer: "Borough Park had 1,624 reported complaints in 2024.",
+   claims: [{c: r0.complaints, v: 1624, u: complaints, d: {neighborhood: Borough Park, year: 2024}}],
+   expect: {valid: true, header: "Period: 2024-01-01 to 2024-12-31."}}
 
 # ── borough / neighborhood / precinct ───────────────────────────────────────────────────
 - {id: geo_neighborhood_times_square, category: geography, kind: plan,

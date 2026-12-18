@@ -43,7 +43,7 @@ import yaml
 from nyc_crime_rag import agent, resolve, semantic
 from nyc_crime_rag.claims import query_id
 from nyc_crime_rag.compiler import Clarify, Compiled, _output_columns, compile_plan
-from nyc_crime_rag.evidence import Evidence, validate_answer
+from nyc_crime_rag.evidence import Evidence, data_only_answer, validate_answer
 from nyc_crime_rag.knowledge.lookup import rank
 from nyc_crime_rag.metrics import ColumnSemantics, ResultSemantics, summarize
 from nyc_crime_rag.observability import problem_kinds
@@ -93,7 +93,8 @@ def evidence(fx: dict) -> Evidence:
                     columns=fx["columns"], rows=rows, row_count=len(rows),
                     truncated=bool(fx.get("truncated")), semantics=sem.as_dict(),
                     summary=summarize(fx["columns"], rows, sem, bool(fx.get("truncated"))),
-                    caveats=fx.get("caveats", []), crime_types=fx.get("crime_types", []))
+                    caveats=fx.get("caveats", []), crime_types=fx.get("crime_types", []),
+                    comparison=dict(fx.get("comparison") or {}))
 
 
 def _ref(ev: Evidence, short: str) -> dict:
@@ -278,6 +279,11 @@ def run_answer(case: dict, fixtures: dict) -> tuple[list[str], dict]:
     for k in exp.get("kinds", []):
         if k not in kinds:
             failures.append(f"expected a {k} problem, got {kinds}")
+    if "header" in exp:
+        header = data_only_answer(ev).splitlines()[1]
+        observed["header"] = header
+        if header != exp["header"]:
+            failures.append(f"data-only header {header!r}, expected {exp['header']!r}")
     return failures, observed
 
 

@@ -206,10 +206,20 @@ def data_only_claims(ev: Evidence) -> list[dict]:
             and not isinstance(ev.rows[i].get(c), bool)]
 
 
+def comparison_label(comparison: dict) -> str:
+    """"<earlier window> vs. <later window>", or a neutral label when one is unknown."""
+    earlier, later = comparison.get("earlier"), comparison.get("later")
+    if not (earlier and later):
+        return "two periods (the windows could not be determined; see the table)"
+    return f"{earlier} vs. {later}"
+
+
 def data_only_answer(ev: Evidence) -> str:
     """A short, code-built answer used when the written answer fails validation."""
     head = []
-    if ev.period:
+    if ev.comparison:
+        head.append("Comparison: " + comparison_label(ev.comparison))
+    elif ev.period:
         head.append(f"Period: {ev.period}")
     if ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
@@ -224,6 +234,11 @@ def data_only_answer(ev: Evidence) -> str:
         return "\n\n".join(lines)
     metric_cols = _metric_cols(ev)
     dim_cols = [c for c in ev.columns if c not in metric_cols]
+    if ev.comparison and all(
+            str(r.get(f"{side}_period")) == str(ev.comparison.get(side) or "")
+            for r in ev.rows for side in claim_rules.SIDES):
+        # The header already names both windows; rows labelled differently keep their labels.
+        dim_cols = [c for c in dim_cols if c not in ("earlier_period", "later_period")]
     for r in ev.rows[:5]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
         values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
