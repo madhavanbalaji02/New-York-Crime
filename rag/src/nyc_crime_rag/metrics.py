@@ -73,6 +73,8 @@ class ResultSemantics:
     columns: dict[str, ColumnSemantics] = field(default_factory=dict)
     # The query deliberately generated every value of this period column (zero rows are real).
     complete_domain: str | None = None
+    # The column a ranking is ordered by (compiled rankings declare it).
+    order_by: str | None = None
 
     def kind(self, column: str) -> Kind:
         sem = self.columns.get(column)
@@ -83,13 +85,13 @@ class ResultSemantics:
         cols = {c: ColumnSemantics(c, v.get("kind", "non_additive"), v.get("numerator"),
                                    v.get("denominator"), float(v.get("scale") or 1.0))
                 for c, v in (d.get("columns") or {}).items()}
-        return cls(cols, d.get("complete_domain"))
+        return cls(cols, d.get("complete_domain"), d.get("order_by"))
 
     def as_dict(self) -> dict:
         return {"columns": {c: {"kind": s.kind, "numerator": s.numerator,
                                 "denominator": s.denominator, "scale": s.scale}
                             for c, s in self.columns.items()},
-                "complete_domain": self.complete_domain}
+                "complete_domain": self.complete_domain, "order_by": self.order_by}
 
 
 def _is_num(v) -> bool:

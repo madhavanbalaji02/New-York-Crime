@@ -107,6 +107,24 @@ fixtures:
          later_complaints: 3600, percent_change: -10.0}
     entities: [borough Bronx]
     period: "2024-01-01 to 2025-12-31"
+  rate_change_areas:
+    # The compiled shape of "lowest 2024 rates, with the 2023 rate and the percent change".
+    columns: [neighborhood, population, earlier_period, earlier_complaints,
+              earlier_per_100k_residents, later_period, later_complaints,
+              later_per_100k_residents, rate_percent_change]
+    kinds: {neighborhood: dimension, population: non_additive, earlier_period: dimension,
+            earlier_complaints: non_additive, earlier_per_100k_residents: ratio,
+            later_period: dimension, later_complaints: non_additive,
+            later_per_100k_residents: ratio, rate_percent_change: non_additive}
+    query: SELECT ... ORDER BY r.l_rate ASC NULLS LAST, r.name LIMIT %(p12)s
+    rows:
+      - {neighborhood: Zero Earlier Heights, population: 200000, earlier_period: "2023-01-01 to 2023-12-31",
+         earlier_complaints: 0, earlier_per_100k_residents: 0.0, later_period: "2024-01-01 to 2024-12-31",
+         later_complaints: 2, later_per_100k_residents: 1.0, rate_percent_change: null}
+      - {neighborhood: Bedford-Stuyvesant, population: 90000, earlier_period: "2023-01-01 to 2023-12-31",
+         earlier_complaints: 68, earlier_per_100k_residents: 75.6, later_period: "2024-01-01 to 2024-12-31",
+         later_complaints: 75, later_per_100k_residents: 83.3, rate_percent_change: 10.3}
+    period: "2023-01-01 to 2024-12-31"
   arrest_ratio:
     columns: [borough, arrests, complaints, arrests_per_100_complaints]
     kinds: {borough: dimension, arrests: additive, complaints: additive, arrests_per_100_complaints: ratio}
@@ -367,6 +385,79 @@ cases:
    claims: [{t: ranking, entity: Oakwood-Richmondtown, position: 1, direction: highest,
              metric: per_100k_residents, c: r2.per_100k_residents}],
    expect: {valid: false, kinds: [invalid_claim]}}
+
+# ── measure × comparison × ranking (rates compared between periods) ─────────────────────
+# The production question that once compiled to two citywide totals. The truth check for the
+# same plan (counts, populations, rates and changes against an independent query) runs on a
+# scratch PostgreSQL in tests/test_compiled_sql_postgres.py.
+- {id: rate_change_lowest_neighborhoods, category: rate-comparison, kind: plan,
+   message: "Which five NYC neighborhoods had the lowest overall crime complaint rate per 100,000 residents in 2024? Exclude parks, cemeteries, airports, Rikers Island, and areas with fewer than 1,000 residents. For every neighborhood, show the 2024 complaint count, population, calculated rate, its 2023 rate, and the percentage change between 2023 and 2024. Rank them by the 2024 rate from lowest to highest. Do not describe any neighborhood as safe, do not add or average rates, and clearly identify missing data instead of treating it as zero. Show the supporting data and query.",
+   planner: {metric: rate_per_100k, dimensions: [neighborhood], top_n: 5,
+             time_start: "2023-01-01", time_end: "2024-12-31"},
+   expect: {route: compiled, compiled: sql, dataset: complaints, metric: rate_per_100k,
+            dimensions: [neighborhood], comparison: between_periods,
+            include_percent_change: true, ranking_period: 2024, top_n: 5, sort: asc,
+            min_population: 1000, residential_only: true, period: "2023-01-01..2024-12-31",
+            columns: [neighborhood, population, earlier_period, earlier_complaints,
+                      earlier_per_100k_residents, later_period, later_complaints,
+                      later_per_100k_residents, rate_percent_change],
+            order_by: later_per_100k_residents,
+            sql_bound: {limit: 5, population_floor: 1000},
+            sql_contains: ["pop.kind = 'residential'", "ORDER BY r.l_rate ASC NULLS LAST, r.name",
+                           "NULLIF(r.e_rate, 0)"],
+            sql_excludes: ["sum(r.", "avg("]}}
+- {id: rate_change_planner_said_percent_change, category: rate-comparison, kind: plan,
+   message: "Which five neighborhoods had the lowest crime rate per 100,000 residents in 2024, and what was the percentage change from 2023?",
+   planner: {metric: percent_change, top_n: 5, time_start: "2024-01-01", time_end: "2024-12-31"},
+   expect: {route: compiled, compiled: sql, metric: rate_per_100k, dimensions: [neighborhood],
+            comparison: between_periods, include_percent_change: true, ranking_period: 2024,
+            sort: asc, order_by: later_per_100k_residents,
+            columns: [neighborhood, population, earlier_period, earlier_complaints,
+                      earlier_per_100k_residents, later_period, later_complaints,
+                      later_per_100k_residents, rate_percent_change],
+            sql_bound: {limit: 5, population_floor: 1000}}}
+- {id: rate_change_one_borough, category: rate-comparison, kind: plan,
+   message: "How did Brooklyn's crime rate per 100,000 residents change from 2023 to 2024?",
+   planner: {places: [Brooklyn], time_start: "2023-01-01", time_end: "2024-12-31"},
+   places: {Brooklyn: borough:Brooklyn},
+   expect: {route: compiled, compiled: sql, metric: rate_per_100k, include_percent_change: true,
+            places: [Brooklyn],
+            columns: [population, earlier_period, earlier_complaints, earlier_per_100k_residents,
+                      later_period, later_complaints, later_per_100k_residents,
+                      rate_percent_change]}}
+- {id: rate_ranking_single_year_unchanged, category: rate-comparison, kind: plan,
+   message: "Which five neighborhoods had the lowest crime rate per resident in 2024?",
+   planner: {dimensions: [neighborhood], top_n: 5, time_start: "2024-01-01", time_end: "2024-12-31"},
+   expect: {route: compiled, compiled: sql, metric: rate_per_100k, comparison: none,
+            include_percent_change: false, ranking_period: null,
+            columns: [neighborhood, complaints, population, per_100k_residents],
+            order_by: per_100k_residents, sql_bound: {limit: 5, population_floor: 1000}}}
+- {id: count_change_unchanged, category: rate-comparison, kind: plan,
+   message: "By what percent did robberies change from 2023 to 2024?",
+   planner: {crime_types: [Robbery], time_start: "2023-01-01", time_end: "2024-12-31"},
+   expect: {route: compiled, compiled: sql, metric: percent_change, comparison: between_periods,
+            include_percent_change: true, crime_types: [Robbery],
+            columns: [earlier_period, earlier_complaints, later_period, later_complaints,
+                      percent_change]}}
+- {id: rate_change_answer_ok, category: rate-comparison, kind: answer, evidence: rate_change_areas,
+   answer: "Bedford-Stuyvesant had 83.3 reported complaints per 100,000 residents in 2024, up 10.3% from 75.6 in 2023. Zero Earlier Heights had 1.0 in 2024; it had no complaints in 2023, so there is no percent change.",
+   claims: [{t: rate, c: r1.later_per_100k_residents, v: 83.3, u: per_100k, d: {neighborhood: Bedford-Stuyvesant}},
+            {t: change, c: r1.rate_percent_change, v: 10.3, u: percent, d: {neighborhood: Bedford-Stuyvesant}},
+            {t: rate, c: r1.earlier_per_100k_residents, v: 75.6, u: per_100k, d: {neighborhood: Bedford-Stuyvesant}},
+            {t: rate, c: r0.later_per_100k_residents, v: 1.0, u: per_100k, d: {neighborhood: Zero Earlier Heights}}],
+   expect: {valid: true}}
+- {id: rate_change_missing_as_zero_rejected, category: rate-comparison, kind: answer, evidence: rate_change_areas,
+   answer: "Zero Earlier Heights' rate changed by 0% between 2023 and 2024.",
+   claims: [{t: change, c: r0.rate_percent_change, v: 0, u: percent, d: {neighborhood: Zero Earlier Heights}}],
+   expect: {valid: false, kinds: [invalid_claim]}}
+- {id: rate_change_averaged_rates_rejected, category: rate-comparison, kind: answer, evidence: rate_change_areas,
+   answer: "Together these neighborhoods averaged 42.2 complaints per 100,000 residents in 2024.",
+   claims: [],
+   expect: {valid: false, kinds: [unbound_number]}}
+- {id: rate_change_safe_word_rejected, category: rate-comparison, kind: answer, evidence: rate_change_areas,
+   answer: "Zero Earlier Heights is the safest neighborhood, with 1.0 complaints per 100,000 residents in 2024.",
+   claims: [{t: rate, c: r0.later_per_100k_residents, v: 1.0, u: per_100k, d: {neighborhood: Zero Earlier Heights}}],
+   expect: {valid: false, kinds: [unsupported_claim]}}
 
 # ── borough / neighborhood / precinct ───────────────────────────────────────────────────
 - {id: geo_neighborhood_times_square, category: geography, kind: plan,
