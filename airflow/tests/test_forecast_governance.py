@@ -15,7 +15,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from test_forecast_ledger import CUTOFF, DSN, NOW, model_run, pg, synthetic_daily
+from test_forecast_ledger import (
+    COMMIT_A,
+    COMMIT_B,
+    CUTOFF,
+    DSN,
+    NOW,
+    model_run,
+    pg,
+    synthetic_daily,
+)
 
 from nyc_crime_scripts.gold_ml import backend_ledger as bl
 from nyc_crime_scripts.gold_ml import backtest as bt
@@ -122,11 +131,12 @@ def test_a_target_without_any_data_is_missing_not_zero(conn):
     if not DSN:
         pytest.skip("LEDGER_TEST_PG_DSN not set")
     bl.record(conn, "precinct", preds(days=5, areas=("75",)), CUTOFF, date(2006, 1, 1), None,
-              mlflow_info(), datetime(2026, 12, 17, tzinfo=UTC))
+              mlflow_info(), datetime(2026, 12, 17, tzinfo=UTC), commit=COMMIT_A)
     through = date(2026, 12, 31)
     daily = synthetic_daily(["75"], ["Robbery"], CUTOFF - timedelta(days=420), through)
     with conn.transaction():
-        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@9", through, now=NOW)
+        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@9", through, now=NOW,
+                          commit=COMMIT_A)
     assert out["matched"] == 0 and out["missing_outcomes"] == 5
 
 
@@ -328,13 +338,13 @@ def test_only_one_models_forecast_from_the_cutoff_is_recorded(frame, match):
 
 
 def test_issued_rows_and_intervals():
-    rows = bl.issued_rows(preds(days=2), "precinct", CUTOFF, "crime_count_precinct/v5",
-                          NOW, (-1.0, 1.0))
+    rows = list(bl.issued_rows(preds(days=2), "precinct", CUTOFF, "crime_count_precinct/v5",
+                               NOW, (-1.0, 1.0)))
     r = dict(zip(ledger.ISSUED_COLUMNS, rows[0], strict=True))
     assert r["crime_target"] == "all_complaints" and r["horizon_days"] == 1
     assert r["training_data_cutoff"] == CUTOFF and r["interval_level"] == 0.8
     assert r["predicted_lower"] <= r["predicted_mean"] <= r["predicted_upper"]
-    plain = bl.issued_rows(preds(days=1), "precinct", CUTOFF, "x/v1", NOW, None)
+    plain = list(bl.issued_rows(preds(days=1), "precinct", CUTOFF, "x/v1", NOW, None))
     assert plain[0][10:13] == (None, None, None)
     assert {row[5] for row in rows} == {"precinct"}  # never a citywide row
 
@@ -348,14 +358,14 @@ def mlflow_info():
 def test_backend_forecasts_are_recorded_once_and_extend_nightly(conn):
     interval = {"q_low": -1.0, "q_high": 1.2, "model_name": "crime_count_precinct/v5"}
     first = bl.record(conn, "precinct", preds(days=3), CUTOFF, date(2006, 1, 1), interval,
-                      mlflow_info(), NOW)
+                      mlflow_info(), NOW, commit=COMMIT_A)
     assert first == {"area_type": "precinct", "model_run_id": "crime_count_precinct/v5",
                      "new_run": True, "issued_new": 6, "forecast_days": 3, "interval": True}
     again = bl.record(conn, "precinct", preds(days=3), CUTOFF, date(2006, 1, 1), interval,
-                      mlflow_info(), NOW + timedelta(days=1))
+                      mlflow_info(), NOW + timedelta(days=1), commit=COMMIT_A)
     assert again["issued_new"] == 0 and again["new_run"] is False  # nothing duplicated
     nxt = bl.record(conn, "precinct", preds(days=4), CUTOFF, date(2006, 1, 1), interval,
-                    mlflow_info(), NOW + timedelta(days=1))
+                    mlflow_info(), NOW + timedelta(days=1), commit=COMMIT_A)
     assert nxt["issued_new"] == 2  # the newly reached day, two areas
     run = conn.execute("SELECT lifecycle_state, promotion_decision, train_end, data_version, "
                        "evaluation_summary FROM forecast_model_run").fetchone()
@@ -372,7 +382,7 @@ def test_backend_forecasts_are_recorded_once_and_extend_nightly(conn):
 def test_ledger_size_budget_stops_recording(conn):
     with pytest.raises(resources.ResourceRefused, match="over its"):
         bl.record(conn, "precinct", preds(days=2), CUTOFF, date(2006, 1, 1), None,
-                  mlflow_info(), NOW, resources.Limits(max_ledger_gb=1e-9))
+                  mlflow_info(), NOW, limits=resources.Limits(max_ledger_gb=1e-9), commit=COMMIT_A)
     assert conn.execute("SELECT count(*) FROM forecast_issued").fetchone()[0] == 0
     assert resources.ledger_bytes(conn) > 0  # the empty tables and indexes are measured
 
@@ -381,7 +391,7 @@ def test_ledger_size_budget_stops_recording(conn):
 def test_another_models_interval_is_not_used(conn):
     other = {"q_low": -1.0, "q_high": 1.2, "model_name": "crime_count_precinct/v4"}
     out = bl.record(conn, "precinct", preds(days=1), CUTOFF, date(2006, 1, 1), other,
-                    mlflow_info(), NOW)
+                    mlflow_info(), NOW, commit=COMMIT_A)
     assert out["interval"] is False
     assert conn.execute("SELECT count(*) FROM forecast_issued WHERE predicted_lower IS NOT NULL"
                         ).fetchone()[0] == 0
@@ -394,7 +404,7 @@ def test_backend_and_studio_champions_are_separate(conn):
     ledger.set_lifecycle(conn, "studio_count_precinct/v1", "champion", "promoted_without_gate",
                          "test")
     bl.record(conn, "precinct", preds(days=1), CUTOFF, date(2006, 1, 1), None, mlflow_info(),
-              NOW)
+              NOW, commit=COMMIT_A)
     states = dict(conn.execute("SELECT model_run_id, lifecycle_state FROM forecast_model_run"
                                ).fetchall())
     assert states == {"studio_count_precinct/v1": "champion",
@@ -404,11 +414,12 @@ def test_backend_and_studio_champions_are_separate(conn):
 @pg
 def test_backend_totals_are_scored_against_total_complaints(conn):
     bl.record(conn, "precinct", preds(days=20, areas=("75",)), CUTOFF, date(2006, 1, 1), None,
-              mlflow_info(), datetime(2026, 12, 17, tzinfo=UTC))
+              mlflow_info(), datetime(2026, 12, 17, tzinfo=UTC), commit=COMMIT_A)
     through = date(2026, 12, 31)
     daily = synthetic_daily(["75"], ["total_count"], CUTOFF - timedelta(days=420), through)
     with conn.transaction():
-        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@9", through, now=NOW)
+        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@9", through, now=NOW,
+                          commit=COMMIT_A)
     assert out["matched"] == 20 and out["missing_outcomes"] == 0
     actual = conn.execute("SELECT DISTINCT actual_count FROM forecast_outcome WHERE "
                           "crime_target = 'all_complaints'").fetchall()
@@ -434,11 +445,11 @@ def test_v2_downgrade_keeps_the_forecast_history(conn):
     assert conn.execute("SELECT max(version) FROM forecast_ledger_schema").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM forecast_model_run").fetchone()[0] == 1
     ledger.upgrade(conn)
-    assert conn.execute("SELECT max(version) FROM forecast_ledger_schema").fetchone()[0] == 2
+    assert conn.execute("SELECT max(version) FROM forecast_ledger_schema").fetchone()[0] == 3
     ledger.downgrade(conn)
     assert conn.execute(tables).fetchone()[0] == 0
     with pytest.raises(ValueError):
-        ledger.downgrade(conn, to_version=2)
+        ledger.downgrade(conn, to_version=3)
 
 
 @pg
@@ -457,7 +468,7 @@ def test_record_issued_in_bounded_batches(conn):
 def test_backtest_is_recorded_idempotently_with_its_artifact(conn, cube, tmp_path):
     root = tmp_path / "artifacts"
     out = bt.backtest(conn, cube, CONFIG, "gold@1", str(root), LOOSE,
-                      scratch_root=str(tmp_path))
+                      scratch_root=str(tmp_path), commit=COMMIT_A)
     assert out["status"] == "completed" and out["metric_rows"] > 0
     run = conn.execute(
         "SELECT status, prediction_rows, artifact_uri, artifact_bytes, artifact_sha256, "
@@ -470,7 +481,7 @@ def test_backtest_is_recorded_idempotently_with_its_artifact(conn, cube, tmp_pat
     n_metrics = conn.execute("SELECT count(*) FROM forecast_backtest_metric").fetchone()[0]
     assert n_metrics == out["metric_rows"]
     again = bt.backtest(conn, cube, CONFIG, "gold@1", str(root), LOOSE,
-                        scratch_root=str(tmp_path))
+                        scratch_root=str(tmp_path), commit=COMMIT_A)
     assert again["status"] == "already_completed"
     assert conn.execute("SELECT count(*) FROM forecast_backtest_metric").fetchone()[0] == \
         n_metrics
@@ -483,7 +494,7 @@ def test_a_refused_backtest_is_recorded_as_refused(conn, cube, tmp_path):
     with pytest.raises(resources.ResourceRefused):
         bt.backtest(conn, cube, CONFIG, "gold@1", str(tmp_path / "a"),
                     resources.Limits(max_rss_mb=1, min_free_disk_gb=0),
-                    scratch_root=str(tmp_path))
+                    scratch_root=str(tmp_path), commit=COMMIT_A)
     status, reason = conn.execute("SELECT status, status_reason FROM forecast_backtest_run"
                                   ).fetchone()
     assert status == "refused" and "memory budget" in reason
@@ -500,7 +511,8 @@ def test_nightly_gate_report_is_honest_and_changes_nothing(conn):
     before = conn.execute("SELECT model_run_id, lifecycle_state FROM forecast_model_run "
                           "ORDER BY 1").fetchall()
     d = gate.report_for_new_run(conn, "precinct", "studio_count_precinct",
-                                "studio_count_precinct/v2", "studio_count_precinct/v1")
+                                "studio_count_precinct/v2", "studio_count_precinct/v1",
+                                commit=COMMIT_A)
     assert d.outcome == "unavailable" and d.reasons == [gate.UNAVAILABLE_REASON]
     after = conn.execute("SELECT model_run_id, lifecycle_state FROM forecast_model_run "
                          "ORDER BY 1").fetchall()
@@ -522,7 +534,7 @@ def test_studio_run_writes_a_gate_report(conn):
     for v in ("v1", "v2"):
         studio.record_to_ledger(conn, snap, "precinct",
                                 {"name": "studio_count_precinct", "version": v, "run_id": v},
-                                {}, cube, "gold@1")
+                                {}, cube, "gold@1", commit=COMMIT_A)
     reports = conn.execute("SELECT candidate, champion, outcome FROM forecast_gate_report "
                            "ORDER BY report_id").fetchall()
     assert reports == [("studio_count_precinct/v1", None, "unavailable"),
@@ -601,3 +613,247 @@ def test_backtest_dag_is_manual_and_single(monkeypatch):
     ns = _load(ROOT / "dags" / "nyc_crime_forecast_backtest_dag.py")
     assert ns["dag"].kw["schedule"] is None and ns["dag"].kw["max_active_runs"] == 1
     assert tasks["backtest"].down == ["gate_report"]
+
+
+# ── code lineage: every ledger write carries the deployed commit ───────────────────────
+
+
+@pytest.fixture
+def commit_file(tmp_path, monkeypatch):
+    path = tmp_path / "DEPLOYED_COMMIT"
+    monkeypatch.setenv(ledger.COMMIT_FILE_ENV, str(path))
+    return path
+
+
+def test_deployed_commit_is_read_from_the_deployment_file(commit_file):
+    commit_file.write_text(COMMIT_A + "\n")  # as `git rev-parse HEAD >` writes it
+    assert ledger.deployed_commit() == COMMIT_A
+
+
+def test_a_missing_deployed_commit_refuses(commit_file):
+    with pytest.raises(ledger.LineageError, match="no deployed commit"):
+        ledger.deployed_commit()
+
+
+@pytest.mark.parametrize("text", [
+    "", "unknown", "null", COMMIT_A[:7], COMMIT_A[:39], COMMIT_A + "0", COMMIT_A.upper(),
+    "g" * 40, f"{COMMIT_A}\n{COMMIT_B}", f"{COMMIT_A} dirty", "\xff" * 40])
+def test_a_malformed_deployed_commit_refuses(commit_file, text):
+    commit_file.write_bytes(text.encode("latin-1"))
+    with pytest.raises(ledger.LineageError):
+        ledger.deployed_commit()
+
+
+def test_there_is_no_fallback_to_a_checkout_or_the_environment(commit_file, monkeypatch):
+    """Inside this git repository, with commit-like variables set, a missing file still
+    refuses: the developer's own checkout is never consulted."""
+    monkeypatch.chdir(ROOT)
+    for name in ("GIT_COMMIT", "SOURCE_COMMIT", "GITHUB_SHA"):
+        monkeypatch.setenv(name, COMMIT_B)
+    with pytest.raises(ledger.LineageError):
+        ledger.deployed_commit()
+    source = (ROOT / "nyc_crime_scripts" / "gold_ml" / "ledger.py").read_text()
+    assert "subprocess" not in source and "GIT_COMMIT" not in source
+
+
+def test_the_default_file_is_in_the_bind_mounted_project_and_git_ignored(monkeypatch):
+    monkeypatch.delenv(ledger.COMMIT_FILE_ENV, raising=False)
+    # airflow/DEPLOYED_COMMIT, mounted at /opt/airflow/project/DEPLOYED_COMMIT
+    assert ledger.commit_file() == ROOT / "DEPLOYED_COMMIT"
+    gitignore = (ROOT.parent / ".gitignore").read_text().splitlines()
+    assert "airflow/DEPLOYED_COMMIT" in gitignore  # writing it never dirties the checkout
+
+
+@pytest.mark.parametrize("value", [None, "", "unknown", COMMIT_A[:12], COMMIT_A.upper()])
+def test_an_invalid_commit_is_refused_before_any_write(conn, value):
+    if not DSN:
+        pytest.skip("LEDGER_TEST_PG_DSN not set")
+    with pytest.raises(ledger.LineageError):
+        bl.record(conn, "precinct", preds(days=2), CUTOFF, date(2006, 1, 1), None,
+                  mlflow_info(), NOW, commit=value)
+    with pytest.raises(ledger.LineageError):
+        ledger.upgrade(conn)
+        ledger.record_model_run(conn, model_run(code_commit=value))
+    assert conn.execute("SELECT count(*) FROM forecast_model_run").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM forecast_issued").fetchone()[0] == 0
+
+
+@pg
+def test_the_database_refuses_a_run_without_a_commit(conn):
+    """Defence in depth: a writer that bypassed the Python check still cannot store NULL or
+    a placeholder."""
+    import psycopg
+
+    ledger.upgrade(conn)
+    for value in (None, "unknown"):
+        with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
+            conn.execute(
+                "INSERT INTO forecast_model_run (model_run_id, model_name, model_version, "
+                "area_type, feature_version, train_start, train_end, data_through, "
+                "data_version, code_commit) VALUES ('x/v1', 'x', 'v1', 'precinct', 'f', "
+                "'2024-01-01', '2026-08-01', '2026-09-30', 'g', %s)", (value,))
+    checks = {r[0] for r in conn.execute(
+        "SELECT conrelid::regclass::text FROM pg_constraint WHERE conname LIKE "
+        "'ck_%%_code_commit' AND connamespace = current_schema()::regnamespace").fetchall()}
+    assert checks == {"forecast_model_run", "forecast_backtest_run",
+                      "forecast_evaluation_run", "forecast_gate_report"}
+
+
+@pg
+def test_issued_under_a_and_evaluated_under_b_keeps_both_lineages(conn):
+    bl.record(conn, "precinct", preds(days=20, areas=("75",)), CUTOFF, date(2006, 1, 1), None,
+              mlflow_info(), datetime(2026, 12, 17, tzinfo=UTC), commit=COMMIT_A)
+    through = date(2026, 12, 31)
+    daily = synthetic_daily(["75"], ["total_count"], CUTOFF - timedelta(days=420), through)
+    with conn.transaction():
+        out = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@9", through, commit=COMMIT_B,
+                          now=NOW)
+    assert out["matched"] == 20
+    assert conn.execute("SELECT code_commit FROM forecast_evaluation_run").fetchall() == \
+        [(COMMIT_B,)]
+    # each evaluation row still leads to the model run, and its commit, that issued it
+    lineage = conn.execute(
+        "SELECT DISTINCT e.model_run_id, m.code_commit FROM forecast_evaluation e "
+        "JOIN forecast_model_run m USING (model_run_id) WHERE e.predictor = 'model'").fetchall()
+    assert lineage == [("crime_count_precinct/v5", COMMIT_A)]
+    assert conn.execute("SELECT DISTINCT code_commit FROM forecast_model_run").fetchall() == \
+        [(COMMIT_A,)]
+
+
+@pg
+def test_a_backtest_records_its_commit_and_a_new_commit_is_a_new_backtest(conn, cube,
+                                                                         tmp_path):
+    first = bt.backtest(conn, cube, CONFIG, "gold@1", str(tmp_path / "a"), LOOSE,
+                        commit=COMMIT_A, scratch_root=str(tmp_path))
+    second = bt.backtest(conn, cube, CONFIG, "gold@1", str(tmp_path / "a"), LOOSE,
+                         commit=COMMIT_B, scratch_root=str(tmp_path))
+    assert first["backtest_run_id"] != second["backtest_run_id"]
+    commits = dict(conn.execute("SELECT backtest_run_id, code_commit FROM forecast_backtest_run"
+                                ).fetchall())
+    assert commits == {first["backtest_run_id"]: COMMIT_A, second["backtest_run_id"]: COMMIT_B}
+    with pytest.raises(ledger.LineageError):
+        bt.backtest(conn, cube, CONFIG, "gold@1", str(tmp_path / "a"), LOOSE, commit=None,
+                    scratch_root=str(tmp_path))
+
+
+@pg
+def test_gate_reports_record_the_commit_that_wrote_them(conn):
+    ledger.upgrade(conn)
+    ledger.record_model_run(conn, model_run())
+    gate.report_for_new_run(conn, "precinct", "studio_count_precinct",
+                            "studio_count_precinct/v1", None, commit=COMMIT_B)
+    assert conn.execute("SELECT code_commit FROM forecast_gate_report").fetchall() == \
+        [(COMMIT_B,)]
+
+
+def test_every_ledger_entry_point_reads_the_deployed_commit_first():
+    """The Airflow entry points read the commit before any data or training work, so a
+    missing file fails fast instead of after an hour of training."""
+    files = {"backend_ledger.py": "run", "forecast_eval.py": "run", "backtest.py": "run",
+             "studio.py": "run"}
+    for name, fn in files.items():
+        tree = ast.parse((ROOT / "nyc_crime_scripts" / "gold_ml" / name).read_text())
+        func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn)
+        calls = [n for n in ast.walk(func) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute) and n.func.attr == "deployed_commit"]
+        assert calls, f"{name}:{fn} does not read the deployed commit"
+    dag = (ROOT / "dags" / "nyc_crime_forecast_backtest_dag.py").read_text()
+    assert "ledger.deployed_commit()" in dag
+
+
+# ── interrupted backtests: never left 'running' ─────────────────────────────────────────
+
+_HOLDER = """
+import sys, time, psycopg
+key, schema, dsn = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+c = psycopg.connect(dsn, autocommit=True, options=f"-c search_path={schema}")
+c.execute("SELECT pg_advisory_lock(%s)", (key,))
+c.execute("INSERT INTO forecast_backtest_run (backtest_run_id, area_type, model_name, "
+          "feature_version, code_commit, data_version, data_through, config, origins, status) "
+          "VALUES ('bt-killed', 'precinct', 'm', 'f', %s, 'g', '2026-09-30', '{}', "
+          "ARRAY['2026-06-01'::date], 'running')", (sys.argv[4],))
+print("ready", flush=True)
+time.sleep(600)
+"""
+
+
+@pg
+def test_a_killed_backtest_cannot_stay_running(conn):
+    """A backtest process holding the training lock is SIGKILLed mid-run: its run is never
+    marked while the process lives, is marked failed (not deleted) once it has died, and
+    the lock is free for the next run."""
+    import os
+    import signal
+    import subprocess
+    import time
+
+    ledger.upgrade(conn)
+    schema = conn.execute("SELECT current_schema()").fetchone()[0]
+    proc = subprocess.Popen([sys.executable, "-c", _HOLDER, str(resources.TRAINING_LOCK_KEY),
+                             schema, DSN, COMMIT_A], stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "ready"
+        with pytest.raises(resources.ResourceRefused, match="nothing was marked"):
+            bt.mark_abandoned(conn)  # alive: left alone
+        assert conn.execute("SELECT status FROM forecast_backtest_run").fetchone()[0] == \
+            "running"
+    finally:
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+    deadline = time.monotonic() + 10
+    while True:  # the server notices the closed connection almost at once
+        try:
+            marked = bt.mark_abandoned(conn)
+            break
+        except resources.ResourceRefused:
+            assert time.monotonic() < deadline, "lock still held after the process died"
+            time.sleep(0.2)
+    assert marked == 1
+    row = conn.execute("SELECT backtest_run_id, status, status_reason, finished_at IS NOT NULL "
+                       "FROM forecast_backtest_run").fetchall()
+    assert row == [("bt-killed", "failed", bt.ABANDONED_REASON, True)]
+    assert bt.mark_abandoned(conn) == 0  # idempotent
+
+
+@pg
+def test_sigterm_marks_the_backtest_failed(conn, cube, tmp_path, monkeypatch):
+    def interrupted(*a, **k):
+        raise bt.Terminated("terminated by signal 15")
+
+    monkeypatch.setattr(bt, "run_backtest", interrupted)
+    with pytest.raises(bt.Terminated):
+        bt.backtest(conn, cube, CONFIG, "gold@1", str(tmp_path / "a"), LOOSE,
+                    commit=COMMIT_A, scratch_root=str(tmp_path))
+    assert conn.execute("SELECT status, status_reason FROM forecast_backtest_run").fetchone() \
+        == ("failed", "terminated by signal 15")
+    assert [p.name for p in tmp_path.iterdir()] == []  # scratch removed on the way out
+
+
+@pg
+def test_the_next_backtest_marks_an_abandoned_run(conn, cube, tmp_path):
+    ledger.upgrade(conn)
+    conn.execute(
+        "INSERT INTO forecast_backtest_run (backtest_run_id, area_type, model_name, "
+        "feature_version, code_commit, data_version, data_through, config, origins, status) "
+        "VALUES ('bt-old', 'precinct', 'm', 'f', %s, 'g', '2026-09-30', '{}', "
+        "ARRAY['2026-06-01'::date], 'running')", (COMMIT_A,))
+    bt.backtest(conn, cube, CONFIG, "gold@1", str(tmp_path / "a"), LOOSE, commit=COMMIT_A,
+                scratch_root=str(tmp_path))
+    assert conn.execute("SELECT status, status_reason FROM forecast_backtest_run WHERE "
+                        "backtest_run_id = 'bt-old'").fetchone() == \
+        ("failed", bt.ABANDONED_REASON)
+
+
+def test_sigterm_handler_raises_terminated():
+    import os
+    import signal
+
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        bt.install_signal_handlers()
+        with pytest.raises(bt.Terminated, match="signal 15"):
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(100):  # delivered at the next bytecode boundary
+                pass
+    finally:
+        signal.signal(signal.SIGTERM, previous)

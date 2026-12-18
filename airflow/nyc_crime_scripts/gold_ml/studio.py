@@ -444,7 +444,8 @@ def log_to_mlflow(area_type: str, models: dict, metrics: dict, horizon: int) -> 
 
 
 def record_to_ledger(conn, rows: pd.DataFrame, area_type: str, model: dict, metrics: dict,
-                     cube: Cube, data_version: str) -> dict:
+                     cube: Cube, data_version: str, commit: str,
+                     stats: dict | None = None) -> dict:
     """Lineage and the issued forecasts (gold_ml.ledger). Every studio run is served today, so
     it is recorded as the champion with that decision stated; the previous champion is
     retired. A report-only gate report (gold_ml.gate) is stored for each new run: it never
@@ -452,12 +453,13 @@ def record_to_ledger(conn, rows: pd.DataFrame, area_type: str, model: dict, metr
     replaced."""
     from nyc_crime_scripts.gold_ml import gate, ledger
 
+    commit = ledger.valid_commit(commit)  # refuses before anything is written
     ledger.upgrade(conn)
     run_id = f"{model['name']}/{model['version']}"
     holdout_start = cube.dates[cube.last - HOLDOUT_DAYS + 1].date()
     inserted = ledger.record_model_run(conn, ledger.ModelRun(
         model_run_id=run_id, model_name=model["name"], model_version=model["version"],
-        mlflow_run_id=model.get("run_id"), area_type=area_type, code_commit=ledger.code_commit(),
+        mlflow_run_id=model.get("run_id"), area_type=area_type, code_commit=commit,
         feature_version=ledger.feature_version(FEATURES, PARAMS),
         train_start=cube.dates[0].date(), train_end=holdout_start - timedelta(days=1),
         data_through=cube.dates[-1].date(), data_version=data_version,
@@ -465,13 +467,14 @@ def record_to_ledger(conn, rows: pd.DataFrame, area_type: str, model: dict, metr
         evaluation_summary={k: v for k, v in metrics.items() if isinstance(v, int | float)}))
     if inserted:
         previous = gate.current_champion(conn, model["name"], excluding=run_id)
-        gate.report_for_new_run(conn, area_type, model["name"], run_id, previous)
+        gate.report_for_new_run(conn, area_type, model["name"], run_id, previous, commit)
         ledger.set_lifecycle(conn, run_id, "champion", "promoted_without_gate",
                              "every studio run is served until champion/challenger gates exist")
     from nyc_crime_scripts.gold_ml import resources
 
     resources.check_ledger_size(conn, resources.Limits.from_env())
-    issued = ledger.record_issued(conn, ledger.issued_rows(rows, run_id, datetime.now(UTC)))
+    issued = ledger.record_issued(conn, ledger.issued_rows(rows, run_id, datetime.now(UTC)),
+                                  stats=stats)
     return {"model_run_id": run_id, "new_run": inserted, "issued_new": issued}
 
 
@@ -493,6 +496,17 @@ def run(area_type: str, use_mlflow: bool = True) -> dict:
     from nyc_crime_scripts.config import settings
 
     s = settings()
+    # The commit is read before training, so the forecast records the code that produced it.
+    # A missing or invalid one does not stop the forecast being served; it refuses only the
+    # ledger write, at the end, which fails the task.
+    commit, lineage_error = None, None
+    if use_mlflow:
+        from nyc_crime_scripts.gold_ml import ledger
+
+        try:
+            commit = ledger.deployed_commit()
+        except ledger.LineageError as e:
+            lineage_error = e
     collections = load_boundaries(full=False)
     names = {r["area_id"]: r["name"] for r in area_rows(collections)[area_type]}
     areas = sorted(names)
@@ -528,9 +542,11 @@ def run(area_type: str, use_mlflow: bool = True) -> dict:
     if use_mlflow:
         import psycopg
 
+        if lineage_error:
+            raise lineage_error
         with psycopg.connect(s.pg_conninfo(s.pg_analytics_db)) as conn, conn.transaction():
             lineage = record_to_ledger(conn, rows, area_type, model, metrics, cube,
-                                       data_version())
+                                       data_version(), commit)
     log.info("%s: wrote %d rows for %s..%s", area_type, written, rows["target_date"].min(),
              rows["target_date"].max())
     return {"area_type": area_type, "rows": written, "process_date": str(process_date),

@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import json
 import logging
+import signal
 import tempfile
 import time
 from dataclasses import asdict, dataclass
@@ -185,7 +186,7 @@ def run_backtest(cube: studio.Cube, config: BacktestConfig, limits: resources.Li
 
 
 def backtest_run_id(config: BacktestConfig, data_version: str, feature_version: str,
-                    code_commit: str | None) -> str:
+                    code_commit: str) -> str:
     blob = json.dumps({"config": asdict(config), "data_version": data_version,
                        "feature_version": feature_version, "code_commit": code_commit},
                       sort_keys=True)
@@ -239,7 +240,8 @@ def existing(conn, run_id: str) -> str | None:
 
 
 def start_run(conn, run_id: str, config: BacktestConfig, data_version: str,
-              data_through: date, feature_version: str, origins: list[date]) -> None:
+              data_through: date, feature_version: str, origins: list[date],
+              commit: str) -> None:
     conn.execute(
         "INSERT INTO forecast_backtest_run (backtest_run_id, area_type, model_name, "
         "feature_version, code_commit, data_version, data_through, config, origins, status) "
@@ -247,8 +249,7 @@ def start_run(conn, run_id: str, config: BacktestConfig, data_version: str,
         "ON CONFLICT (backtest_run_id) DO UPDATE SET status = 'running', status_reason = NULL, "
         "started_at = now(), finished_at = NULL",
         (run_id, config.area_type, f"studio_count_{config.area_type}", feature_version,
-         ledger.code_commit(), data_version, data_through, json.dumps(asdict(config)),
-         origins))
+         commit, data_version, data_through, json.dumps(asdict(config)), origins))
     conn.execute("DELETE FROM forecast_backtest_metric WHERE backtest_run_id = %s", (run_id,))
 
 
@@ -273,18 +274,74 @@ def fail_run(conn, run_id: str, status: str, reason: str) -> None:
                  "finished_at = now() WHERE backtest_run_id = %s", (status, reason[:500], run_id))
 
 
+# ── interrupted runs ────────────────────────────────────────────────────────────────────
+#
+# A backtest is 'running' only while its process holds the training lock (run() takes it
+# before start_run and keeps it to the end). The lock is a PostgreSQL session lock, released
+# when the process's connection closes, so also on SIGKILL or a container stop. Hence:
+#   * SIGTERM (timeout, docker stop, Airflow) raises Terminated and the run is marked failed;
+#   * anything harder (SIGKILL, OOM kill) leaves 'running' with no lock held, and the next
+#     backtest, or `--mark-abandoned`, marks it failed. Nothing is deleted.
+
+ABANDONED_REASON = "abandoned: its process ended without finishing (training lock was free)"
+
+
+class Terminated(BaseException):
+    """SIGTERM, raised as an exception so the run is marked failed on the way out."""
+
+
+def _terminate(signum, frame):
+    raise Terminated(f"terminated by signal {signum}")
+
+
+def install_signal_handlers() -> None:
+    signal.signal(signal.SIGTERM, _terminate)
+
+
+def mark_abandoned(conn, lock_held: bool = False) -> int:
+    """Marks backtests left 'running' by a process that has ended as failed, keeping their
+    rows. Only when no training process is alive: with lock_held the caller holds the
+    training lock (run()); otherwise it is taken for this transaction, or ResourceRefused."""
+    with conn.transaction():
+        if not lock_held and not conn.execute(
+                "SELECT pg_try_advisory_xact_lock(%s)",
+                (resources.TRAINING_LOCK_KEY,)).fetchone()[0]:
+            raise resources.ResourceRefused(
+                "a training or backtest process is running: nothing was marked")
+        return conn.execute(
+            "UPDATE forecast_backtest_run SET status = 'failed', status_reason = %s, "
+            "finished_at = now() WHERE status = 'running'", (ABANDONED_REASON,)).rowcount
+
+
+def _mark_failed(conn, run_id: str, reason: str) -> None:
+    """Best effort on the way out; if it cannot be written the run stays 'running' without
+    a lock, and mark_abandoned finds it."""
+    try:
+        conn.rollback()
+        fail_run(conn, run_id, "failed", reason)
+        conn.commit()
+    except Exception:  # noqa: BLE001 - never mask the original error
+        log.warning("could not mark backtest %s failed; the next run marks it abandoned",
+                    run_id)
+
+
 def backtest(conn, cube: studio.Cube, config: BacktestConfig, data_version: str,
-             artifact_root: str, limits: resources.Limits, scratch_root: str | None = None
-             ) -> dict:
-    """Runs (or finds) one backtest and records it. The caller holds the training lock."""
+             artifact_root: str, limits: resources.Limits, commit: str,
+             scratch_root: str | None = None) -> dict:
+    """Runs (or finds) one backtest and records it, with the commit of the code that ran it.
+    The caller holds the training lock."""
+    commit = ledger.valid_commit(commit)
     ledger.upgrade(conn)
+    if abandoned := mark_abandoned(conn, lock_held=True):
+        log.warning("marked %d abandoned backtest run(s) failed", abandoned)
+    conn.commit()
     resources.set_statement_timeout(conn, limits)
     fv = ledger.feature_version(studio.FEATURES, studio.PARAMS)
-    run_id = backtest_run_id(config, data_version, fv, ledger.code_commit())
+    run_id = backtest_run_id(config, data_version, fv, commit)
     if existing(conn, run_id) == "completed":
         return {"backtest_run_id": run_id, "status": "already_completed"}
     origins = [cube.dates[i].date() for i in origin_indices(cube, config)]
-    start_run(conn, run_id, config, data_version, cube.dates[-1].date(), fv, origins)
+    start_run(conn, run_id, config, data_version, cube.dates[-1].date(), fv, origins, commit)
     conn.commit()
     with tempfile.TemporaryDirectory(prefix="nyc-backtest-", dir=scratch_root) as tmp:
         scratch = Path(tmp)
@@ -300,9 +357,9 @@ def backtest(conn, cube: studio.Cube, config: BacktestConfig, data_version: str,
             fail_run(conn, run_id, "refused", str(e))
             conn.commit()
             raise
-        except Exception as e:
-            fail_run(conn, run_id, "failed", type(e).__name__)
-            conn.commit()
+        except BaseException as e:  # also SIGTERM (Terminated) and Airflow's task kill
+            _mark_failed(conn, run_id, str(e) if isinstance(e, Terminated)
+                         else type(e).__name__)
             raise
     finish_run(conn, run_id, rows, measured)
     conn.commit()
@@ -328,6 +385,7 @@ def run(area_type: str, origins: int = 3, max_horizon: int = 91, include_glm: bo
 
     config = BacktestConfig(area_type=area_type, origins=origins, max_horizon=max_horizon,
                             include_glm=include_glm)
+    commit = ledger.deployed_commit()  # before any work: no commit, no backtest
     limits = resources.Limits.from_env()
     s = settings()
     root = os.environ.get("FORECAST_ARTIFACT_ROOT", f"s3://{s.minio_bucket}/forecast-backtests")
@@ -341,7 +399,7 @@ def run(area_type: str, origins: int = 3, max_horizon: int = 91, include_glm: bo
             end - timedelta(days=config.history_days()))], areas, end, config.history_days())
         del raw
         with psycopg.connect(conninfo) as conn:
-            return backtest(conn, cube, config, studio.data_version(), root, limits)
+            return backtest(conn, cube, config, studio.data_version(), root, limits, commit)
 
 
 def main() -> None:
@@ -351,7 +409,20 @@ def main() -> None:
     p.add_argument("--origins", type=int, default=3)
     p.add_argument("--max-horizon", type=int, default=91)
     p.add_argument("--include-glm", action="store_true")
+    p.add_argument("--mark-abandoned", action="store_true",
+                   help="only mark runs left 'running' by an ended process as failed (refused "
+                        "while any training or backtest process is running)")
     a = p.parse_args()
+    if a.mark_abandoned:
+        import psycopg
+
+        from nyc_crime_scripts.config import settings
+
+        s = settings()
+        with psycopg.connect(s.pg_conninfo(s.pg_analytics_db)) as conn:
+            print(json.dumps({"marked_failed": mark_abandoned(conn)}))
+        return
+    install_signal_handlers()
     print(json.dumps(run(a.area_type, a.origins, a.max_horizon, a.include_glm), default=str))
 
 

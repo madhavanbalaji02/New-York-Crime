@@ -297,10 +297,14 @@ def _latest_outcomes(conn, area_type: str, finalized: date, since: date) -> dict
 
 
 def evaluate(conn, area_type: str, daily: pd.DataFrame, known_areas: set[str],
-             data_version: str, data_through: date, now: datetime | None = None) -> dict:
-    """One evaluation of `area_type` against one data version (idempotent)."""
+             data_version: str, data_through: date, commit: str,
+             now: datetime | None = None) -> dict:
+    """One evaluation of `area_type` against one data version (idempotent). `commit` is the
+    evaluator's own code commit, stored on the evaluation run; each evaluation row keeps the
+    model run (and through it the commit) that issued the forecast."""
     from nyc_crime_scripts.gold_ml import ledger
 
+    commit = ledger.valid_commit(commit)
     now = now or datetime.now(UTC)
     today = now.date()
     ledger.upgrade(conn)
@@ -364,10 +368,10 @@ def evaluate(conn, area_type: str, daily: pd.DataFrame, known_areas: set[str],
     run_id = conn.execute(
         "INSERT INTO forecast_evaluation_run (geography_type, outcome_data_version, data_through, "
         "finalized_through, matched, unmatched_forecasts, unforecast_outcomes, stale_forecast, "
-        "latest_issued_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "latest_issued_at, code_commit) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
         "RETURNING evaluation_run_id",
         (area_type, data_version, data_through, finalized, len(matched), missing, unforecast,
-         stale, latest[0])).fetchone()[0]
+         stale, latest[0], commit)).fetchone()[0]
     cols = ["model_run_id", "predictor", "crime_target", "geography_id", "horizon_bucket",
             "time_bucket", "period_start", "period_end", "n", "actual_total", "predicted_total",
             "mae", "wape", "rmse", "poisson_deviance", "bias", "interval_coverage", "interval_n",
@@ -399,10 +403,12 @@ def run(area_type: str) -> dict:
 
     from nyc_crime_scripts.boundaries import area_rows, load_boundaries
     from nyc_crime_scripts.config import settings
+    from nyc_crime_scripts.gold_ml import ledger
     from nyc_crime_scripts.gold_ml.studio import load_daily, series_frame
     from nyc_crime_scripts.lakehouse import catalog
 
     s = settings()
+    commit = ledger.deployed_commit()  # before reading anything: no commit, no evaluation
     known = {r["area_id"] for r in area_rows(load_boundaries(full=False))[area_type]}
     version = data_version_of(catalog().load_table("gold.daily_area_counts"))
     raw = load_daily(area_type, date.today() - timedelta(days=900))
@@ -411,7 +417,7 @@ def run(area_type: str) -> dict:
     data_through = raw["date"].max().date()
     daily = series_frame(raw)
     with psycopg.connect(s.pg_conninfo(s.pg_analytics_db)) as conn, conn.transaction():
-        return evaluate(conn, area_type, daily, known, version, data_through)
+        return evaluate(conn, area_type, daily, known, version, data_through, commit)
 
 
 def main() -> None:
