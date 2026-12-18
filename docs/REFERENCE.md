@@ -115,7 +115,8 @@ or `config.py`), pointed at the databases the stack publishes on localhost.
 ## Tests and linting
 
 ```bash
-cd airflow  && uv run ruff check . && uv run pytest -q    # Spark tests need NYC_TEST_SPARK_JARS
+cd airflow  && uv run ruff check . && uv run pytest -q    # Spark tests need NYC_TEST_SPARK_JARS,
+            # the forecast ledger tests LEDGER_TEST_PG_DSN (a scratch PostgreSQL)
 cd backend  && uv run ruff check . && uv run black --check . && uv run pytest -q
 cd rag      && uv run ruff check src tests loadtest && uv run pytest -q
 cd rag      && uv run python -m nyc_crime_rag.evals.offline    # 196 deterministic cases, no model
@@ -175,6 +176,9 @@ Plus:
 - NYC GeoSearch (Planning Labs) for the address lookup
 - NYPD CompStat weekly reports (PDFs on nyc.gov, citywide, patrol borough and precinct),
   read with pypdf; each report is rejected unless its seven major crimes sum to its total
+
+Forecasts are kept, with the model that issued them, and scored against the actual counts
+once NYPD publishes them: see [FORECAST_LEDGER.md](FORECAST_LEDGER.md).
 
 Counts are reported complaints, not all crime. Rates divide by residents, not visitors, so
 commercial areas such as Midtown still rank high; areas with almost no residents (parks,

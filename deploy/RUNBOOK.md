@@ -175,6 +175,14 @@ docker run --rm nyc-crime-backend-training:latest \
   python -c "import mlflow, lightgbm, sklearn, pyarrow; print('training image ok')"
 docker exec nyc_crime_airflow_scheduler printenv BACKEND_IMAGE   # nyc-crime-backend-training:latest
 
+# Forecast ledger (the release that adds it): the new DAG parses; the schema appears at the
+# first gold_ml or evaluation run (or apply it now: it is additive and idempotent)
+docker exec nyc_crime_airflow_scheduler airflow dags list-import-errors        # none
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger upgrade
+# after the next nyc_crime_gold_ml run: one champion per area type, issued rows > 0
+#   SELECT area_type, lifecycle_state, count(*) FROM forecast_model_run GROUP BY 1, 2;
+#   SELECT geography_type, count(*) FROM forecast_issued GROUP BY 1;
+
 # The chat's database role cannot write (prints no credentials; exit 1 = stop and roll back)
 docker exec -i nyc_crime_rag python - < rag/scripts/verify_readonly.py
 
@@ -284,7 +292,21 @@ with step 4's public requests); then the Worker may stay.
 
 The checkout is now on a detached HEAD. Return to `main` (step 2) before the next rollout.
 
-Data is never part of a code rollback; this release changes no schema. Only if data is
+**Forecast ledger (from the release that adds it).** The ledger tables in
+`nyc_crime_analytics` are additive. The previous code ignores them, so a code rollback leaves
+them in place, and that is the recommended state: they hold forecast history that cannot be
+recreated. Pause `nyc_crime_forecast_evaluation` in the Airflow UI if the rollback goes past
+that release. Drop the tables only if they themselves are the problem. That deletes the
+history and needs explicit approval:
+
+```bash
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger status
+# only with approval; irreversible:
+docker exec nyc_crime_airflow_scheduler python -m nyc_crime_scripts.gold_ml.ledger downgrade --confirm-drop
+```
+
+Data is never part of a code rollback; apart from the additive forecast ledger, no release
+changes a schema. Only if data is
 damaged, which this release cannot cause:
 
 1. Roll back the VM to the snapshot: `ssh root@<proxmox-host> "qm rollback 101 pre-deploy-<date>"`.
