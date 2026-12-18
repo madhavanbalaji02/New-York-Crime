@@ -30,10 +30,13 @@ FORECAST_CRIME_TYPES = (
     "Public Order Offenses", "Dangerous Weapons",
 )
 FORECAST_CATEGORIES = ("Violent", "Property", "Drug", "Weapons")
-# Crime types without a forecast of their own whose complaints a category forecast counts
-# (taxonomy.py's category of each type). Said to the user; never substituted silently.
+# Catalog crime types without a forecast of their own, by what taxonomy.py says about them
+# (tests derive both from the taxonomy). Said to the user; never substituted silently.
+# - counted in a category rollup (ROLLUPS: violent / property / drug / weapon counts):
 COUNTED_IN = {"Murder": "Violent", "Kidnapping": "Violent", "Arson": "Property",
               "Fraud": "Property", "Forgery": "Property", "Criminal Trespass": "Property"}
+# - in a category that has no rollup forecast (only in all reported complaints):
+IN_NO_CATEGORY_FORECAST = {"Rape": "Sex offense", "Sex Crimes": "Sex offense"}
 AREA_TYPES = ("borough", "precinct", "council_district", "neighborhood")
 DEFAULT_DAYS = 7
 MAX_HORIZON_DAYS = 150  # studio.py MAX_HORIZON: days past the latest NYPD data
@@ -70,6 +73,8 @@ _ALL_CRIMES = re.compile(
     r"overall|every\s+crime|any\s+crime|todos\s+los\s+delitos|total\s+de\s+delitos)\b",
     re.IGNORECASE)
 # Category words ("drugs" and "weapons" stay the crime types, as everywhere else).
+# Spanish crime type words the shared vocabulary lacks.
+_ES_TYPE_WORDS = {"drogas": "Dangerous Drugs", "armas": "Dangerous Weapons"}
 _CATEGORY_WORDS = {"violent": "Violent", "violence": "Violent", "violentos": "Violent",
                    "violentas": "Violent", "property": "Property", "propiedad": "Property"}
 # Words a slot-only reply may contain besides the slots themselves.
@@ -82,12 +87,13 @@ _FILLER = {
     "por", "favor", "sobre", "qué", "que", "tal", "modelo", "delitos", "delito",
 }
 _TYPE_WORDS = {w for t in (*resolve.CRIME_TYPES, *FORECAST_CRIME_TYPES)
-               for w in resolve._key(t).split()} | set(_CATEGORY_WORDS) | {
-    "crimes", "category", "categories", "rollup"}
+               for w in resolve._key(t).split()} | set(_CATEGORY_WORDS) | set(_ES_TYPE_WORDS) | {
+    "crimes", "category", "categories", "rollup", "categoría", "categoria",
+    "categorías"}
 # A reply naming one of these is a new question, not a slot: the planner reads it.
 _NOT_A_SLOT = re.compile(
     r"\b(how\s+many|how\s+much|why|when|where|which|who|last|past|previous|ago|since|"
-    r"between|compare|compared|versus|vs|rate|per|ranking|rank|safest|dangerous|"
+    r"between|compare|compared|versus|vs|rate|per|ranking|rank|safest|dangerous(?!\s+(drugs?|weapons?))|"
     r"cu[aá]ntos?|por\s+qu[eé]|d[oó]nde|cu[aá]ndo)\b|\b(19|20)\d{2}\b", re.IGNORECASE)
 _SPANISH = re.compile(
     r"[¿¡ñáéíóú]|\b(pron[oó]stico|predicci[oó]n|asesinatos?|homicidios?|robos?|delitos?|"
@@ -177,10 +183,33 @@ def types_in(message: str) -> list[str]:
     """Crime types and categories a short reply names (catalog names)."""
     found = list(resolve.crime_types_in_text(message))
     for word in re.findall(r"[a-záéíóúñ]+", message.lower()):
-        cat = _CATEGORY_WORDS.get(word)
+        cat = _CATEGORY_WORDS.get(word) or _ES_TYPE_WORDS.get(word)
         if cat and cat not in found:
             found.append(cat)
-    return found
+    return category_override(message, found)
+
+
+# "the drug category", "weapons rollup", "categoría de drogas": the rollup, not the crime type
+# ("drugs" alone and "dangerous drugs" stay the Dangerous Drugs crime type).
+_NAMED_CATEGORY = [
+    (re.compile(r"\bdrugs?\s+(category|categories|rollup)\b|\bcategor(y|ies|[ií]a)\s+"
+                r"(of\s+|de\s+)?(drugs?|drogas)\b", re.IGNORECASE), "Drug", "Dangerous Drugs"),
+    (re.compile(r"\bweapons?\s+(category|categories|rollup)\b|\bcategor(y|ies|[ií]a)\s+"
+                r"(of\s+|de\s+)?(weapons?|armas)\b", re.IGNORECASE), "Weapons",
+     "Dangerous Weapons"),
+]
+
+
+def category_override(message: str, types: list[str]) -> list[str]:
+    """Types with a named category ("drug category") read as that rollup."""
+    out = list(types)
+    for rx, category, crime_type in _NAMED_CATEGORY:
+        if rx.search(message):
+            if not re.search(rf"\b{crime_type}\b", message, re.IGNORECASE):
+                out = [t for t in out if t != crime_type]
+            if category not in out:
+                out.append(category)
+    return out
 
 
 # ── a short reply that only fills slots ─────────────────────────────────────────────────
@@ -306,6 +335,8 @@ class Gate:
     reason: str | None = None
     missing: list[str] = field(default_factory=list)
     reply: str | None = None
+    # resolved by a default and said to the user (not missing): ["period"]
+    defaulted: list[str] = field(default_factory=list)
 
 
 def _list(items: list[str], es: bool) -> str:
@@ -358,22 +389,28 @@ def gate(slots: dict, es: bool = False) -> Gate:
     places = slots.get("places") or []
     has_area = bool(places) or bool(slots.get("citywide"))
     window = _window_text(slots, es)
+    defaulted = ["period"] if slots.get("period_defaulted") else []
     if slots.get("ambiguous"):
         amb = slots["ambiguous"]
         q = (f'"{amb["name"]}" coincide con varias zonas: {_list(amb["options"], True)}. '
              "¿Cuál quieres?" if es else
              f'"{amb["name"]}" matches several areas: {_list(amb["options"], False)}. '
              "Which one do you mean?")
-        return Gate(False, MISSING_SLOT, ["area"], q)
+        return Gate(False, MISSING_SLOT, ["area"], q, defaulted)
     bad_geo = [p.get("mentioned") or p["primary"]["name"] for p in places
                if (p.get("primary") or {}).get("area_type") not in AREA_TYPES]
     if rejected:
         missing = ["crime_type"] + ([] if has_area else ["area"])
-        counted = [t for t in rejected if t in COUNTED_IN]
-        within = "; ".join(f"{t} complaints are counted in the {COUNTED_IN[t]} category"
-                           for t in counted)
-        within_es = "; ".join(f"las denuncias de {t} se cuentan en la categoría {COUNTED_IN[t]}"
-                              for t in counted)
+        notes = [f"{t} complaints are counted in the {COUNTED_IN[t]} category" if t in COUNTED_IN
+                 else f"{t} complaints are in no category forecast, only in all reported "
+                      "complaints" for t in rejected
+                 if t in COUNTED_IN or t in IN_NO_CATEGORY_FORECAST]
+        notes_es = [f"las denuncias de {t} se cuentan en la categoría {COUNTED_IN[t]}"
+                    if t in COUNTED_IN else f"las denuncias de {t} no están en ninguna "
+                    "categoría pronosticada, solo en el total de denuncias" for t in rejected
+                    if t in COUNTED_IN or t in IN_NO_CATEGORY_FORECAST]
+        counted = bool(notes)
+        within, within_es = "; ".join(notes), "; ".join(notes_es)
         if es:
             head = (f"No hay un pronóstico propio para {_list(rejected, True)}"
                     + (f" ({within_es})" if counted else "") + ". " + _targets_text(True))
@@ -384,19 +421,19 @@ def gate(slots: dict, es: bool = False) -> Gate:
             ask = ("Which of these should I forecast" + ("" if has_area else ", and for which "
                    "area (a borough, precinct, council district, neighborhood, or citywide)")
                    + "?")
-        return Gate(False, UNSUPPORTED_CRIME_TYPE, missing, f"{head} {ask} {window}")
+        return Gate(False, UNSUPPORTED_CRIME_TYPE, missing, f"{head} {ask} {window}", defaulted)
     if bad_geo:
         q = (f"No tengo pronósticos para {_list(bad_geo, True)}. {AREA_QUESTION_ES}" if es else
              f"Forecasts aren't available for {_list(bad_geo, False)}: they cover boroughs, NYPD "
              f"precincts, council districts, neighborhoods and the whole city. {AREA_QUESTION}")
-        return Gate(False, UNSUPPORTED_GEOGRAPHY, ["area"], f"{q} {window}")
+        return Gate(False, UNSUPPORTED_GEOGRAPHY, ["area"], f"{q} {window}", defaulted)
     if not has_area:
-        missing = ["area"] + (["period"] if slots.get("period_defaulted") else [])
+        # A defaulted window is resolved (and disclosed), not missing: only the area is.
         target = _target_label(slots, es)
         q = (f"Puedo pronosticar denuncias de {target}. {AREA_QUESTION_ES} {window}" if es else
              f"I can forecast reported complaints for {target}. {AREA_QUESTION} {window}")
-        return Gate(False, MISSING_SLOT, missing, q)
-    return Gate(True)
+        return Gate(False, MISSING_SLOT, ["area"], q, defaulted)
+    return Gate(True, defaulted=defaulted)
 
 
 # ── coverage: why a window has no forecast rows ───────────────────────────────────────

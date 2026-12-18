@@ -350,6 +350,7 @@ async def run_conversation(case: dict) -> tuple[list[str], dict]:
                 "reason": ((out.get("description") or {}).get("reason")
                            or (slots.get("reason") if out.get("outcome") == "clarify" else None)),
                 "missing": slots.get("missing") or [],
+                "defaulted": slots.get("defaulted") or [],
                 "crime_types": plan.get("crime_types"),
                 "places": [p["primary"]["name"] for p in out.get("places") or []],
                 "period": (f"{plan.get('time_start')}..{plan.get('time_end')}"
@@ -362,7 +363,8 @@ async def run_conversation(case: dict) -> tuple[list[str], dict]:
                 "text": out.get("answer") or "",
             }
     exp = case.get("expect", {})
-    for key in ("route", "outcome", "reason", "missing", "crime_types", "places", "period",
+    for key in ("route", "outcome", "reason", "missing", "defaulted", "crime_types", "places",
+                "period",
                 "queried", "planner_calls", "answer_calls", "zero_row"):
         if key in exp and observed.get(key) != exp[key]:
             failures.append(f"{key}: expected {exp[key]!r}, got {observed.get(key)!r}")

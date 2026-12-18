@@ -276,6 +276,9 @@ def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict
     plan = dict(planned)
     if not clarification:
         plan["clarification"] = None  # the gate asks for missing slots, with fixed text
+    if plan.get("crime_types"):
+        # "the drug category" is the Drug rollup even when the planner said Dangerous Drugs
+        plan["crime_types"] = forecast_slots.category_override(message, plan["crime_types"])
     note = None
     window = forecast_slots.forward_window(message, today)
     if window:
@@ -468,7 +471,8 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
     if plan.get("clarification"):  # privacy, an unknown crime type, an ambiguous name
         if resolve.privacy_request(state["message"]):
             return plan, {"forecast_slots": {}}  # nothing of a privacy request is kept
-        slots |= {"status": "pending", "missing": [], "reason": "clarification"}
+        slots |= {"status": "pending", "missing": [], "defaulted": [],
+                  "reason": "clarification"}
         return plan, {"forecast_slots": slots}
     if unresolved:
         slots["places"] = places + [{"mentioned": u, "primary": {"area_type": "unknown",
@@ -477,9 +481,11 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
     g = forecast_slots.gate(slots, es)
     slots["places"] = places
     if g.ready:
-        slots |= {"status": "complete", "missing": [], "reason": None}
+        slots |= {"status": "complete", "missing": [], "defaulted": g.defaulted, "reason": None}
         return plan, {"forecast_slots": slots}
-    slots |= {"status": "pending", "missing": g.missing, "reason": g.reason}
+    # missing: still needed from the user; defaulted: resolved by a default and disclosed
+    slots |= {"status": "pending", "missing": g.missing, "defaulted": g.defaulted,
+              "reason": g.reason}
     if g.reason == forecast_slots.UNSUPPORTED_CRIME_TYPE:
         # Remember what was refused; the slot stays open until a supported target is named.
         slots["rejected_types"] = list(dict.fromkeys(

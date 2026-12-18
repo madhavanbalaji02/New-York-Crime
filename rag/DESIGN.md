@@ -263,10 +263,15 @@ caveat; a timeout or an unavailable graph falls back to SQL.
 A forecast needs three slots: a **target** (one of the 12 crime types the studio models
 forecast, the Violent / Property / Drug / Weapons rollups, or all reported complaints), an
 **area** (borough, precinct, council district, neighborhood, or explicitly citywide) and a
-**window** (named, or the next 7 days from today in New York, which is stored as defaulted and
-said to the user). The route node's gate checks them before anything runs: a missing area, an
-unsupported target (Murder, Rape, ...: listed with the supported ones, and the category that
-counts it, e.g. Murder → Violent, is named but never substituted), an unknown or ambiguous area
+**window** (named, or the next 7 days from today in New York). A defaulted window is resolved,
+not missing: the stored state keeps `missing` (what the user must still give, e.g. `["area"]`)
+apart from `defaulted` (`["period"]`, filled by the default), and `period_defaulted` makes the
+question and the answer's evidence state the dates used. The route node's gate checks them before anything runs: a missing area, an
+unsupported target (listed with the supported ones; never substituted). How the taxonomy
+files it is said: Murder and Kidnapping are counted in Violent, Arson, Fraud, Forgery and
+Criminal Trespass in Property; Rape and Sex Crimes are sex offenses, which have no category
+forecast (only all reported complaints count them). "The drug / weapons category" selects the
+Drug / Weapons rollup; "drugs", "Dangerous Drugs" and "Dangerous Weapons" stay crime types, an unknown or ambiguous area
 → a fixed question, **no model call and no forecast query**. The partly filled request is
 stored as structured state (`State.forecast_slots`: plan, resolved places, citywide flag,
 refused targets, missing slots, reason, language). A short reply ("murder", "Brooklyn", "next

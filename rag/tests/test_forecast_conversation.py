@@ -210,7 +210,9 @@ async def test_the_first_question_alone_never_runs_an_empty_query(chat):
 async def test_01_initial_question_asks_for_the_area(chat):
     await chat.say(*ROBBERY)
     asked_without_cost(chat)
-    assert chat.slots["missing"] == ["area", "period"]
+    # the default window is resolved and disclosed, not missing
+    assert chat.slots["missing"] == ["area"] and chat.slots["defaulted"] == ["period"]
+    assert chat.slots["period_defaulted"] is True
     text = chat.out["answer"]
     assert text.startswith("I can forecast reported complaints for Robbery.")
     assert "Which area should I use" in text
@@ -229,7 +231,9 @@ async def test_03_forecast_alone_does_not_erase_the_slots(chat):
     await chat.say("forecast")
     asked_without_cost(chat)
     assert chat.planned == 0 and chat.plan["crime_types"] == ["Robbery"]
-    assert chat.slots["missing"] == ["area", "period"]
+    # the default window is resolved and disclosed, not missing
+    assert chat.slots["missing"] == ["area"] and chat.slots["defaulted"] == ["period"]
+    assert chat.slots["period_defaulted"] is True
 
 
 async def test_04_murder_alone_does_not_execute(chat):
@@ -587,16 +591,160 @@ def test_classify_reasons():
     assert av.reason is None and av.partial and av.end == d(2026, 12, 24)
 
 
-def test_targets_match_the_airflow_taxonomy():
-    path = Path(__file__).resolve().parents[2] / "airflow/nyc_crime_scripts/taxonomy.py"
-    if not path.exists():
+TAXONOMY = Path(__file__).resolve().parents[2] / "airflow/nyc_crime_scripts/taxonomy.py"
+
+
+def _taxonomy() -> tuple[str, dict[str, set[str]], set[str]]:
+    """(source, crime type -> its taxonomy categories, the categories a rollup sums)."""
+    if not TAXONOMY.exists():
         pytest.skip("airflow code not checked out")
-    src = path.read_text()
+    src = TAXONOMY.read_text()
+    names = re.search(r"PROPERTY, VIOLENT, WEAPONS, DRUG, SEX, PUBLIC_ORDER, OTHER = \(([^)]*)\)",
+                      src).group(1)
+    consts = dict(zip(("PROPERTY", "VIOLENT", "WEAPONS", "DRUG", "SEX", "PUBLIC_ORDER", "OTHER"),
+                      re.findall(r'"([^"]+)"', names), strict=True))
+    cats: dict[str, set[str]] = {}
+    for crime, const in re.findall(r'\("([^"]+)",\s*([A-Z_]+)\)', src):
+        cats.setdefault(crime, set()).add(consts[const])
+    rollups = re.search(r"ROLLUPS = \{([^}]*)\}", src).group(1)
+    rolled = {consts[c] for c in re.findall(r":\s*([A-Z_]+)", rollups)}
+    return src, cats, rolled
+
+
+def test_targets_match_the_airflow_taxonomy():
+    src, _, rolled = _taxonomy()
     block = re.search(r"FORECAST_CRIME_TYPES[^=]*=\s*\(([^)]*)\)", src, re.DOTALL).group(1)
     assert set(re.findall(r'"([^"]+)"', block)) == set(forecast_slots.FORECAST_CRIME_TYPES)
-    for crime, category in forecast_slots.COUNTED_IN.items():
-        assert re.search(rf'"{crime}",\s*{category.upper()}\)', src), crime
-    assert re.search(r"MAX_HORIZON\s*=\s*150", (path.parent / "gold_ml/studio.py").read_text())
+    assert rolled == set(forecast_slots.FORECAST_CATEGORIES)
+    assert re.search(r"MAX_HORIZON\s*=\s*150", (TAXONOMY.parent / "gold_ml/studio.py").read_text())
+
+
+def test_every_rollup_explanation_matches_the_taxonomy():
+    """Each catalog crime type without its own forecast is explained exactly as the taxonomy
+    files it: counted in a rollup category, in a category with no rollup (Rape, Sex Crimes:
+    Sex offense), or not described at all when the taxonomy doesn't name it."""
+    _, cats, rolled = _taxonomy()
+    unforecast = [t for t in resolve.CRIME_TYPES if t not in forecast_slots.FORECAST_CRIME_TYPES]
+    for crime in unforecast:
+        found = cats.get(crime)
+        if not found:
+            assert crime not in forecast_slots.COUNTED_IN, crime
+            assert crime not in forecast_slots.IN_NO_CATEGORY_FORECAST, crime
+            continue
+        assert len(found) == 1, (crime, found)  # one category per type name
+        (category,) = found
+        if category in rolled:
+            assert forecast_slots.COUNTED_IN.get(crime) == category, crime
+            assert crime not in forecast_slots.IN_NO_CATEGORY_FORECAST
+        else:
+            assert crime not in forecast_slots.COUNTED_IN, crime
+            assert forecast_slots.IN_NO_CATEGORY_FORECAST.get(crime) == category, crime
+    for crime, category in {**forecast_slots.COUNTED_IN,
+                            **forecast_slots.IN_NO_CATEGORY_FORECAST}.items():
+        assert cats.get(crime) == {category}, crime  # nothing claimed beyond the taxonomy
+    assert forecast_slots.COUNTED_IN.get("Rape") is None  # Rape is a sex offense, not Violent
+    assert cats["Rape"] == {"Sex offense"} and "Sex offense" not in rolled
+
+
+EXPLAINED = sorted({**forecast_slots.COUNTED_IN, **forecast_slots.IN_NO_CATEGORY_FORECAST})
+
+
+@pytest.mark.parametrize("crime", EXPLAINED)
+async def test_an_unforecast_offense_is_explained_and_never_substituted(chat, crime):
+    await chat.say(f"forecast {crime} in Queens",
+                   {"intent": "forecast", "crime_types": [crime], "places": ["Queens"]})
+    asked_without_cost(chat)
+    text = chat.out["answer"]
+    assert chat.slots["reason"] == "unsupported_crime_type"
+    assert chat.slots["rejected_types"] == [crime]
+    assert chat.slots["plan"]["crime_types"] == []  # no category put in its place
+    if crime in forecast_slots.COUNTED_IN:
+        assert f"{crime} complaints are counted in the {forecast_slots.COUNTED_IN[crime]} category" \
+            in text
+    else:
+        assert f"{crime} complaints are in no category forecast" in text
+        assert "counted in the" not in text
+
+
+@pytest.mark.parametrize(("crime", "category"), [("Murder", "Violent"), ("Rape", None),
+                                                 ("Kidnapping", "Violent")])
+async def test_named_offenses_get_their_taxonomy_explanation(chat, crime, category):
+    await chat.say(f"{crime} prediction", {"intent": "forecast", "crime_types": [crime]})
+    text = chat.out["answer"]
+    if category:
+        assert f"{crime} complaints are counted in the {category} category" in text
+    else:
+        assert "Violent category" not in text and "in no category forecast" in text
+    assert chat.slots["missing"] == ["crime_type", "area"]
+
+
+# ── category disambiguation ──
+
+
+@pytest.mark.parametrize(("reply", "expected"), [
+    ("drug category", ["Drug"]),
+    ("the drugs category", ["Drug"]),
+    ("weapons category", ["Weapons"]),
+    ("weapon rollup", ["Weapons"]),
+    ("categoría de drogas", ["Drug"]),
+    ("dangerous drugs", ["Dangerous Drugs"]),
+    ("Dangerous Weapons", ["Dangerous Weapons"]),
+    ("drugs", ["Dangerous Drugs"]),
+    ("weapons", ["Dangerous Weapons"]),
+])
+async def test_category_words_select_the_rollup_and_crime_types_stay(chat, reply, expected):
+    await chat.say(*ROBBERY)
+    await chat.say(reply)
+    assert chat.planned == 0 and chat.plan["crime_types"] == expected
+    await chat.say("Queens")
+    assert chat.out["outcome"] == "answered" and chat.queried[0][2] == tuple(expected)
+
+
+@pytest.mark.parametrize(("message", "planned", "expected"), [
+    ("Forecast the drug category in Queens", ["Dangerous Drugs"], ["Drug"]),
+    ("Forecast the weapons category in Queens", ["Dangerous Weapons"], ["Weapons"]),
+    ("Forecast dangerous drugs in Queens", ["Dangerous Drugs"], ["Dangerous Drugs"]),
+    ("Forecast dangerous weapons in Queens", ["Dangerous Weapons"], ["Dangerous Weapons"]),
+])
+async def test_category_disambiguation_on_the_planner_path(chat, message, planned, expected):
+    await chat.say(message, {"intent": "forecast", "crime_types": planned, "places": ["Queens"]})
+    assert chat.out["outcome"] == "answered"
+    assert chat.plan["crime_types"] == expected and chat.queried[0][2] == tuple(expected)
+
+
+# ── recovery from an unsupported target ──
+
+
+async def test_recovery_murder_then_violent_then_queens(chat):
+    await chat.say(*MURDER_ML)
+    asked_without_cost(chat)
+    assert chat.slots["reason"] == "unsupported_crime_type"
+    assert chat.slots["missing"] == ["crime_type", "area"]
+    assert chat.slots["defaulted"] == ["period"]
+    assert "Murder complaints are counted in the Violent category" in chat.out["answer"]
+    assert "Which of these should I forecast, and for which area" in chat.out["answer"]
+    assert chat.plan["crime_types"] == ["Murder"]  # what was asked; not substituted
+
+    await chat.say("violent")
+    asked_without_cost(chat)
+    assert chat.planned == 0 and chat.plan["intent"] == "forecast"
+    assert chat.out["follow_up"] == ["crime_types"]  # only the crime type was filled
+    assert chat.plan["crime_types"] == ["Violent"] and chat.slots["rejected_types"] == []
+    assert chat.slots["reason"] == "missing_required_slot"
+    assert chat.slots["missing"] == ["area"] and chat.slots["defaulted"] == ["period"]
+    assert chat.window == NEXT_7 and chat.area_names() == []
+    assert "next 7 days (2026-12-18 to 2026-12-24)" in chat.out["answer"]
+
+    await chat.say("Queens")
+    assert chat.planned == 0 and chat.out["outcome"] == "answered"
+    assert chat.out["follow_up"] == ["places"]
+    assert chat.queried == [("by_type", "Queens", ("Violent",), dt.date(2026, 12, 18),
+                             dt.date(2026, 12, 24))]  # exactly one forecast query
+    assert chat.slots["missing"] == [] and chat.slots["defaulted"] == ["period"]
+    assert chat.slots["period_defaulted"] is True
+    assert any(c.startswith("No period was named, so this uses the next 7 days "
+                            "(2026-12-18 to 2026-12-24)") for c in chat.out["caveats"])
+    assert chat.planner_calls == 1 and chat.answer_calls == chat.answered
 
 
 async def test_forecast_coverage_with_no_rows_does_not_crash(monkeypatch):
