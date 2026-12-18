@@ -10,7 +10,6 @@ import os
 import sys
 import time
 import types
-import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -301,19 +300,7 @@ def test_evaluation_dag_structure(monkeypatch):
 pg = pytest.mark.skipif(not DSN, reason="LEDGER_TEST_PG_DSN not set")
 
 
-@pytest.fixture
-def conn():
-    psycopg = pytest.importorskip("psycopg")
-    schema = f"ledger_{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(DSN, autocommit=True) as admin:
-        admin.execute(f"CREATE SCHEMA {schema}")
-    c = psycopg.connect(DSN, autocommit=True, options=f"-c search_path={schema}")
-    try:
-        yield c
-    finally:
-        c.close()
-        with psycopg.connect(DSN, autocommit=True) as admin:
-            admin.execute(f"DROP SCHEMA {schema} CASCADE")
+# `conn` (one throwaway schema per test) is in conftest.py, shared with the governance tests.
 
 
 def tables(c) -> set[str]:
@@ -345,7 +332,8 @@ def test_migration_upgrade_downgrade_upgrade(conn):
     ledger.upgrade(conn)
     ledger.upgrade(conn)  # idempotent
     assert LEDGER_TABLES <= tables(conn)
-    assert conn.execute("SELECT version FROM forecast_ledger_schema").fetchall() == [(1,)]
+    assert conn.execute("SELECT version FROM forecast_ledger_schema ORDER BY 1").fetchall() == \
+        [(1,), (2,)]
     ledger.downgrade(conn)
     assert not (LEDGER_TABLES & tables(conn))
     assert conn.execute("SELECT count(*) FROM pg_proc WHERE proname = "
@@ -479,7 +467,11 @@ def test_end_to_end_evaluation_is_idempotent(conn):
     daily2.loc[(daily2["date"] == pd.Timestamp(CUTOFF + timedelta(days=5))) &
                (daily2["area_id"] == "75"), "count"] = 7.0
     with conn.transaction():
-        fe.evaluate(conn, "precinct", daily2, {"75", "76"}, "gold@3", through, now=NOW)
+        third = fe.evaluate(conn, "precinct", daily2, {"75", "76"}, "gold@3", through, now=NOW)
+    # only the revised day is appended; unchanged days are not re-recorded per release, and
+    # forecasts already scored are not scored again (no newly finalized days)
+    assert third["outcomes_recorded"] == 1 and third["matched"] == 0
+    assert conn.execute("SELECT count(*) FROM forecast_outcome").fetchone()[0] == counts[0] + 1
     revs = conn.execute("SELECT actual_count FROM forecast_outcome WHERE geography_id = '75' "
                         "AND observation_date = %s ORDER BY source_data_version",
                         (CUTOFF + timedelta(days=5),)).fetchall()
@@ -597,3 +589,48 @@ def test_ledger_downgrade_needs_explicit_confirmation():
     with pytest.raises(SystemExit) as e:
         ledger.main(["downgrade"])
     assert e.value.code == 2  # refused by argparse before any connection is made
+
+
+@pg
+def test_each_forecast_is_scored_once_as_days_finalize(conn):
+    ledger.upgrade(conn)
+    ledger.record_model_run(conn, model_run())
+    issue(conn, days=range(1, 61), mean=3.0)                 # Oct 1 .. Nov 29
+    daily = synthetic_daily(["75"], ["Robbery"], CUTOFF - timedelta(days=420),
+                            date(2027, 1, 31))
+    with conn.transaction():  # data through Dec 15: finalized through Nov 15
+        first = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@2", date(2026, 12, 15),
+                            now=NOW)
+    with conn.transaction():  # data through Jan 31: finalized through Jan 1
+        second = fe.evaluate(conn, "precinct", daily, {"75"}, "gold@3", date(2027, 1, 31),
+                             now=NOW)
+    assert first["matched"] == 46 and second["matched"] == 14  # Nov 16 .. Nov 29
+    assert second["scored_after"] == "2026-11-15"
+    periods = conn.execute(
+        "SELECT period_start, period_end, n FROM forecast_evaluation WHERE predictor = 'model' "
+        "AND crime_target = 'all_series' AND geography_id = 'all' AND horizon_bucket = 'all' "
+        "ORDER BY period_start").fetchall()
+    assert periods == [(date(2026, 10, 1), date(2026, 11, 15), 46),
+                       (date(2026, 11, 16), date(2026, 11, 29), 14)]
+    per_area = conn.execute(
+        "SELECT evaluation_run_id, n FROM forecast_evaluation WHERE geography_id = '75' AND "
+        "predictor = 'model' AND crime_target = 'all_series'").fetchall()
+    assert per_area == [(first["evaluation_run_id"], 46)]  # 14 < MIN_SAMPLE: not stored
+
+
+def test_small_per_area_slices_are_not_stored():
+    def row(a, d):
+        return {"geography_id": a, "target_date": CUTOFF + timedelta(days=d),
+                "predicted_mean": 2.0}
+
+    matched = issued_frame([row(a, d) for a in ("75", "76") for d in range(1, 41)]
+                           + [row("77", 1)])
+    matched["actual"] = 2.0
+    hist = fe.history_from(pd.DataFrame(columns=["area_id", "date", "series", "count"]),
+                           [], [], CUTOFF, CUTOFF)
+    rows = fe.evaluation_rows(matched, hist, area_min_sample=30)
+    areas = {r["geography_id"] for r in rows}
+    assert areas == {"all", "75", "76"}  # area 77 has one forecast: no per-area row
+    overall = [r for r in rows if r["geography_id"] == "all" and r["predictor"] == "model"
+               and r["crime_target"] == fe.ALL_SERIES and r["horizon_bucket"] == "all"]
+    assert overall[0]["n"] == 81  # 77 still counts in the all-areas slice

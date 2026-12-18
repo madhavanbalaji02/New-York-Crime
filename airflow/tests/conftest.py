@@ -9,6 +9,9 @@ Area layers are unit squares on a fake grid near NYC so the real point-in-polygo
 
 from __future__ import annotations
 
+import os
+import uuid
+
 import pytest
 
 LON0, LAT0 = -74.0, 40.7
@@ -63,3 +66,23 @@ def fake_storage(monkeypatch, collections):
     monkeypatch.setattr(storage, "put_json",
                         lambda key, value, bucket=None: blobs.__setitem__(key, value))
     return blobs
+
+
+@pytest.fixture
+def conn():
+    """A connection to a throwaway schema in the scratch PostgreSQL named by
+    LEDGER_TEST_PG_DSN (synthetic data only); the schema is dropped afterwards."""
+    dsn = os.environ.get("LEDGER_TEST_PG_DSN")
+    if not dsn:
+        pytest.skip("LEDGER_TEST_PG_DSN not set")
+    psycopg = pytest.importorskip("psycopg")
+    schema = f"ledger_{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(f"CREATE SCHEMA {schema}")
+    c = psycopg.connect(dsn, autocommit=True, options=f"-c search_path={schema}")
+    try:
+        yield c
+    finally:
+        c.close()
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            admin.execute(f"DROP SCHEMA {schema} CASCADE")
