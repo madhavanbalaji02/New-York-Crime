@@ -308,7 +308,9 @@ async def run_conversation(case: dict) -> tuple[list[str], dict]:
 
     async def write(_system, _user):
         calls["answer"] += 1
-        return "", {"claims": []}, []  # no claims: the validator falls back to data-only
+        # an empty reply, read by the real contract parser: rejected twice, so the turn ends
+        # with the code-built data-only answer
+        return agent.parse_contract("")
 
     async def no_retrieval(*a, **k):
         return {"examples": [], "glossary": [], "profiles": []}
@@ -351,6 +353,7 @@ async def run_conversation(case: dict) -> tuple[list[str], dict]:
                            or (slots.get("reason") if out.get("outcome") == "clarify" else None)),
                 "missing": slots.get("missing") or [],
                 "defaulted": slots.get("defaulted") or [],
+                "period_source": slots.get("period_source"),
                 "crime_types": plan.get("crime_types"),
                 "places": [p["primary"]["name"] for p in out.get("places") or []],
                 "period": (f"{plan.get('time_start')}..{plan.get('time_end')}"
@@ -364,7 +367,7 @@ async def run_conversation(case: dict) -> tuple[list[str], dict]:
             }
     exp = case.get("expect", {})
     for key in ("route", "outcome", "reason", "missing", "defaulted", "crime_types", "places",
-                "period",
+                "period", "period_source",
                 "queried", "planner_calls", "answer_calls", "zero_row"):
         if key in exp and observed.get(key) != exp[key]:
             failures.append(f"{key}: expected {exp[key]!r}, got {observed.get(key)!r}")

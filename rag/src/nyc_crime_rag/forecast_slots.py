@@ -156,6 +156,168 @@ def default_window(today: dt.date) -> Window:
                   "the next 7 days")
 
 
+# Where a forecast period came from (stored in the slots, shown in the evidence). A period the
+# planner wrote is never one of these: only the user's own words or the fixed default count.
+PERIOD_USER = "user_explicit"            # named in this message
+PERIOD_PRESERVED = "follow_up_preserved"  # named by the user earlier in this request
+PERIOD_DEFAULT = "deterministic_default"  # not named: the next 7 days, disclosed
+
+_MONTHS = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3, "april": 4,
+    "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7, "august": 8, "aug": 8,
+    "september": 9, "sept": 9, "sep": 9, "october": 10, "oct": 10, "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7,
+    "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11,
+    "diciembre": 12,
+}
+_MON = r"(?P<{0}>" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
+_D = r"(?P<{0}>[0-3]?\d)(?:st|nd|rd|th)?"
+_Y = r"(?:,?\s+(?:de\s+|del\s+)?(?P<{0}>20\d{{2}}))?"
+_ISO_DATE = r"(?P<{0}y>20\d{{2}})-(?P<{0}m>[01]?\d)-(?P<{0}d>[0-3]?\d)"
+_TO = r"\s*(?:-|–|—|\bto\b|\bthrough\b|\bthru\b|\buntil\b|\btill\b|\band\b|\bal\b|\ba\b|" \
+      r"\bhasta\b|\by\b)\s*"
+
+
+def _named(p: str) -> str:
+    """One named date: 'December 20', 'Dec 20th, 2026', '20 December', '20 de diciembre',
+    '2026-12-20'. Group names carry the prefix p."""
+    return (r"(?:" + _ISO_DATE.format(p + "i") + r"|"
+            + _MON.format(p + "m1") + r"\s+" + _D.format(p + "d1") + r"\b" + _Y.format(p + "y1")
+            + r"|" + _D.format(p + "d2") + r"\s+(?:of\s+|de\s+)?" + _MON.format(p + "m2")
+            + r"\b" + _Y.format(p + "y2") + r")")
+
+
+# Most specific first: ranges, then one date.
+_RANGES = [
+    # December 20-24 / December 20 to 24, 2026
+    re.compile(r"\b(?:from\s+|between\s+)?" + _MON.format("m") + r"\s+" + _D.format("d")
+               + _TO + _D.format("d_b") + r"\b" + _Y.format("y")
+               + r"(?!\s*(?:of\s+|de\s+)?[a-z])", re.IGNORECASE),
+    # del 20 al 24 de diciembre / 20 to 24 December
+    re.compile(r"\b(?:del?\s+|from\s+|between\s+|entre\s+(?:el\s+)?)?" + _D.format("d")
+               + _TO + r"(?:el\s+)?" + _D.format("d_b") + r"\s+(?:of\s+|de\s+)?"
+               + _MON.format("m") + r"\b" + _Y.format("y"), re.IGNORECASE),
+    # any two named dates joined by to / through / and / al / hasta
+    re.compile(r"\b(?:from\s+|between\s+|del?\s+|desde\s+(?:el\s+)?|entre\s+(?:el\s+)?)?"
+               + _named("a_") + _TO + r"(?:el\s+)?" + _named("b_"), re.IGNORECASE),
+]
+_ONE_DATE = re.compile(r"\b(?:on\s+|el\s+|for\s+|para\s+el\s+)?" + _named("a_"), re.IGNORECASE)
+
+
+def _nearest(month: int, day: int, year: str | None, today: dt.date) -> dt.date | None:
+    """A month and day, in the year given, else in the year that puts it nearest today."""
+    years = [int(year)] if year else [today.year - 1, today.year, today.year + 1]
+    found = []
+    for y in years:
+        try:
+            found.append(dt.date(y, month, day))
+        except ValueError:
+            continue
+    return min(found, key=lambda d: abs((d - today).days)) if found else None
+
+
+def _month(word: str) -> int:
+    return _MONTHS[word.lower().rstrip(".")]
+
+
+def _date_of(g: dict, p: str, today: dt.date) -> dt.date | None:
+    if g.get(p + "iy"):
+        try:
+            return dt.date(int(g[p + "iy"]), int(g[p + "im"]), int(g[p + "id"]))
+        except ValueError:
+            return None
+    for i in ("1", "2"):
+        if g.get(p + "m" + i):
+            return _nearest(_month(g[p + "m" + i]), int(g[p + "d" + i]), g.get(p + "y" + i),
+                            today)
+    return None
+
+
+def named_window(message: str, today: dt.date) -> Window | None:
+    """A named date or date range in the message (English or Spanish), or None."""
+    for i, rx in enumerate(_RANGES):
+        m = rx.search(message)
+        if not m:
+            continue
+        g = m.groupdict()
+        if i < 2:
+            month = _month(g["m"])
+            start = _nearest(month, int(g["d"]), g.get("y"), today)
+            end = _nearest(month, int(g["d_b"]), g.get("y"), today)
+        else:
+            start, end = _date_of(g, "a_", today), _date_of(g, "b_", today)
+        if not start or not end:
+            continue
+        if end < start and not g.get("y"):
+            try:
+                end = end.replace(year=end.year + 1)  # Dec 30 to Jan 2
+            except ValueError:
+                continue
+        if end < start:
+            continue
+        return Window(start, end, m.group(0).strip())
+    m = _ONE_DATE.search(message)
+    if m:
+        day = _date_of(m.groupdict(), "a_", today)
+        if day:
+            return Window(day, day, m.group(0).strip())
+    m = _WEEKEND.search(message)
+    if m:
+        wd = today.weekday()  # Monday 0 .. Sunday 6
+        sat = today - dt.timedelta(days=wd - 5) if wd >= 5 else today + dt.timedelta(days=5 - wd)
+        if wd >= 5 and m.group(1).lower().startswith(("next", "coming", "el")):
+            sat += dt.timedelta(days=7)  # said during a weekend: the following one
+        return Window(max(sat, today), sat + dt.timedelta(days=1), m.group(0).strip())
+    m = _WHOLE_MONTH.search(message)
+    if m:
+        name, year = m.group("m") or m.group("m2"), m.group("y") or m.group("y2")
+        if name.lower() == "may" and not year and re.match(
+                r"\s+(be|have|not|i|we|you|it|also)\b", message[m.end():], re.IGNORECASE):
+            return None  # "for may be": the verb
+        month = _month(name)
+        first = _nearest(month, 1, year, today)
+        if not year and first and first < today.replace(day=1):
+            first = first.replace(year=first.year + 1)  # "in March": the next March
+        if first:
+            last = (first.replace(year=first.year + (month == 12), month=month % 12 + 1)
+                    - dt.timedelta(days=1))
+            return Window(first, last, m.group(0).strip())
+    return None
+
+
+# "this weekend", "next weekend", "este fin de semana": the coming Saturday and Sunday.
+_WEEKEND = re.compile(r"\b(this|next|coming|este|el\s+pr[oó]ximo)\s+(weekend|fin\s+de\s+semana)\b",
+                      re.IGNORECASE)
+# A whole month: "in March", "during March 2027", "March 2027", "en marzo (de 2027)".
+_WHOLE_MONTH = re.compile(
+    r"\b(?:(?:in|during|for|en|durante|para)\s+(?:the\s+month\s+of\s+|el\s+mes\s+de\s+)?"
+    + _MON.format("m") + r"\b" + _Y.format("y")
+    + r"|" + _MON.format("m2") + r",?\s+(?:de\s+)?(?P<y2>20\d{2}))\b", re.IGNORECASE)
+
+
+def names_past_period(message: str, today: dt.date) -> bool:
+    """The message names a period that has already ended ("murder prediction for 2023",
+    "last year", "December 1 to 5"): historical data, not a forecast. Words only."""
+    w = named_window(message, today)
+    if w:
+        return w.end < today
+    years = [int(y) for y in re.findall(r"\b((?:19|20)\d{2})\b", message)]
+    if years and max(years) < today.year:
+        return True
+    try:
+        rel = resolve.relative_period(message, today, today)
+    except resolve.PeriodUnavailable:
+        return False
+    return bool(rel and rel.start < today)
+
+
+def explicit_window(message: str, today: dt.date) -> Window | None:
+    """The period the user's own words name (never the planner's): a named date or range,
+    then a forward window ("tomorrow", "next week", "the next 10 days", Spanish forms)."""
+    return named_window(message, today) or forward_window(message, today)
+
+
 def spanish(message: str) -> bool:
     return bool(_SPANISH.search(message))
 
@@ -239,14 +401,16 @@ async def read_reply(message: str, today: dt.date, lookup: Lookup) -> Reply | No
     over looked up as one NYC area. Anything else (a year, "how many", an unknown name) is not
     a slot reply."""
     text = message.strip().rstrip("?.!¿¡").strip()
-    if not text or len(text.split()) > 10 or _NOT_A_SLOT.search(text) or \
-            resolve.privacy_request(message):
+    if not text or len(text.split()) > 10 or resolve.privacy_request(message):
+        return None
+    window = explicit_window(text, today)
+    if window:  # "between Dec 20 and Dec 24, 2026" is a period, not a new question
+        text = text.replace(window.phrase, " ")
+    if _NOT_A_SLOT.search(text):
         return None
     reply = Reply(forecast_word=is_forecast_request(text), asks_method=bool(ML_WORDS.search(text)))
-    window = forward_window(text, today)
     if window:
         reply.window, reply.fields = window, ["period"]
-        text = text.replace(window.phrase, " ")
     if _ALL_CRIMES.search(text):
         reply.all_crimes, reply.crime_types = True, []
         reply.fields.append("crime_types")
@@ -291,9 +455,37 @@ def from_last(last: dict | None) -> dict:
     if sem.get("intent") != "forecast":
         return {}
     places = list((last or {}).get("places") or [])
+    source = (last or {}).get("period_source")
+    if source not in (PERIOD_USER, PERIOD_PRESERVED):
+        source = PERIOD_DEFAULT  # not recorded as the user's: re-anchored, never trusted
     return {"status": "complete", "plan": sem, "places": places,
             "citywide": not places, "all_crimes": not sem.get("crime_types"),
-            "rejected_types": [], "period_defaulted": False, "language": "en"}
+            "rejected_types": [], "period_defaulted": source == PERIOD_DEFAULT,
+            "period_source": source, "language": "en"}
+
+
+def period_source(slots: dict) -> str:
+    """The stored provenance (slots from before provenance was recorded: from the flag)."""
+    src = slots.get("period_source")
+    if src in (PERIOD_USER, PERIOD_PRESERVED, PERIOD_DEFAULT):
+        return src
+    return PERIOD_DEFAULT if slots.get("period_defaulted") or not (
+        (slots.get("plan") or {}).get("time_start")) else PERIOD_PRESERVED
+
+
+def resolve_period(plan: dict, window: Window | None, prior: dict | None,
+                   today: dt.date) -> tuple[str, str, str]:
+    """(start, end, source) of a forecast period. Only the user's words count: a window named
+    in this message; else one the user named earlier in this request (kept as it was); else
+    the next 7 days. Dates the planner wrote are never used."""
+    if window:
+        return window.start.isoformat(), window.end.isoformat(), PERIOD_USER
+    prev = (prior or {}).get("plan") or {}
+    if prior and period_source(prior) != PERIOD_DEFAULT and prev.get("time_start") \
+            and prev.get("time_end"):
+        return str(prev["time_start"]), str(prev["time_end"]), PERIOD_PRESERVED
+    w = default_window(today)
+    return w.start.isoformat(), w.end.isoformat(), PERIOD_DEFAULT
 
 
 def apply(slots: dict, reply: Reply, today: dt.date) -> tuple[dict, list[str]]:
@@ -311,16 +503,13 @@ def apply(slots: dict, reply: Reply, today: dt.date) -> tuple[dict, list[str]]:
         out["citywide"] = reply.citywide
         plan["places"] = [p["mentioned"] for p in reply.places]
         changed.append("places")
+    # A window named now replaces the period; a named one is kept as it was; a default one is
+    # re-anchored to today.
+    start, end, source = resolve_period(plan, reply.window, slots, today)
+    plan["time_start"], plan["time_end"] = start, end
+    out["period_source"], out["period_defaulted"] = source, source == PERIOD_DEFAULT
     if reply.window:
-        plan["time_start"], plan["time_end"] = (reply.window.start.isoformat(),
-                                                reply.window.end.isoformat())
-        out["period_defaulted"] = False
         changed.append("period")
-    elif out.get("period_defaulted") or not plan.get("time_start"):
-        # A default window is re-anchored to today; a named one is kept as it was.
-        w = default_window(today)
-        plan["time_start"], plan["time_end"] = w.start.isoformat(), w.end.isoformat()
-        out["period_defaulted"] = True
     out["ambiguous"] = reply.ambiguous
     out["asks_method"] = bool(slots.get("asks_method") or reply.asks_method)
     return out, changed

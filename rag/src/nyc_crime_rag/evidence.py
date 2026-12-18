@@ -88,12 +88,16 @@ class Evidence:
     # Two-period comparisons: {"earlier": label, "later": label}, from the normalized plan's
     # comparison windows (None for a window that cannot be determined).
     comparison: dict = field(default_factory=dict)
+    # Forecasts: where the period came from (user_explicit, follow_up_preserved or
+    # deterministic_default); a default period is labelled as such wherever it is shown.
+    period_source: str | None = None
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
         packet = {
             "dataset": self.dataset, "data_version": self.data_version,
             "entities": self.entities, "period": self.period,
+            **({"period_source": self.period_source} if self.period_source else {}),
             **({"comparison_periods": self.comparison} if self.comparison else {}),
             "query": {"query_id": claim_rules.query_id(self.query, self.params),
                       "language": self.query_language, "parameters": self.params},
@@ -220,7 +224,9 @@ def data_only_answer(ev: Evidence) -> str:
     if ev.comparison:
         head.append("Comparison: " + comparison_label(ev.comparison))
     elif ev.period:
-        head.append(f"Period: {ev.period}")
+        default = (" (default: the next 7 days; no period was named)"
+                   if ev.period_source == "deterministic_default" else "")
+        head.append(f"Period: {ev.period}{default}")
     if ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
     if ev.crime_types:

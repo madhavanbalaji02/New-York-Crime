@@ -32,6 +32,14 @@ STUDIO_TOTAL = "total_count"
 _STUDIO_NAMES = {v: k for k, v in STUDIO_ROLLUPS.items()}
 
 
+def display_crime_type(code: str) -> str:
+    """Studio rollup row -> the catalog name the user and the evidence use ("violent_count" ->
+    "Violent"): an answer claiming "Violent" must match the row it quotes."""
+    if code == STUDIO_TOTAL:
+        return "All reported complaints"
+    return _STUDIO_NAMES.get(code, code)
+
+
 def studio_crime_type(name: str) -> str:
     """Graph category -> studio rollup row; crime type names are stored as in the graph."""
     return STUDIO_ROLLUPS.get(name, name)
@@ -84,8 +92,11 @@ async def crime_type_forecast(area: dict | None, crime_types: list[str],
             SELECT target_date AS date, crime_type, round(sum(predicted_count)::numeric, 1) AS predicted
             FROM ({inner}) f GROUP BY target_date, crime_type ORDER BY date, crime_type"""
     async with connection(settings().pg_analytics_db) as conn:
-        return await fetch(conn, sql, {"atype": area_type, "types": types, "start": start,
-                                       "end": end, **params})
+        cols, rows, truncated = await fetch(conn, sql, {"atype": area_type, "types": types,
+                                                        "start": start, "end": end, **params})
+    for r in rows:
+        r["crime_type"] = display_crime_type(r["crime_type"])
+    return cols, rows, truncated
 
 
 def coverage_area_type(area: dict | None) -> str:

@@ -92,7 +92,7 @@ class Chat:
         async def write(_system, user):
             self.answer_calls += 1
             self.packets.append(user)
-            return "", {"claims": []}, []  # the validator rejects it: data-only answer
+            return agent.parse_contract("")  # rejected (no claims block): data-only answer
 
         async def no_retrieval(*a, **k):
             return {"examples": [], "glossary": [], "profiles": []}
