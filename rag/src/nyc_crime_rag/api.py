@@ -17,15 +17,17 @@ import re
 from contextlib import asynccontextmanager
 from typing import Literal
 
+import groq
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from langchain_core.exceptions import OutputParserException
 from langfuse import Langfuse, get_client, propagate_attributes
 from langfuse.langchain import CallbackHandler
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from nyc_crime_rag import agent, answer_cache, llm, observability, resolve
 from nyc_crime_rag.concurrency import (
@@ -277,12 +279,40 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             "message": llm.busy_message(exc.retry_after),
             "retry_after": exc.retry_after, "outcome": "rate_limited"}})
         return final, "rate_limited"
-    except Exception:
-        log.exception("chat turn failed")
+    except Exception as exc:  # noqa: BLE001 - every turn ends with a typed event
+        # Classified for the logs by exception type and code location only: an exception's
+        # message or traceback locals can carry the question, SQL, values or model output.
+        log.error("chat turn failed: %s (%s at %s)", failure_kind(exc), type(exc).__name__,
+                  _where(exc))
         await channel.send({"event": "error", "data": {
             "message": "Something went wrong answering that. Please try again.",
             "outcome": "error"}})
         return final, "error"
+
+
+# Exceptions that come from the model provider or from a model reply the schema refused (the
+# planner's structured output). The user sees the same safe message; the logs say which.
+def failure_kind(exc: BaseException) -> str:
+    """model_error (provider or schema), query_error (database) or internal_error."""
+    if isinstance(exc, groq.APIError | ValidationError | OutputParserException):
+        return "model_error"
+    module = type(exc).__module__ or ""
+    if module.startswith(("psycopg", "asyncpg")) or type(exc).__name__ in (
+            "InvalidQuery", "CypherError", "GraphUnavailable"):
+        return "query_error"
+    return "internal_error"
+
+
+def _where(exc: BaseException) -> str:
+    """file:line:function of the innermost frame of our own code (no values)."""
+    tb = exc.__traceback__
+    found = "unknown"
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        if "nyc_crime_rag" in code.co_filename:
+            found = f"{code.co_filename.rsplit('/', 1)[-1]}:{tb.tb_lineno}:{code.co_name}"
+        tb = tb.tb_next
+    return found
 
 
 def privacy_events(message: str) -> list[dict]:

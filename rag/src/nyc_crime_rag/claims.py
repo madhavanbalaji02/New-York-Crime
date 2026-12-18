@@ -644,7 +644,7 @@ _RELATION = {"higher": 1, "more": 1, "greater": 1, "lower": -1, "fewer": -1, "le
 
 def _comparison(table: Table, claim: dict) -> Checked:
     rel = claim.get("relation")
-    if rel not in _RELATION:
+    if not isinstance(rel, str) or rel not in _RELATION:  # a list or object is not a relation
         raise ClaimError("comparison relation must be higher, lower or equal")
     sides = []
     for side in ("left", "right"):

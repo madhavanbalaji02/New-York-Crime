@@ -133,9 +133,14 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
     """(violations, validated claims). An empty violation list means the answer may be shown."""
     problems: list[str] = []
     table = claim_rules.Table.from_evidence(ev)
-    checked, claim_problems = claim_rules.check_claims(table, claims)
-    problems += claim_problems
-    problems += claim_rules.bind_text(answer, checked, ev, table)
+    try:
+        checked, claim_problems = claim_rules.check_claims(table, claims)
+        problems += claim_problems
+        problems += claim_rules.bind_text(answer, checked, ev, table)
+    except Exception as exc:  # noqa: BLE001 - a malformed reply is rejected, never a crash
+        # Whatever the model wrote, a shape the checks did not expect is a rejection (and so
+        # regeneration, then the data-only answer), never an unhandled error.
+        return [f"the claims could not be checked ({type(exc).__name__})"], []
     for rx, why in _UNSUPPORTED:
         m = rx.search(answer)
         if m:

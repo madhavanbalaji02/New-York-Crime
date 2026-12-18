@@ -139,8 +139,12 @@ class State(TypedDict, total=False):
     caveats: list[str]
     # persisted: a forecast request's slots (crime type, area, window) as structured state,
     # pending while one is missing; a short reply fills or replaces only the slot it names
-    # (forecast_slots.py). Empty when the conversation moved on to something else.
+    # (forecast_slots.py). Empty when the conversation moved on to something else. Written
+    # ONLY by the answer node, from turn_slots, when the turn ends in a committing outcome
+    # (COMMIT_OUTCOMES): a turn that fails, is cancelled or ends in an error never changes it.
     forecast_slots: dict
+    # per run: the slots this turn proposes (read by route and the forecast analyst)
+    turn_slots: dict
     # per run: places already resolved for this turn (a forecast slot reply), or None
     preset_places: list[dict] | None
 
@@ -224,6 +228,11 @@ _RESET = {
     "llm_sql": False, "validation": {}, "caveats": [], "preset_places": None,
 }
 
+# Outcomes that commit the turn's proposed conversation state (forecast_slots, last). Every
+# other ending (query_error, no_valid_query, an exception, a rate limit, a cancellation) keeps
+# the previous committed state exactly: a failed turn never replaces a successful plan.
+COMMIT_OUTCOMES = ("answered", "clarify", "unavailable", "off_topic")
+
 
 async def _lookup_area(name: str) -> dict:
     """One NYC area by name (no model call): the slot reader's place lookup."""
@@ -263,7 +272,7 @@ async def _slot_reply_turn(state: State, ctx: dict, slots: dict,
     turn_metrics().set(follow_up=bool(changed), forecast_slot_reply=True,
                        dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "plan": plan, "context": ctx, "follow_up": changed,
-            "reuse_places": False, "period_note": note, "forecast_slots": merged,
+            "reuse_places": False, "period_note": note, "turn_slots": merged,
             "preset_places": list(merged.get("places") or [])}
 
 
@@ -375,7 +384,7 @@ async def plan_node(state: State) -> dict:
     turn_metrics().set(follow_up=bool(changed), dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "plan": planned, "context": ctx, "follow_up": changed,
             "reuse_places": reuse_places, "period_note": period_note,
-            "forecast_slots": new_slots, "preset_places": preset}
+            "turn_slots": new_slots, "preset_places": preset}
 
 
 # ── ② route ──────────────────────────────────────────────────────────────────────────────
@@ -440,8 +449,8 @@ async def route_node(state: State) -> dict:
     updates: dict = {}
     if intent == "forecast":
         plan, updates = _forecast_gate(state, plan, places, unresolved)
-    elif state.get("forecast_slots"):
-        updates = {"forecast_slots": {}}
+    elif state.get("turn_slots"):
+        updates = {"turn_slots": {}}
     route = semantic.route(plan, ctx)
     turn_metrics().set(route=route)
     if route not in ("none", "clarify") and (state.get("period_note") or places):
@@ -460,7 +469,7 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
                    unresolved: list[str]) -> tuple[dict, dict]:
     """Every forecast slot filled and supported, or a fixed question (no model call, no query).
     The request is stored either way, so the next short reply fills only what it names."""
-    slots = dict(state.get("forecast_slots") or {})
+    slots = dict(state.get("turn_slots") or {})
     slots["plan"] = {k: v for k, v in plan.items() if k != "clarification"}
     slots["places"] = places
     if places:
@@ -469,10 +478,10 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
     es = slots.get("language") == "es"
     if plan.get("clarification"):  # privacy, an unknown crime type, an ambiguous name
         if resolve.privacy_request(state["message"]):
-            return plan, {"forecast_slots": {}}  # nothing of a privacy request is kept
+            return plan, {"turn_slots": {}}  # nothing of a privacy request is kept
         slots |= {"status": "pending", "missing": [], "defaulted": [],
                   "reason": "clarification"}
-        return plan, {"forecast_slots": slots}
+        return plan, {"turn_slots": slots}
     if unresolved:
         slots["places"] = places + [{"mentioned": u, "primary": {"area_type": "unknown",
                                                                   "name": u}}
@@ -481,7 +490,7 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
     slots["places"] = places
     if g.ready:
         slots |= {"status": "complete", "missing": [], "defaulted": g.defaulted, "reason": None}
-        return plan, {"forecast_slots": slots}
+        return plan, {"turn_slots": slots}
     # missing: still needed from the user; defaulted: resolved by a default and disclosed
     slots |= {"status": "pending", "missing": g.missing, "defaulted": g.defaulted,
               "reason": g.reason}
@@ -496,7 +505,7 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
         slots["unknown_places"] = []
     turn_metrics().set(forecast_reason=g.reason, forecast_missing=g.missing)
     log.info("forecast request incomplete: %s missing %s", g.reason, g.missing)
-    return {**plan, "clarification": g.reply}, {"forecast_slots": slots}
+    return {**plan, "clarification": g.reply}, {"turn_slots": slots}
 
 
 async def _locate_building(name: str) -> dict | None:
@@ -864,7 +873,7 @@ async def forecast_analyst(state: State) -> dict:
     "not generated", "outside the horizon" or "stale", in fixed text, never zero."""
     emit("status", {"step": "forecasting"})
     plan = state["plan"]
-    slots = state.get("forecast_slots") or {}
+    slots = state.get("turn_slots") or {}
     es = slots.get("language") == "es"
     today = today_ny()
     start, end = _forecast_window(plan, today)
@@ -1306,8 +1315,8 @@ def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dic
                    for k, v in (state.get("params") or {}).items()},
         "dataset_version": state["context"].get("dataset_version"),
         "result_ref": answer_cache.result_ref(columns, rows), "columns": columns,
-        **({"period_source": forecast_slots.period_source(state["forecast_slots"])}
-           if plan.get("intent") == "forecast" and state.get("forecast_slots") else {}),
+        **({"period_source": forecast_slots.period_source(state["turn_slots"])}
+           if plan.get("intent") == "forecast" and state.get("turn_slots") else {}),
     }
 
 
@@ -1356,13 +1365,18 @@ async def answer(state: State) -> dict:
                   "route": state.get("route", ""), "language": state.get("language") or "",
                   "query": state.get("query") or "", "row_count": len(rows), "answer": text[:600]}
     turns = (state.get("turns", []) + [turn])[-settings().history_turns:]
-    last = state.get("last") or {}
-    if outcome == "answered" and plan.get("intent") in ("data", "forecast", "visit"):
-        last = _last(state, plan, rows, columns)
-    return {"answer": text, "chart": chart, "outcome": outcome, "turns": turns, "last": last,
-            "validation": validation,
-            # keep the checkpoint small: rows are not needed after the turn
-            "rows": rows[:200]}
+    out = {"answer": text, "chart": chart, "outcome": outcome, "turns": turns,
+           "validation": validation,
+           # keep the checkpoint small: rows are not needed after the turn
+           "rows": rows[:200]}
+    # The only place conversation state is committed. A turn that never gets here (an
+    # exception, a rate limit, a cancellation) or ends in an error outcome keeps the previous
+    # committed forecast_slots and last exactly as they were.
+    if outcome in COMMIT_OUTCOMES:
+        out["forecast_slots"] = dict(state.get("turn_slots") or {})
+        if outcome == "answered" and plan.get("intent") in ("data", "forecast", "visit"):
+            out["last"] = _last(state, plan, rows, columns)
+    return out
 
 
 # ── graph ────────────────────────────────────────────────────────────────────────────────

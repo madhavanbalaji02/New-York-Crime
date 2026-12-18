@@ -492,7 +492,8 @@ async def test_a_new_question_clears_the_pending_forecast(chat):
                        "time_end": "2024-12-31"})
     planned = await agent.plan_node({"message": "How many robberies in Brooklyn in 2024?",
                                      "forecast_slots": chat.slots, "turns": [{}]})
-    assert planned["forecast_slots"] == {} and planned["plan"]["intent"] == "data"
+    # plan_node proposes the turn's slots (turn_slots); only the answer node commits them
+    assert planned["turn_slots"] == {} and planned["plan"]["intent"] == "data"
     assert planned["plan"]["time_start"] == "2024-01-01"
 
 
