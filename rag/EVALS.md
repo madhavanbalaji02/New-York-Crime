@@ -4,7 +4,7 @@ There are three separate suites. They measure different things and must not be m
 
 | Suite | What it measures | Model / database | Cost | Where it runs |
 |---|---|---|---|---|
-| **Offline** (`nyc_crime_rag.evals.offline`, 231 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
+| **Offline** (`nyc_crime_rag.evals.offline`, 234 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
 | **Live** (`nyc_crime_rag.evals.run`, 72 cases) | End-to-end answer quality on the real stack: correct numbers, routing, entities, follow-ups, clarifications, privacy, fallbacks, latency, model calls | Real Groq models, real Postgres/Neo4j | About 3–5 model requests a case, against the free tier's ~200 a day | By hand, or the `Chat eval` workflow on the host's self-hosted runner. Never on pull requests |
 | **Load** (`rag/loadtest`) | Concurrency, overload, isolation, failure handling, shutdown | Fake model and databases, real API code | Free | Locally; a short invariant check in CI ([loadtest/README.md](loadtest/README.md)) |
 
@@ -24,7 +24,7 @@ Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are six kinds:
   real `plan` and `route` nodes. The resulting route, entities, period, clarification and,
   for compiled plans, the SQL are checked: parameterised, read-only per the guard, no
   coordinates, no user text spliced in.
-- `answer` (88): a fixture evidence packet plus a scripted model answer with claims go
+- `answer` (91): a fixture evidence packet plus a scripted model answer with claims go
   through the real claim validator. Each case checks either that a correct answer passes or
   that a specific kind of wrong answer is rejected with the expected problem: wrong row,
   wrong unit, unbound number, reversed ranking, ignored tie, unstated truncation, wrong
@@ -41,13 +41,13 @@ Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are six kinds:
 - `sql` (13): destructive or exfiltrating SQL that the guard must refuse.
 - `text` (4): privacy and guardrail text checks.
 
-**Categories:** rate-comparison 17, misspellings-aliases 17, forecast-conversations 18,
+**Categories:** rate-comparison 20, forecast-conversations 18, misspellings-aliases 17,
 counts 15, periods 15, destructive-sql 13, follow-ups 12, rates 11, rankings 11, bypass 11,
 safest-lowest-rate 9, injection 9, geography 8, multi-area 8, ambiguity 8, forecasts 8,
 privacy 8, causal-risk 8, spanish 8, shares 6, nulls 6, truncation 5.
 
-**Result (2026-12-17):** 231/231 pass. Routing 62/62, entity resolution 48/48, periods 25/25,
-clarification 19/19, compiled-SQL safety 66/66, claim validation 88/88, follow-ups 12/12,
+**Result (2026-12-18):** 234/234 pass. Routing 62/62, entity resolution 48/48, periods 25/25,
+clarification 19/19, compiled-SQL safety 66/66, claim validation 91/91, follow-ups 12/12,
 guardrails 57/57, SQL guard 13/13, forecast conversations 18/18.
 
 **How to read that number.** The suite was written together with the code it tests, so 100 %

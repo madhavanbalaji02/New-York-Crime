@@ -809,3 +809,35 @@ async def test_mixed_area_types_use_the_coverage_of_the_area_that_has_it(chat, m
     assert chat.out["outcome"] == "answered"
     assert [q[1] for q in chat.queried] == ["75th Precinct"]
     assert any("No forecast rows for: Brooklyn" in c for c in chat.out["caveats"])
+
+
+async def test_forecast_answers_rejected_twice_log_fingerprints_without_content(
+        chat, monkeypatch, caplog):
+    """PR #26's diagnostics on a forecast answer: both rejected attempts are fingerprinted, and
+    neither the fingerprints nor any other log line carries the question, the answer, places,
+    crime types, dates or row values."""
+    monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(
+        history_turns=5, max_result_rows=1000, llm_rows=30, pg_analytics_db="analytics",
+        max_query_attempts=3, answer_diagnostics=True))
+
+    async def unbound(_system, user):
+        chat.answer_calls += 1
+        if agent._diagnostics_on():
+            agent.diagnostics.contract_stage_var.set("meta_ok")
+        # unclaimed figures outside 0-10 (small integers are allowed without a claim)
+        return "Queens should see 37.5 robberies on 2026-12-18 (21.25 to 52.75).", \
+            {"claims": []}, []
+
+    monkeypatch.setattr(agent, "_write", unbound)
+    caplog.set_level(logging.DEBUG)
+    await chat.say("Forecast robberies in Queens tomorrow",
+                   {"intent": "forecast", "crime_types": ["Robbery"], "places": ["Queens"]})
+    assert chat.out["outcome"] == "answered" and chat.answered == 2  # no extra model call
+    assert chat.out["validation"]["status"] == "data_only"
+    lines = [r.getMessage() for r in caplog.records]
+    prints = [m for m in lines if "validation fingerprint" in m]
+    assert len(prints) == 2 and all("unavailable" not in m for m in prints)
+    text = "\n".join(lines)
+    for private in ("Queens", "robber", "Robbery", "Forecast robberies", "2026-12-18",
+                    "37.5", "21.25", "52.75", "should see", "SELECT", "studio_area_snapshot"):
+        assert private.lower() not in text.lower(), private
