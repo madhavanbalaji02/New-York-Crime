@@ -77,6 +77,9 @@ docker build --target api -t nyc-crime-backend:test backend
 docker build --target training -t nyc-crime-backend-training:test backend
 # then: backend/scripts/image_smoke.py api|training (as in CI's backend-images job)
 
+# Airflow, with the forecast ledger tests against a scratch PostgreSQL (synthetic data)
+cd airflow && uv run ruff check . && LEDGER_TEST_PG_DSN=postgresql://postgres:test@127.0.0.1:55432/postgres uv run pytest -q
+
 # Frontend
 cd frontend && npm ci && npm run lint && npm test && npm run build && npm audit --omit=dev
 
@@ -193,6 +196,12 @@ three batches over three days. No database migration.
   answer has a chart, but it is still one large chunk.
 * **Inline styles.** The CSP allows `style-src 'unsafe-inline'` (Leaflet, Recharts and Framer
   Motion set style attributes). Scripts are strict.
+* **Forecast accuracy is not yet measured in production.** The forecast ledger
+  ([FORECAST_LEDGER.md](FORECAST_LEDGER.md)) records every issued per-crime-type forecast and
+  scores it once its day is finalized. NYPD publishes quarterly and the finalization lag is 30
+  days, so the first forward metrics arrive months after deployment. Every nightly studio run
+  is still promoted to champion without a gate (recorded as `promoted_without_gate`). The
+  backend's daily totals (`predictions`) are not in the ledger.
 * **Legacy table.** `answer_cache` is no longer written; dropping it is a destructive migration
   and was left out.
 
