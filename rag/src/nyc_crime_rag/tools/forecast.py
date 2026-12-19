@@ -9,6 +9,11 @@ Two sources:
   (LightGBM quantiles, airflow gold_ml/studio.py). Batches overlap, so take the freshest row per
   (area, target_date, crime_type): DISTINCT ON ... ORDER BY process_date DESC.
 
+Each forecast query also returns hidden full-precision columns (`predicted_exact`, and for one
+area the batch's `issued_cutoff`): the agent strips them from the table shown and uses them for
+arithmetic (quant.py) and for matching the forecast ledger. The displayed columns keep their
+rounding.
+
 Citywide and borough figures sum the neighborhood rows: every located complaint is in exactly
 one neighborhood, and 2020 NTA codes start with the borough's code (BK0101 is in Brooklyn).
 """
@@ -59,7 +64,8 @@ async def total_forecast(area: dict | None, start: dt.date, end: dt.date):
     """Daily predicted totals for one area, a borough, or citywide."""
     geo, where, params = _scope(area, "p.geography_id")
     sql = f"""
-        SELECT p.date, round(sum(p.predicted_count)::numeric, 1) AS predicted_crimes
+        SELECT p.date, round(sum(p.predicted_count)::numeric, 1) AS predicted_crimes,
+               sum(p.predicted_count)::double precision AS predicted_exact
         FROM predictions p
         WHERE p.geography_type = %(geo)s AND p.date BETWEEN %(start)s AND %(end)s {where}
         GROUP BY p.date ORDER BY p.date"""
@@ -76,7 +82,7 @@ async def crime_type_forecast(area: dict | None, crime_types: list[str],
     inner = f"""
         SELECT DISTINCT ON (s.area_id, s.target_date, s.crime_type)
                s.area_id, s.area_name, s.target_date, s.crime_type,
-               s.predicted_count, s.predicted_count_low, s.predicted_count_high
+               s.predicted_count, s.predicted_count_low, s.predicted_count_high, s.process_date
         FROM studio_area_snapshot s
         WHERE s.area_type = %(atype)s AND s.crime_type = ANY(%(types)s)
           AND s.target_date BETWEEN %(start)s AND %(end)s {where}
@@ -85,11 +91,14 @@ async def crime_type_forecast(area: dict | None, crime_types: list[str],
         sql = f"""
             SELECT target_date AS date, crime_type, round(predicted_count::numeric, 1) AS predicted,
                    round(predicted_count_low::numeric, 1) AS low,
-                   round(predicted_count_high::numeric, 1) AS high
+                   round(predicted_count_high::numeric, 1) AS high,
+                   predicted_count::double precision AS predicted_exact,
+                   process_date AS issued_cutoff
             FROM ({inner}) f ORDER BY date, crime_type"""
     else:  # borough / citywide: sum over neighborhoods (ranges are not additive -> omitted)
         sql = f"""
-            SELECT target_date AS date, crime_type, round(sum(predicted_count)::numeric, 1) AS predicted
+            SELECT target_date AS date, crime_type, round(sum(predicted_count)::numeric, 1) AS predicted,
+                   sum(predicted_count)::double precision AS predicted_exact
             FROM ({inner}) f GROUP BY target_date, crime_type ORDER BY date, crime_type"""
     async with connection(settings().pg_analytics_db) as conn:
         cols, rows, truncated = await fetch(conn, sql, {"atype": area_type, "types": types,
@@ -97,6 +106,75 @@ async def crime_type_forecast(area: dict | None, crime_types: list[str],
     for r in rows:
         r["crime_type"] = display_crime_type(r["crime_type"])
     return cols, rows, truncated
+
+
+# Hidden columns: never shown, never sent to the answer model.
+EXACT_COLUMNS = ("predicted_exact", "issued_cutoff")
+
+
+def split_exact(columns: list[str], rows: list[dict]) -> tuple[list[str], list[dict], list[dict]]:
+    """(display columns, display rows, per-row hidden values {"predicted": full precision,
+    "cutoff": training cutoff}). The point column the hidden value belongs to is the one shown
+    (predicted or predicted_crimes)."""
+    point = next((c for c in ("predicted", "predicted_crimes") if c in columns), None)
+    cols = [c for c in columns if c not in EXACT_COLUMNS]
+    shown, exact = [], []
+    for r in rows:
+        shown.append({k: v for k, v in r.items() if k not in EXACT_COLUMNS})
+        ex: dict = {}
+        if point and r.get("predicted_exact") is not None:
+            ex["predicted"] = float(r["predicted_exact"])
+        if r.get("issued_cutoff") is not None:
+            ex["cutoff"] = str(r["issued_cutoff"])[:10]
+        exact.append(ex)
+    return cols, shown, exact
+
+
+async def lineage(area: dict, crime_type: str, dates: list[dt.date],
+                  cutoffs: list[dt.date]) -> list[dict]:
+    """Ledger rows (forecast_issued joined with forecast_model_run) for one area's issued
+    forecasts on these target dates from these training cutoffs. Read-only, parameterised."""
+    sql = """
+        SELECT i.target_date, i.training_data_cutoff, i.forecast_created_at, i.horizon_days,
+               i.predicted_mean, i.interval_level, m.model_run_id, m.model_name,
+               m.model_version, m.code_commit
+        FROM forecast_issued i
+        JOIN forecast_model_run m ON m.model_run_id = i.model_run_id
+        WHERE i.geography_type = %(atype)s AND i.geography_id = %(aid)s
+          AND i.crime_target = %(target)s AND i.time_bucket = 'day'
+          AND i.target_date = ANY(%(dates)s) AND i.training_data_cutoff = ANY(%(cutoffs)s)
+        ORDER BY i.target_date"""
+    async with connection(settings().pg_analytics_db) as conn:
+        _, rows, _ = await fetch(conn, sql, {
+            "atype": area["area_type"], "aid": str(area["id"]),
+            "target": studio_crime_type(crime_type), "dates": list(dates),
+            "cutoffs": list(cutoffs)})
+    return rows
+
+
+async def evaluations(area: dict, crime_type: str, horizon_bucket: str) -> list[dict]:
+    """Stored finalized evaluations of the model (not the baselines) for the slices that could
+    match one area and crime type, newest first. Read-only, parameterised."""
+    sql = """
+        SELECT e.crime_target, e.geography_id, e.horizon_bucket, e.n, e.mae, e.wape, e.bias,
+               e.interval_coverage, e.interval_n, e.interval_level, e.period_start,
+               e.period_end, e.evaluated_at, e.model_run_id, r.outcome_data_version,
+               r.finalized_through, m.model_version
+        FROM forecast_evaluation e
+        JOIN forecast_evaluation_run r ON r.evaluation_run_id = e.evaluation_run_id
+        JOIN forecast_model_run m ON m.model_run_id = e.model_run_id
+        WHERE e.predictor = 'model' AND e.time_bucket = 'day'
+          AND e.geography_type = %(atype)s
+          AND ((e.crime_target = %(target)s AND e.geography_id IN (%(aid)s, 'all'))
+               OR (e.crime_target = 'all_series' AND e.geography_id = %(aid)s))
+          AND e.horizon_bucket IN ('all', %(bucket)s)
+        ORDER BY e.evaluated_at DESC
+        LIMIT 50"""
+    async with connection(settings().pg_analytics_db) as conn:
+        _, rows, _ = await fetch(conn, sql, {
+            "atype": area["area_type"], "aid": str(area["id"]),
+            "target": studio_crime_type(crime_type), "bucket": horizon_bucket})
+    return rows
 
 
 def coverage_area_type(area: dict | None) -> str:

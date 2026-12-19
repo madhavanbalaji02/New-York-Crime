@@ -363,12 +363,13 @@ async def run_conversation(case: dict) -> tuple[list[str], dict]:
                 "answer_calls": calls["answer"] - before["answer"],
                 "rows": len(rows),
                 "zero_row": any(r.get("predicted") == 0 for r in rows),
+                "parts": out.get("parts") or {},
                 "text": out.get("answer") or "",
             }
     exp = case.get("expect", {})
     for key in ("route", "outcome", "reason", "missing", "defaulted", "crime_types", "places",
                 "period", "period_source",
-                "queried", "planner_calls", "answer_calls", "zero_row"):
+                "queried", "planner_calls", "answer_calls", "zero_row", "parts"):
         if key in exp and observed.get(key) != exp[key]:
             failures.append(f"{key}: expected {exp[key]!r}, got {observed.get(key)!r}")
     for s in exp.get("says", []):

@@ -96,8 +96,16 @@ def result_ref(columns: list[str], rows: list[dict]) -> str:
 
 
 def cacheable(outcome: str, validation: dict | None, events: list[dict],
-              turn: dict | None) -> bool:
-    """Only answered turns whose text passed evidence validation (first or second try)."""
+              turn: dict | None, parts: dict | None = None) -> bool:
+    """Only answered turns whose text passed evidence validation (first or second try).
+
+    A quantitative forecast answer is cached only when every part is complete and comes from
+    the forecast rows alone: lineage and evaluation read the forecast ledger, which changes
+    without a new dataset version, and a part that was unavailable must be asked again."""
+    parts = parts or {}
+    if any(k in parts for k in ("lineage", "evaluation")) or any(
+            v not in ("answered", "unavailable_by_design") for v in parts.values()):
+        return False
     return (outcome == "answered" and bool(turn)
             and (validation or {}).get("status") in ("passed", "regenerated")
             and any(e["event"] == "token" for e in events))

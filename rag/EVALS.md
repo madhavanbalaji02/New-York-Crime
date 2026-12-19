@@ -4,7 +4,7 @@ There are three separate suites. They measure different things and must not be m
 
 | Suite | What it measures | Model / database | Cost | Where it runs |
 |---|---|---|---|---|
-| **Offline** (`nyc_crime_rag.evals.offline`, 240 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
+| **Offline** (`nyc_crime_rag.evals.offline`, 243 cases) | Deterministic behaviour of the code around the model: routing, entity and period resolution, clarifications, compiled-SQL safety, claim validation, follow-up merging, forecast conversations (slots, availability), guardrails, the SQL guard | Scripted model replies; no database | Free | Every pull request (CI) |
 | **Live** (`nyc_crime_rag.evals.run`, 72 cases) | End-to-end answer quality on the real stack: correct numbers, routing, entities, follow-ups, clarifications, privacy, fallbacks, latency, model calls | Real Groq models, real Postgres/Neo4j | About 3–5 model requests a case, against the free tier's ~200 a day | By hand, or the `Chat eval` workflow on the host's self-hosted runner. Never on pull requests |
 | **Load** (`rag/loadtest`) | Concurrency, overload, isolation, failure handling, shutdown | Fake model and databases, real API code | Free | Locally; a short invariant check in CI ([loadtest/README.md](loadtest/README.md)) |
 
@@ -29,7 +29,7 @@ Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are six kinds:
   that a specific kind of wrong answer is rejected with the expected problem: wrong row,
   wrong unit, unbound number, reversed ranking, ignored tie, unstated truncation, wrong
   forecast bound, causal or safety language, and so on.
-- `conversation` (18): a whole multi-turn chat through the real graph, with a scripted
+- `conversation` (21): a whole multi-turn chat through the real graph, with a scripted
   planner reply per turn and synthetic forecast tables. The last turn's route, outcome,
   forecast availability reason, missing slots, stored plan and window are checked, plus
   whether the forecast tables were queried and how many planner and answer calls it took. A
@@ -41,12 +41,31 @@ Cases are in `src/nyc_crime_rag/evals/offline_cases.yaml`. There are six kinds:
 - `sql` (13): destructive or exfiltrating SQL that the guard must refuse.
 - `text` (4): privacy and guardrail text checks.
 
-**Categories:** forecast-conversations 24, rate-comparison 20, misspellings-aliases 17,
+**Categories:** forecast-conversations 27, rate-comparison 20, misspellings-aliases 17,
 counts 15, periods 15, destructive-sql 13, follow-ups 12, rates 11, rankings 11, bypass 11,
 safest-lowest-rate 9, injection 9, geography 8, multi-area 8, ambiguity 8, forecasts 8,
 privacy 8, causal-risk 8, spanish 8, shares 6, nulls 6, truncation 5.
 
-**Result (2026-12-18, branch feat/forecast-intelligence-v2):** 240/240 pass. Routing 65/65,
+**Result (2026-12-19, branch fix/quant-forecast-conversations, explicit forecasts and
+code-built forecast answers):** 243/243 pass, every category unchanged. The production turns
+of 2026-12-19 are pinned in `tests/test_explicit_forecast.py` (70 tests): both questions word
+for word, planned by code and answered with all seven rows; schema-failure recovery through the
+real model layer and `api._run_turn`; what stays with the planner (borough and neighborhood
+names, several areas or periods, comparisons, rates, history, unsupported types, Spanish).
+Compiled historical SQL and parameters are byte-identical to main for every offline case and
+planner fixture (104 compile calls).
+
+**Previous result (2026-12-18, branch fix/quant-forecast-conversations):** 243/243 pass. Routing
+67/67, entity resolution 51/51, periods 32/32, clarification 19/19, compiled-SQL safety 66/66,
+claim validation 91/91, follow-ups 12/12, guardrails 57/57, SQL guard 13/13, forecast
+conversations 27/27. Three new cases pin quantitative follow-ups: "Using those three point
+forecasts, calculate their total and daily mean" re-runs the stored request with no planner
+call and quotes the total and mean computed in code (never the summed bounds); the same
+follow-up with no forecast in the conversation is a clarification with no query; a request for
+a weekly interval gets the fixed "not available" statement. The conversation runner now also
+compares the enumerated `parts` of the answer.
+
+**Previous result (2026-12-18, branch feat/forecast-intelligence-v2):** 240/240 pass. Routing 65/65,
 entity resolution 50/50, periods 31/31, clarification 19/19, compiled-SQL safety 66/66, claim
 validation 91/91, follow-ups 12/12, guardrails 57/57, SQL guard 13/13, forecast conversations
 24/24. The six new forecast-conversation cases pin forecast period provenance: a period the

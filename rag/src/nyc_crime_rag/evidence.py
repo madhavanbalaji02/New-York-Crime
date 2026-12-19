@@ -91,6 +91,10 @@ class Evidence:
     # Forecasts: where the period came from (user_explicit, follow_up_preserved or
     # deterministic_default); a default period is labelled as such wherever it is shown.
     period_source: str | None = None
+    # Forecast arithmetic computed by code (quant.compute) from full-precision point values:
+    # typed results (operation, source field, source rows and dates, n, unrounded value,
+    # display value, unit). Kept out of `extra` so their figures are never claim-free context.
+    derived: list[dict] = field(default_factory=list)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
@@ -105,6 +109,13 @@ class Evidence:
                        "truncated": self.truncated, "rows_shown": len(shown), "rows": shown},
             "metric_semantics": self.semantics, "exact_summary": self.summary,
             "caveats": self.caveats, **({"details": self.extra} if self.extra else {}),
+            **({"derived_figures": [
+                {"derived_id": d["id"], "operation": d["operation"],
+                 "source_field": d["source_field"], "n": d["n"], "value": d["display"],
+                 "unit": d["unit"], "dates": f"{d['source_dates'][0]} to {d['source_dates'][-1]}",
+                 **({"area": d["area"]} if d.get("area") else {}),
+                 **({"crime_type": d["crime_type"]} if d.get("crime_type") else {})}
+                for d in self.derived]} if self.derived else {}),
         }
         return json.dumps(packet, default=str, ensure_ascii=False)
 
@@ -133,9 +144,14 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
     """(violations, validated claims). An empty violation list means the answer may be shown."""
     problems: list[str] = []
     table = claim_rules.Table.from_evidence(ev)
-    checked, claim_problems = claim_rules.check_claims(table, claims)
-    problems += claim_problems
-    problems += claim_rules.bind_text(answer, checked, ev, table)
+    try:
+        checked, claim_problems = claim_rules.check_claims(table, claims)
+        problems += claim_problems
+        problems += claim_rules.bind_text(answer, checked, ev, table)
+    except Exception as exc:  # noqa: BLE001 - a malformed reply is rejected, never a crash
+        # Whatever the model wrote, a shape the checks did not expect is a rejection (and so
+        # regeneration, then the data-only answer), never an unhandled error.
+        return [f"the claims could not be checked ({type(exc).__name__})"], []
     for rx, why in _UNSUPPORTED:
         m = rx.search(answer)
         if m:
@@ -203,9 +219,20 @@ def _metric_cols(ev: Evidence) -> list[str]:
             if (ev.semantics.get("columns", {}).get(c, {}) or {}).get("kind") != "dimension"]
 
 
+# Rows the data-only answer writes out: a forecast lists every day asked for (up to two
+# months), other results their first five.
+DATA_ONLY_ROWS = 5
+DATA_ONLY_FORECAST_ROWS = 62
+
+
+def _data_only_rows(ev: Evidence) -> int:
+    return DATA_ONLY_FORECAST_ROWS if ev.dataset == "forecast" else DATA_ONLY_ROWS
+
+
 def data_only_claims(ev: Evidence) -> list[dict]:
     """Claims for every figure `data_only_answer` quotes (so it passes the same validator)."""
-    return [cell_claim(ev, i, c) for i in range(min(5, len(ev.rows))) for c in _metric_cols(ev)
+    return [cell_claim(ev, i, c) for i in range(min(_data_only_rows(ev), len(ev.rows)))
+            for c in _metric_cols(ev)
             if isinstance(ev.rows[i].get(c), int | float)
             and not isinstance(ev.rows[i].get(c), bool)]
 
@@ -245,11 +272,12 @@ def data_only_answer(ev: Evidence) -> str:
             for r in ev.rows for side in claim_rules.SIDES):
         # The header already names both windows; rows labelled differently keep their labels.
         dim_cols = [c for c in dim_cols if c not in ("earlier_period", "later_period")]
-    for r in ev.rows[:5]:
+    shown = _data_only_rows(ev)
+    for r in ev.rows[:shown]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
         values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
         lines.append(f"- {label + ' — ' if label else ''}{values}")
-    if ev.row_count > 5:
+    if ev.row_count > shown:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")
     if ev.truncated:
         lines.append("The result was capped, so the table is not the complete result.")

@@ -7,24 +7,42 @@ family, so structured output and reasoning effort behave the same, with its own 
 When every model is busy, RateLimited says how long until the first one frees up, so the chat
 can give a real wait instead of "try again in a minute" when a daily limit is used up.
 LangChain's own retries are disabled (max_retries=0) so the policy is in one place.
+
+Structured output: when a model's reply does not fit the requested JSON schema (Groq's 400
+`json_validate_failed`, or LangChain refusing to parse it), the same request moves to the next
+model once; the failed model is not marked busy (it is not out of quota). When every model it
+was tried on failed that way, StructuredOutputFailed is raised for the caller to answer with a
+controlled message. Other errors (authentication, permission, any other bad request) are never
+retried. Failures are logged by category, exception class, provider error code, model and call
+site only: never the provider's response body, the model's failed generation or any prompt.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any
 
 import groq
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage
 from langchain_groq import ChatGroq
+from pydantic import ValidationError
 
 from nyc_crime_rag.config import settings
 
 log = logging.getLogger(__name__)
+
+# Groq error codes meaning "the reply did not fit the schema" (the request itself was fine).
+SCHEMA_ERROR_CODES = frozenset({"json_validate_failed"})
+# Models a schema failure may move to after the first: the configured fallback, once.
+MAX_SCHEMA_ATTEMPTS = 2
+_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 # Seconds to treat a model as busy when Groq gives no retry-after.
 _DEFAULT_BUSY_S = 60.0
@@ -41,6 +59,52 @@ class RateLimited(Exception):
     def __init__(self, message: str, retry_after: float | None = None):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class StructuredOutputFailed(Exception):
+    """Every model tried returned a reply that does not fit the schema. Carries enumerated
+    facts only (never the reply or the provider's message)."""
+
+    def __init__(self, models: list[str], code: str):
+        super().__init__(f"structured output failed on {len(models)} model(s) ({code})")
+        self.models = list(models)
+        self.code = code
+
+
+def provider_code(exc: BaseException) -> str:
+    """The provider's error code ("json_validate_failed") when it is a plain identifier, else
+    a fixed label. Read from the parsed body's `code` field only; the body is never logged."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        inner = body.get("error") if isinstance(body.get("error"), dict) else body
+        code = inner.get("code")
+        if isinstance(code, str) and _CODE.match(code):
+            return code
+    if isinstance(exc, OutputParserException):
+        return "output_parser"
+    if isinstance(exc, ValidationError):
+        return "schema_validation"
+    return "unknown"
+
+
+def is_schema_failure(exc: BaseException) -> bool:
+    """A reply that did not fit the requested schema: worth one try on the fallback model.
+    Authentication, permission, rate limits and other bad requests are not."""
+    if isinstance(exc, groq.BadRequestError):
+        return getattr(exc, "status_code", None) == 400 and provider_code(exc) in \
+            SCHEMA_ERROR_CODES
+    return isinstance(exc, OutputParserException | ValidationError)
+
+
+def _call_site() -> str:
+    """file:function of the first frame of our own code outside this module (no values)."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if "nyc_crime_rag" in name and not name.endswith("llm.py"):
+            return f"{name.rsplit('/', 1)[-1]}:{frame.f_code.co_name}"
+        frame = frame.f_back
+    return "unknown"
 
 
 class Model:
@@ -84,12 +148,17 @@ def _retry_after(exc: groq.RateLimitError) -> float | None:
 
 
 async def _with_models(call: Callable[[str], Awaitable[Any]]) -> Any:
-    """Run call(model_name) on the first model that is not rate limited."""
+    """Run call(model_name) on the first model that is not rate limited; a reply that does
+    not fit the schema moves to the next model once."""
     max_wait = settings().rate_limit_max_wait_s
     last: groq.RateLimitError | None = None
+    schema_failed: list[str] = []
+    schema_code = "unknown"
     for name in model_names():
         if _busy_until.get(name, 0.0) > time.monotonic():
             continue
+        if len(schema_failed) >= MAX_SCHEMA_ATTEMPTS:
+            break
         for attempt in (1, 2):
             try:
                 result = await call(name)
@@ -109,6 +178,18 @@ async def _with_models(call: Callable[[str], Awaitable[Any]]) -> Any:
                 log.warning("Groq rate limit on %s; busy for %.0fs, trying the next model",
                             name, wait or _DEFAULT_BUSY_S)
                 break
+            except Exception as exc:
+                if not is_schema_failure(exc):
+                    raise  # authentication, permission, any other bad request: no retry
+                schema_failed.append(name)
+                schema_code = provider_code(exc)
+                log.warning("model call failed: category=structured_output class=%s code=%s "
+                            "model=%s at=%s", type(exc).__name__, schema_code, name,
+                            _call_site())
+                break  # not a capacity problem: the model stays available
+    if schema_failed:
+        # Raised without the provider's exception attached: its message carries the reply.
+        raise StructuredOutputFailed(schema_failed, schema_code) from None
     now = time.monotonic()
     waits = [_busy_until[n] - now for n in model_names() if n in _busy_until]
     retry = max(min(waits), 0.0) if waits else None

@@ -50,6 +50,23 @@ those changes, with what is still open, is in `docs/PRODUCTION_READINESS.md`.
 | Capacity checked at admission, claimed later | Capacity **reserved** at admission, so a burst gets 503 + Retry-After instead of an accepted stream that fails |
 | Tests only | Plus a 196-case offline eval in CI ([EVALS.md](EVALS.md)) and load/failure tests ([loadtest/README.md](loadtest/README.md)) |
 
+### What changed on 2026-12-18: quantitative forecast follow-ups
+
+| Before | Now |
+|---|---|
+| A turn that raised after `plan` or `route` left its proposed forecast slots, plan and places in the checkpoint (LangGraph saves after every node), and the next short reply in that thread was read against the failed request | **Transactional turns**: nodes propose `turn_slots`; only the `answer` node commits `forecast_slots` and `last`, and only for `answered`, `clarify`, `unavailable` and `off_topic`. A failure, rate limit, cancellation, `query_error` or `no_valid_query` keeps the previous committed state exactly |
+| "Total and mean of those forecasts" went to the planner and then to an answer model told never to do arithmetic: no total, or a generic error | **Deterministic forecast arithmetic** (`quant.py`): total, mean, minimum, maximum and day count over the full-precision point forecasts, re-running the stored typed request with no planner call; typed derived evidence checked by `quant.verify` and the `derived` claim type |
+| Compound questions (forecast + arithmetic + lineage + evaluation) had no representation: the extra asks were dropped or left to prose | **Typed parts** read from the user's words: aggregations, weekly-interval request, lineage (forecast ledger rows matched to the rows shown) and evaluation (closest stored `forecast_evaluation` slice, n < 30 insufficient). Each part has its own outcome; a missing evaluation never fails the forecast |
+| A claim the validator didn't expect (a list as a comparison relation) raised and ended the turn with the generic error; the API logged the exception with its message | Any malformed claim is a **rejection** (regeneration, then the data-only answer); the API logs the failure kind, exception type and code location only |
+
+### What changed on 2026-12-19: explicit forecasts, structured-output recovery, code-built forecast answers
+
+| Before | Now |
+|---|---|
+| Every new question went to the planner model. When Groq refused the plan's structured output (400 `json_validate_failed`), `_with_models` let the error escape without trying the fallback model, and the turn ended with the generic error | **Explicit forecast requests are planned by code** (`forecast_slots.explicit_request`) when the message itself names a forecast, exactly one supported crime type, exactly one numbered area (precinct, council district or neighborhood code) and exactly one calendar date or date range not yet past. Anything else, including borough and neighborhood names, a second area or period, comparisons, rates, history, unsupported types, Spanish and privacy requests, goes to the planner as before |
+| A planner structured-output failure was the generic "Something went wrong" | **One fallback try** for a reply that does not fit the schema (`json_validate_failed`, LangChain parser or schema errors); the failed model is not marked busy. When every model tried failed that way, the turn ends with the fixed planning message (outcome `planning_error`) and `done`, committing nothing. Authentication, permission, rate limits and other bad requests are not retried as schema failures |
+| A forecast answer was written by the answer model and had to bind about 21 figures with claims; any figure the packet did not type (the 80% interval level, the horizon) was `unbound_number`. Two rejections gave the data-only answer, which wrote five rows and "see the table" | **The forecast answer is written by code** (`forecast_answer.py`) from the typed rows: every row (date, point forecast, likely range), what the range is, that daily bounds are never added into a multi-day range, the training-data cutoff and horizon from each row's snapshot batch, and what the values are not. It passes the same validator (one claim per figure, unchanged rules, including the claim cap), checked against the packet plus the typed facts it quotes; the written-answer path's packet is unchanged. The data-only fallback lists every forecast day (up to 62) |
+
 ## 1. Decisions already made (not reopened here)
 
 Neo4j holds a rolling 5-full-years window (2021-01-01 onward in 2026), reached **through the
@@ -87,6 +104,13 @@ Design response, regardless of plan:
   (gpt-oss-20b: same family, its own free quota of 100 requests a day). When every model is
   busy, reply with the real wait ("try again in about 14 minutes"; "in a minute" for short
   waits) and outcome `rate_limited`.
+- **Structured-output failures** (the reply did not fit the requested JSON schema: Groq's 400
+  `json_validate_failed`, or LangChain refusing to parse it): the same request moves to the next
+  model once, without marking the first busy. If every model tried failed that way,
+  `llm.StructuredOutputFailed` is raised and the API answers with a fixed planning message
+  (outcome `planning_error`), then `done`. Other errors are not retried. The log line carries
+  the category, exception class, provider error code, model and call site only: never the
+  provider's body, its `failed_generation`, or any prompt.
 
 Even so, the free tier supports a handful of users: **it is suitable for a portfolio demo
 only**. Move to Groq's Developer plan (or another paid model API) before any real public use.
@@ -119,6 +143,15 @@ paying an LLM call per hand-off.
 ## 4. Nodes
 
 ### ① `plan` (LLM, structured output, then code)
+
+Before the planner model, in order: arithmetic on the forecast shown (`quant.py`), a short
+slot reply to a stored forecast request (`forecast_slots.read_reply`), and an **explicit
+forecast request** (`forecast_slots.explicit_request`, no model call): one forecast, one
+supported crime type, one numbered area resolved by the area lookup's own reference patterns
+(`knowledge.lookup.direct_references_in`) and one calendar date or range, read with the same
+vocabularies and date reader the planner path uses. Its plan goes through the same
+normalisation, `check_plan`, follow-up merge and forecast gate as a planner plan. The turn
+metrics record `planner: deterministic | model`.
 
 Since 2026-12-17 the plan also carries structured **semantic fields** (`semantic.SemanticFields`):
 `dataset` (complaints | arrests | shootings | demographics | subway | compstat | forecast |
@@ -330,12 +363,86 @@ type, horizon up to 150 days past the latest data); no performance figures are q
   predicted count with its low–high range.
 - Past dates in `predictions` are backtests: "predicted vs actual" questions are possible.
 
+### Quantitative forecast follow-ups (`quant.py`)
+What a forecast question asks besides the rows is read from the user's words by code
+(`quant.read`), never from the planner and never from a previous answer's prose:
+
+| Part | Read from | Answered from | When it can't be answered |
+|---|---|---|---|
+| aggregations: total, mean, min, max, number of days | "total", "sum", "mean", "average", "lowest", "highest", "how many days" ("do not add the bounds" is not a request) | the forecast rows' full-precision point values (`predicted_exact`), `math.fsum` in Python | "could not be computed and checked" (never a guess) |
+| weekly interval | "weekly interval", "range for the total", ... | nothing: fixed text | always: *"A statistically valid weekly interval is not available. Daily interval bounds cannot be added to create one."* |
+| lineage | "model name/version", "issue time", "training cutoff", "horizon", "commit" | `forecast_issued` ⋈ `forecast_model_run`, matched per row on (target date, training cutoff) **and** the issued point value equal to the one shown | "not recorded" per field, with the reason (ledger unreadable, summed forecasts, no matching row) |
+| evaluation | "MAE", "WAPE", "bias", "coverage", "out-of-sample", "accuracy", ... | `forecast_evaluation` (predictor `model`) ⋈ its run, the closest slice in a fixed order | *"No finalized matching evaluation is available yet."*; n < 30: insufficient evidence, no metrics |
+
+**Arithmetic follow-up.** A message is arithmetic on the forecast shown only when it asks for
+an aggregation, points back at the rows shown (it mentions forecasts, or "those" / "these" /
+"them" stand alone or before days, values, numbers, figures or rows) and names no dates, past
+period or year. It then re-runs the stored typed forecast request (area, crime type, dates
+and period source exactly as committed; no planner call). With no committed forecast, a
+message that mentions forecasts gets a clarification (fixed text, no query, the committed
+slots kept); anything else ("the total last month", "the average of these neighborhoods",
+"the total of those robberies in 2024") is an ordinary question for the planner. The rows may have been
+refreshed by the nightly batch since the previous answer: the figures are always computed
+from the rows shown with them.
+
+**Why daily bounds are never summed.** `low`/`high` are the 10th and 90th percentiles of each
+day's forecast distribution. Quantiles are not additive: the sum of seven 10th percentiles is
+not the 10th percentile of the weekly total (it is far too wide when days are independent,
+and still wrong when they are correlated). A valid weekly interval needs the joint
+distribution, which the models don't produce, so none is built.
+
+**Derived evidence and its check.** Each result is typed: operation, source field (a point
+column only: `predicted` / `predicted_crimes`), source row ids and dates, n, the unrounded
+value, the display value (2 decimals) and the unit. `quant.verify` recomputes the formula from
+the source values, checks every source value against the row shown (same date, rounds to the
+displayed cell), refuses any bound column and checks the display rounding. Derived figures go
+in `Evidence.derived` (not `extra`, whose numbers are claim-free context) and in the packet as
+`derived_figures`; the writer may cite one only with a `derived` claim, which is re-verified,
+and the summary's total/average of the rounded point column is removed so there is one total.
+The answer text for the parts is built by code after the validated answer; the writer is
+told not to restate them.
+
+**Lineage rules.** Only rows the ledger holds for the exact forecast shown count (the ledger
+keeps the first forecast issued from each data cutoff; a later nightly retrain from the same
+cutoff can change the served value, which then has no lineage). Issue time is
+`forecast_created_at`, never inferred from dates; the code commit is the one stored on the
+model run, never the deployed one. Borough, citywide and daily-total forecasts are sums with
+no per-row ledger record: "not recorded".
+
+**Evaluation rules.** Finalized issued-forecast outcomes only (forecasts compared with counts
+NYPD published later), distinguished from a training holdout. Slice order: crime type × area
+(all horizons) → crime type × all areas × the horizon bucket of the forecast shown (or all
+horizons when it spans two buckets) → crime type × all areas → all crime types × area. A
+closest slice is named as such, with the evaluation date, outcome data version, forecast days
+and the evaluated model run (said when it is not the run that issued the forecast). n < 30 is
+insufficient evidence; coverage with fewer than 30 ranged days likewise; WAPE without actuals is
+"not recorded"; nothing missing becomes zero; no single metric is called accuracy.
+
+**Parts and outcomes.** The `done` event carries `parts` (forecast, aggregations,
+weekly_interval, lineage, evaluation: enumerated values only). A forecast with an unavailable
+part is still answered, with that part typed. Answers with lineage or evaluation are never
+cached (the ledger changes without a new dataset version), nor are answers with an
+unavailable part.
+
+**Not supported.** Arithmetic other than the five operations, arithmetic across different
+forecasts or turns, arithmetic on historical counts, weekly intervals, and lineage or
+evaluation for borough/citywide sums. The planner schema still has no field for these parts:
+they are read from the words, which covers the phrasings in the tests and offline cases, not
+every phrasing.
+
 ### `knowledge` (code)
 Vector search (TEI, with the bge query prefix) over `GlossaryEntry` (top 3) and `AreaProfile`
 (resolved place first, otherwise top 2). Used alone for definition questions and as context for
 the others.
 
 ### ③ `answer` (evidence → LLM → validator)
+
+**Forecasts are the exception** (since 2026-12-19): an answered forecast is written by code
+from its typed rows (`forecast_answer.compose`) and checked by the validator below, with
+validation status `code_built` (not cached, like data-only answers). The answer model writes a
+forecast answer only when that is unavailable: a Spanish forecast, or a code-built text that
+failed its own check (logged by problem kind).
+
 Code first builds an **evidence packet** (`evidence.Evidence`): dataset and data version,
 resolved entities, the exact period, the query and its bound parameters, ≤30 result rows plus
 the row count and truncation flag, each column's metric semantics, the exact summary
@@ -426,6 +533,28 @@ numeric x. Charts reuse the dashboard's palette and dark theme.
   short answer), the last result rows (capped at 200) and **`last`**: the previous answered
   turn's structured plan, resolved entities, query, bound parameters, dataset version and a
   result reference, which follow-ups modify deterministically.
+- **Which outcomes commit state.** Durable fields are `turns`, `last` and `forecast_slots`;
+  everything else is per run. Nodes before `answer` only propose (`turn_slots`, `plan`,
+  `places`, ...). The `answer` node commits:
+
+  | Turn ends with | `forecast_slots` | `last` | `turns` |
+  |---|---|---|---|
+  | `answered` (validated, regenerated or data-only answer) | the turn's slots | the turn's plan, entities, query (data / forecast / visit) | + this turn |
+  | `clarify` (incl. a pending forecast request), `unavailable`, `off_topic` | the turn's slots (a pending request is typed state; a non-forecast question clears them) | unchanged | + this turn |
+  | `query_error`, `no_valid_query` (a typed message was shown) | unchanged | unchanged | unchanged |
+  | planning error, query exception, answer-model error, validator crash, rate limit, cancellation, any exception | unchanged | unchanged | unchanged |
+
+  **A turn that does not commit is not stored at all** (since 2026-12-19). LangGraph writes
+  checkpoint rows as the run goes (the message, the plan, places, slots, and for a failed step
+  an `__error__` write that can carry an exception's text). The API records the thread's
+  checkpoint keys before the run and, unless the outcome is one of the committing outcomes
+  above, deletes in one transaction exactly the rows the run added (shielded, so a cancelled
+  turn is discarded too). `chat_threads.last_seen` is touched only by a committed turn. The
+  error event is still sent to the page. `tests/test_turn_state_postgres.py` compares every
+  row of `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `chat_threads` and
+  `chat_cache` as text before and after each failure on the real saver. A data-only
+  answer commits because what the user sees is the code-built, checked rows of the new plan.
+  Privacy refusals never reach the graph and store nothing.
 - **Caches** (`answer_cache.py`, table `chat_cache`): query results by (SQL, parameters,
   dataset version); plans by (normalised question, New York date, dataset, prompt and model
   versions) → plan hash; answers by (plan hash, dataset, prompt and model versions). Only
@@ -448,8 +577,19 @@ Events, in order:
 | `chart` | Vega-Lite spec (data inlined) |
 | `query` | `{"language": "cypher" \| "sql" \| "forecast", "text": "...", "source": "graph" \| "sql" \| "forecast"}` |
 | `guardrail` | `{"rule": "privacy", "action": "refused"}` (privacy refusals only) |
-| `done` | `{"trace_id", "outcome", "data_through": "2026-11-27", "route", "validation", "llm_calls"}` |
+| `done` | `{"trace_id", "outcome", "data_through": "2026-11-27", "route", "validation", "parts", "llm_calls"}` |
 | `error` | `{"message", "outcome"}` |
+
+Every stream ends with `done`, after an `error` event when the turn failed. Typed endings:
+`clarify`, `unavailable` (forecast not generated / outside the horizon / stale / no rows),
+`query_error` (query rejected by the contract), `rate_limited` (error event with
+`retry_after`), `busy`, `refused`, and `error` for anything unexpected (fixed text: nothing from
+the exception, SQL or model output reaches the user). Partial answers are `answered` with
+`parts` saying which part is unavailable (`evaluation: unavailable | insufficient_evidence`,
+`lineage: not_recorded | partial`, `weekly_interval: unavailable_by_design`). A validation
+fallback is `answered` with `validation: data_only`. The log line for an `error` names its kind
+(`model_error`: provider error or a reply the schema refused; `query_error`;
+`internal_error`), the exception type and the code location, never its message.
 
 **Privacy refusals** are deterministic and model independent. `api.chat` checks the message with
 `resolve.privacy_request` (named people, where someone lives, a person's address, phone or home,

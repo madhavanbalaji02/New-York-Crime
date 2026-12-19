@@ -17,15 +17,17 @@ import re
 from contextlib import asynccontextmanager
 from typing import Literal
 
+import groq
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from langchain_core.exceptions import OutputParserException
 from langfuse import Langfuse, get_client, propagate_attributes
 from langfuse.langchain import CallbackHandler
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from nyc_crime_rag import agent, answer_cache, llm, observability, resolve
 from nyc_crime_rag.concurrency import (
@@ -106,6 +108,56 @@ async def _touch_thread(thread_id: str) -> None:
         await conn.execute(
             "INSERT INTO chat_threads (thread_id) VALUES (%s) "
             "ON CONFLICT (thread_id) DO UPDATE SET last_seen = now()", (thread_id,))
+
+
+# LangGraph's checkpoint tables and the key of a row within one thread. The saver only ever
+# inserts rows under new keys while a turn runs (a new checkpoint id, a new channel version, a
+# new task id), so the rows a turn wrote are exactly the keys that were not there before it.
+_CHECKPOINT_TABLES = (
+    ("checkpoints", ("checkpoint_ns", "checkpoint_id")),
+    ("checkpoint_blobs", ("checkpoint_ns", "channel", "version")),
+    ("checkpoint_writes", ("checkpoint_ns", "checkpoint_id", "task_id", "idx")),
+)
+
+
+async def _checkpoint_keys(conn, thread_id: str) -> dict[str, set[tuple]]:
+    keys: dict[str, set[tuple]] = {}
+    for table, cols in _CHECKPOINT_TABLES:
+        cur = await conn.execute(
+            f"SELECT {', '.join(cols)} FROM {table} WHERE thread_id = %s", (thread_id,))
+        keys[table] = {tuple(r.values()) if isinstance(r, dict) else tuple(r)
+                       for r in await cur.fetchall()}
+    return keys
+
+
+async def _turn_start(thread_id: str) -> dict[str, set[tuple]] | None:
+    """The thread's checkpoint rows before a turn runs (keys only). None only without the
+    PostgreSQL checkpointer (unit tests on an in-memory graph): the service always has it."""
+    if app_state.get("cp_pool") is None:
+        return None
+    async with app_state["cp_pool"].connection() as conn:
+        return await _checkpoint_keys(conn, thread_id)
+
+
+async def _forget_turn(thread_id: str, before: dict[str, set[tuple]]) -> None:
+    """Delete every checkpoint row a turn wrote, in one transaction, so a turn that did not
+    commit leaves the conversation exactly as it was: its message, plan, slots, places and the
+    error LangGraph records for a failed step (which can carry an exception's text) are not
+    kept. Rows that existed before the turn are not touched."""
+    try:
+        async with app_state["cp_pool"].connection() as conn, conn.transaction():
+            for table, cols in _CHECKPOINT_TABLES:
+                now = (await _checkpoint_keys(conn, thread_id))[table]
+                added = sorted(now - before[table])
+                if not added:
+                    continue
+                match = " AND ".join(f"{c} = %s" for c in cols)
+                async with conn.cursor() as cur:
+                    await cur.executemany(
+                        f"DELETE FROM {table} WHERE thread_id = %s AND {match}",
+                        [(thread_id, *key) for key in added])
+    except Exception as exc:  # noqa: BLE001 - the turn has already failed; say so, no values
+        log.error("failed turn could not be discarded: %s", type(exc).__name__)
 
 
 async def _sweep_threads() -> None:
@@ -236,10 +288,14 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
         # Enumerated facts only (the eval suite reads them): no text, no parameters.
         "route": final.get("route") or "",
         "validation": (final.get("validation") or {}).get("status", ""),
+        # Enumerated outcome per part of a quantitative forecast answer (forecast,
+        # aggregations, weekly_interval, lineage, evaluation); {} for other answers.
+        "parts": (final.get("parts") or {}) if outcome not in ("error", "rate_limited") else {},
         "llm_calls": tm.llm_calls}})
     await channel.finish()
-    with contextlib.suppress(Exception):
-        await _touch_thread(req.thread_id)
+    if outcome in agent.COMMIT_OUTCOMES:  # a turn that did not commit leaves no trace
+        with contextlib.suppress(Exception):
+            await _touch_thread(req.thread_id)
 
 
 async def _answer(req: ChatRequest, message: str, channel: Channel,
@@ -249,12 +305,18 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
     graph = app_state["graph"]
     final: dict = {}
     recorded: list[dict] = []
+    # Transactional turns: the rows this turn writes to the checkpointer are deleted again
+    # unless it ends in a committing outcome (agent.COMMIT_OUTCOMES): on an exception, a rate
+    # limit, a planning error, a query error or a cancellation.
+    before: dict[str, set[tuple]] | None = None
+    committed = False
     try:
         ctx = await agent.data_context()
         first = not (await graph.aget_state(config)).values.get("turns")
         if first and await _replay_cached(message, config, channel, models, ctx):
             observability.metrics().set(answer_cache="hit")
             return {"outcome": "answered", "route": "cache", "context": ctx}, "answered"
+        before = await _turn_start(req.thread_id)
         async for mode, chunk in graph.astream(
                 {"message": message}, config, stream_mode=["custom", "values"]):
             if mode == "custom":
@@ -263,8 +325,10 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             else:
                 final = chunk
         outcome = final.get("outcome") or "answered"
+        committed = outcome in agent.COMMIT_OUTCOMES
         turn = (final.get("turns") or [None])[-1]
-        if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn):
+        if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn,
+                                            final.get("parts")):
             with contextlib.suppress(Exception):
                 await answer_cache.put_answer(
                     app_state["cp_pool"], message, ctx["dataset_version"],
@@ -277,12 +341,58 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             "message": llm.busy_message(exc.retry_after),
             "retry_after": exc.retry_after, "outcome": "rate_limited"}})
         return final, "rate_limited"
-    except Exception:
-        log.exception("chat turn failed")
+    except llm.StructuredOutputFailed as exc:
+        # The question could not be planned: every model tried returned a reply that did not
+        # fit the plan schema. Enumerated facts only in the log; nothing was committed.
+        log.error("chat turn failed: planning_error (structured_output %s on %d model(s) at "
+                  "%s)", exc.code, len(exc.models), _where(exc))
+        await channel.send({"event": "error", "data": {
+            "message": PLANNING_ERROR_MESSAGE, "outcome": "planning_error"}})
+        return final, "planning_error"
+    except Exception as exc:  # noqa: BLE001 - every turn ends with a typed event
+        # Classified for the logs by exception type and code location only: an exception's
+        # message or traceback locals can carry the question, SQL, values or model output.
+        log.error("chat turn failed: %s (%s at %s)", failure_kind(exc), type(exc).__name__,
+                  _where(exc))
         await channel.send({"event": "error", "data": {
             "message": "Something went wrong answering that. Please try again.",
             "outcome": "error"}})
         return final, "error"
+    finally:
+        if before is not None and not committed:
+            # shielded: a cancelled turn is still discarded before the task ends
+            await asyncio.shield(_forget_turn(req.thread_id, before))
+
+
+PLANNING_ERROR_MESSAGE = (
+    "I couldn't work out how to answer that question just now. Please try again, or ask it "
+    "more simply (for example: a crime type, an area and dates).")
+
+
+# Exceptions that come from the model provider or from a model reply the schema refused (the
+# planner's structured output). The user sees the same safe message; the logs say which.
+def failure_kind(exc: BaseException) -> str:
+    """model_error (provider or schema), query_error (database) or internal_error."""
+    if isinstance(exc, groq.APIError | ValidationError | OutputParserException
+                  | llm.StructuredOutputFailed):
+        return "model_error"
+    module = type(exc).__module__ or ""
+    if module.startswith(("psycopg", "asyncpg")) or type(exc).__name__ in (
+            "InvalidQuery", "CypherError", "GraphUnavailable"):
+        return "query_error"
+    return "internal_error"
+
+
+def _where(exc: BaseException) -> str:
+    """file:line:function of the innermost frame of our own code (no values)."""
+    tb = exc.__traceback__
+    found = "unknown"
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        if "nyc_crime_rag" in code.co_filename:
+            found = f"{code.co_filename.rsplit('/', 1)[-1]}:{tb.tb_lineno}:{code.co_name}"
+        tb = tb.tb_next
+    return found
 
 
 def privacy_events(message: str) -> list[dict]:

@@ -446,6 +446,91 @@ async def read_reply(message: str, today: dt.date, lookup: Lookup) -> Reply | No
     return reply
 
 
+# ── an explicit, complete forecast request (no planner) ─────────────────────────────────
+
+
+@dataclass
+class Explicit:
+    """A forecast request whose every slot the user's own words name unambiguously."""
+    crime_type: str
+    place: dict  # {"mentioned", "primary", "candidates"}: resolved by the area lookup
+    window: Window
+
+
+# Anything that makes a request more than "one crime type, one numbered area, one date range"
+# goes to the planner: comparisons, rankings, several areas, rates, history, where/why.
+_NOT_EXPLICIT = re.compile(
+    r"\b(compare[ds]?|comparison|versus|vs|rank\w*|safest|safer|dangerous(?!\s+(drugs?|weapons?))"
+    r"|per\s+(capita|resident|person|100|million)|rates?|neighbou?rhoods|precincts|districts|"
+    r"boroughs|areas|each\s+(area|precinct|neighbou?rhood|district|borough)|by\s+(area|precinct|"
+    r"neighbou?rhood|district|borough)|which|where|why|actual|actuals|observed|happened|"
+    r"last|past|previous|ago|since|yesterday|historical|history)\b", re.IGNORECASE)
+# A list next to the area reference: "the 75th Precinct and Bushwick", "Bushwick or the 75th".
+_LIST_AFTER = re.compile(r"^\s*(,|&|\+|/|\b(and|or|vs\.?|versus|plus|compared|with|to)\b)",
+                         re.IGNORECASE)
+_LIST_BEFORE = re.compile(r"(,|&|\+|/|\b(and|or|vs\.?|versus|plus|with|to|than))\s+(the\s+)?$",
+                          re.IGNORECASE)
+_AREA_PREPOSITION = re.compile(r"\b(in|at|for|of|within|inside|across|near|around)\s+$",
+                               re.IGNORECASE)
+# Another place named with a locative ("in Bushwick", "near Prospect Park"); the words that
+# may follow these prepositions in an explicit request without naming a place:
+_LOCATIVE = re.compile(r"\b(in|at|near|around|inside|within|across)\s+(?:the\s+)?([\w'’.-]+)",
+                       re.IGNORECASE)
+_LOCATIVE_OK = {"a", "an", "each", "every", "all", "total", "full", "order", "terms", "plain",
+                "short", "detail", "particular", "words", "addition", "advance", "case",
+                "daily", "one", "your", "this", "that", "these", "those", "it", "them"}
+
+
+async def explicit_request(message: str, today: dt.date, lookup: Lookup) -> Explicit | None:
+    """The slots of a forecast request that names, in its own words, a forecast, exactly one
+    supported crime type, exactly one numbered area (precinct, council district or
+    neighborhood code) and exactly one calendar date or date range not yet past; otherwise
+    None and the planner reads the message as before.
+
+    Built only from the readers the planner path already uses (forecast words, crime type
+    vocabulary, the named-date window, the area lookup's own reference patterns), so the two
+    paths cannot disagree about what a word means. Ambiguous, unsupported, incomplete,
+    historical, comparative, Spanish and privacy requests are never read here."""
+    if resolve.privacy_request(message) or spanish(message) or not is_forecast_request(message):
+        return None
+    if _NOT_EXPLICIT.search(message) or _ALL_CRIMES.search(message) or \
+            _CITYWIDE.search(message) or re.search(r"\bshoot|\bshot\b|\bgun", message, re.IGNORECASE):
+        return None
+    window = named_window(message, today)
+    if window is None or window.end < today or names_past_period(message, today):
+        return None
+    rest = message.replace(window.phrase, " ")
+    if named_window(rest, today) or forward_window(rest, today) or _WHOLE_MONTH.search(rest) \
+            or _WEEKEND.search(rest):
+        return None  # a second period
+    types = types_in(message)
+    if len(types) != 1 or target_name(types[0]) is None:
+        return None  # none, several, or one the models don't forecast: the planner asks
+    from nyc_crime_rag.knowledge.lookup import BOROUGHS, direct_references_in
+
+    refs = direct_references_in(rest)
+    if len(refs) != 1:
+        return None
+    ref = refs[0]
+    before, after = rest[:ref.start()], rest[ref.end():]
+    if _LIST_AFTER.search(after) or _LIST_BEFORE.search(before):
+        return None
+    lead = _AREA_PREPOSITION.search(before)
+    others = (before[:lead.start()] if lead else before) + " " + after
+    if any(re.search(rf"\b{re.escape(b)}\b", others, re.IGNORECASE) for b in BOROUGHS):
+        return None
+    if any(m.group(2).lower() not in _LOCATIVE_OK for m in _LOCATIVE.finditer(others)):
+        return None  # another place named with "in", "at", "near" ...
+    mentioned = re.sub(r"^the\s+", "", ref.group(0).strip(), flags=re.IGNORECASE)
+    res = await lookup(mentioned)
+    primary = res.get("primary")
+    if not primary or res.get("ambiguous") or primary.get("area_type") not in (
+            "precinct", "council_district", "neighborhood"):
+        return None
+    place = {"mentioned": mentioned, **{k: v for k, v in res.items() if k != "ambiguous"}}
+    return Explicit(crime_type=types[0], place=place, window=window)
+
+
 # ── stored state ──────────────────────────────────────────────────────────────────────
 
 

@@ -27,9 +27,11 @@ from nyc_crime_rag import (
     answer_cache,
     contract,
     diagnostics,
+    forecast_answer,
     forecast_slots,
     llm,
     prompts,
+    quant,
     resolve,
     semantic,
 )
@@ -139,10 +141,24 @@ class State(TypedDict, total=False):
     caveats: list[str]
     # persisted: a forecast request's slots (crime type, area, window) as structured state,
     # pending while one is missing; a short reply fills or replaces only the slot it names
-    # (forecast_slots.py). Empty when the conversation moved on to something else.
+    # (forecast_slots.py). Empty when the conversation moved on to something else. Written
+    # ONLY by the answer node, from turn_slots, when the turn ends in a committing outcome
+    # (COMMIT_OUTCOMES): a turn that fails, is cancelled or ends in an error never changes it.
     forecast_slots: dict
+    # per run: the slots this turn proposes (read by route and the forecast analyst)
+    turn_slots: dict
     # per run: places already resolved for this turn (a forecast slot reply), or None
     preset_places: list[dict] | None
+    # per run: the quantitative parts the message asks for (quant.Request.as_dict()), their
+    # typed results and the enumerated outcome per part
+    quant: dict
+    quant_clarify: bool  # arithmetic asked for with no forecast in the conversation
+    forecast_exact: list[dict]  # per row: full-precision point value and training cutoff
+    derived: list[dict]
+    lineage: list[dict]
+    evaluation: list[dict]
+    partial_note: str | None
+    parts: dict
 
 
 def emit(event: str, data: Any) -> None:
@@ -222,7 +238,14 @@ _RESET = {
     "fallback": False, "contract_violation": False,
     "visit": None, "semantics": {}, "params": {}, "description": {},
     "llm_sql": False, "validation": {}, "caveats": [], "preset_places": None,
+    "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
+    "evaluation": [], "partial_note": None, "parts": {},
 }
+
+# Outcomes that commit the turn's proposed conversation state (forecast_slots, last). Every
+# other ending (query_error, no_valid_query, an exception, a rate limit, a cancellation) keeps
+# the previous committed state exactly: a failed turn never replaces a successful plan.
+COMMIT_OUTCOMES = ("answered", "clarify", "unavailable", "off_topic")
 
 
 async def _lookup_area(name: str) -> dict:
@@ -263,8 +286,37 @@ async def _slot_reply_turn(state: State, ctx: dict, slots: dict,
     turn_metrics().set(follow_up=bool(changed), forecast_slot_reply=True,
                        dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "plan": plan, "context": ctx, "follow_up": changed,
-            "reuse_places": False, "period_note": note, "forecast_slots": merged,
-            "preset_places": list(merged.get("places") or [])}
+            "reuse_places": False, "period_note": note, "turn_slots": merged,
+            "preset_places": list(merged.get("places") or []),
+            "quant": quant.read(message).as_dict()}
+
+
+def _arithmetic_turn(ctx: dict, prior: dict | None, req: quant.Request,
+                     committed: dict | None = None) -> dict:
+    """Arithmetic on the forecast already shown ("those seven point forecasts"): the stored
+    typed forecast request re-run exactly (area, crime type, dates, period source), never the
+    previous answer's prose; with no forecast in the conversation, a clarification. No planner
+    call either way."""
+    if not prior or prior.get("status") != "complete" or not (prior.get("plan") or {}).get(
+            "time_start"):
+        plan = {**semantic.SemanticFields().model_dump(), "intent": "forecast",
+                "standalone_question": "Arithmetic on a forecast", "places": [],
+                "crime_types": [], "clarification": quant.NO_FORECAST_TEXT}
+        log.info("arithmetic follow-up without a forecast: clarification")
+        # The committed slots are proposed unchanged: a pending forecast request survives.
+        return {**_RESET, "plan": plan, "context": ctx, "follow_up": [], "reuse_places": False,
+                "period_note": None, "turn_slots": dict(committed or {}),
+                "quant": req.as_dict(), "quant_clarify": True}
+    slots = {**prior, "plan": dict(prior["plan"])}
+    plan = {**semantic.SemanticFields().model_dump(), **slots["plan"], "intent": "forecast",
+            "clarification": None}
+    plan["standalone_question"] = _forecast_question({**slots, "plan": plan})
+    slots["plan"] = {k: v for k, v in plan.items() if k != "clarification"}
+    log.info("arithmetic follow-up on the stored forecast: %s", req.aggregations)
+    turn_metrics().set(follow_up=True, dataset_version=ctx.get("dataset_version"))
+    return {**_RESET, "plan": plan, "context": ctx, "follow_up": ["aggregations"],
+            "reuse_places": False, "period_note": None, "turn_slots": slots,
+            "preset_places": list(slots.get("places") or []), "quant": req.as_dict()}
 
 
 def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict,
@@ -311,6 +363,20 @@ def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict
     return plan, slots, preset, note
 
 
+def _explicit_plan(explicit: forecast_slots.Explicit) -> Plan:
+    """The plan of an explicit forecast request, written by code from its typed slots. The
+    period is the user's own (it is read again from the message by _forecast_request)."""
+    slots = {"plan": {"crime_types": [explicit.crime_type],
+                      "time_start": explicit.window.start.isoformat(),
+                      "time_end": explicit.window.end.isoformat()},
+             "places": [explicit.place]}
+    return Plan(standalone_question=_forecast_question(slots), intent="forecast",
+                places=[explicit.place["mentioned"]], crime_types=[explicit.crime_type],
+                time_start=explicit.window.start.isoformat(),
+                time_end=explicit.window.end.isoformat(),
+                reason="explicit forecast request (planned by code)")
+
+
 async def plan_node(state: State) -> dict:
     emit("status", {"step": "planning"})
     ctx = await data_context()
@@ -318,19 +384,40 @@ async def plan_node(state: State) -> dict:
     slots = state.get("forecast_slots")
     if slots is None:  # never set in this thread (e.g. an answer replayed from the cache)
         slots = forecast_slots.from_last(state.get("last"))
+    req = quant.read(state["message"])
+    if quant.is_arithmetic_follow_up(
+            state["message"], req, bool(forecast_slots.explicit_window(state["message"], today)),
+            forecast_slots.names_past_period(state["message"], today)):
+        prior = slots if (slots or {}).get("status") == "complete" else \
+            forecast_slots.from_last(state.get("last"))
+        if quant.refers_to_rows_shown(state["message"]) and (
+                prior.get("status") == "complete" or quant.mentions_forecast(state["message"])):
+            # Arithmetic on the forecast shown, or (no forecast yet) a clarification. Anything
+            # else ("the average of these neighborhoods") is an ordinary question.
+            return _arithmetic_turn(ctx, prior, req, state.get("forecast_slots"))
     if slots:
         # A reply to a forecast ("murder", "Brooklyn", "next week"): read without the planner.
         reply = await forecast_slots.read_reply(state["message"], today, _lookup_area)
         if reply is not None:
             return await _slot_reply_turn(state, ctx, slots, reply, today)
-    turns = state.get("turns", [])[-settings().history_turns:]
-    system = prompts.PLAN_SYSTEM.format(**ctx)
-    user = (f"Conversation so far:\n{_history(turns)}\n\n" if turns else "") + \
-           f"Latest message: {state['message']}"
-    model = llm.chat_model("low").with_structured_output(Plan, method="json_schema", strict=True)
-    with stage("planner"):
-        plan: Plan = await llm.invoke(model, [SystemMessage(system), HumanMessage(user)])
-        turn_metrics().llm_calls += 1
+    # A forecast request that names every slot itself (one supported crime type, one numbered
+    # area, one date range) is planned by code; anything else goes to the planner model.
+    explicit = await forecast_slots.explicit_request(state["message"], today, _lookup_area)
+    if explicit is not None:
+        plan = _explicit_plan(explicit)
+        log.info("explicit forecast request: planned without the planner model")
+        turn_metrics().set(planner="deterministic")
+    else:
+        turns = state.get("turns", [])[-settings().history_turns:]
+        system = prompts.PLAN_SYSTEM.format(**ctx)
+        user = (f"Conversation so far:\n{_history(turns)}\n\n" if turns else "") + \
+            f"Latest message: {state['message']}"
+        model = llm.chat_model("low").with_structured_output(Plan, method="json_schema",
+                                                             strict=True)
+        with stage("planner"):
+            plan = await llm.invoke(model, [SystemMessage(system), HumanMessage(user)])
+            turn_metrics().llm_calls += 1
+        turn_metrics().set(planner="model")
     if plan.wants_chart == "no" and not _NO_CHART.search(state["message"]):
         plan.wants_chart = "auto"
     if plan.intent == "data" and not plan.other_dataset and (
@@ -368,6 +455,9 @@ async def plan_node(state: State) -> dict:
         planned, new_slots, preset, note = _forecast_request(
             planned, message, today, slots, clarification, follow_up=follow_up)
         period_note = note or period_note
+        if preset is None and explicit is not None and \
+                planned.get("places") == [explicit.place["mentioned"]]:
+            preset = [explicit.place]  # resolved already: not looked up again
         if preset is not None:
             reuse_places = False
     if clarification and not planned.get("clarification"):
@@ -375,7 +465,8 @@ async def plan_node(state: State) -> dict:
     turn_metrics().set(follow_up=bool(changed), dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "plan": planned, "context": ctx, "follow_up": changed,
             "reuse_places": reuse_places, "period_note": period_note,
-            "forecast_slots": new_slots, "preset_places": preset}
+            "turn_slots": new_slots, "preset_places": preset,
+            "quant": req.as_dict() if planned.get("intent") == "forecast" else {}}
 
 
 # ── ② route ──────────────────────────────────────────────────────────────────────────────
@@ -383,6 +474,8 @@ async def plan_node(state: State) -> dict:
 
 async def route_node(state: State) -> dict:
     plan, ctx = state["plan"], state["context"]
+    if state.get("quant_clarify"):
+        return {"route": "clarify", "places": [], "unresolved_places": [], "plan": plan}
     intent = plan["intent"]
     places, unresolved = [], []
     with stage("entity_resolution"):
@@ -440,8 +533,8 @@ async def route_node(state: State) -> dict:
     updates: dict = {}
     if intent == "forecast":
         plan, updates = _forecast_gate(state, plan, places, unresolved)
-    elif state.get("forecast_slots"):
-        updates = {"forecast_slots": {}}
+    elif state.get("turn_slots"):
+        updates = {"turn_slots": {}}
     route = semantic.route(plan, ctx)
     turn_metrics().set(route=route)
     if route not in ("none", "clarify") and (state.get("period_note") or places):
@@ -460,7 +553,7 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
                    unresolved: list[str]) -> tuple[dict, dict]:
     """Every forecast slot filled and supported, or a fixed question (no model call, no query).
     The request is stored either way, so the next short reply fills only what it names."""
-    slots = dict(state.get("forecast_slots") or {})
+    slots = dict(state.get("turn_slots") or {})
     slots["plan"] = {k: v for k, v in plan.items() if k != "clarification"}
     slots["places"] = places
     if places:
@@ -469,10 +562,10 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
     es = slots.get("language") == "es"
     if plan.get("clarification"):  # privacy, an unknown crime type, an ambiguous name
         if resolve.privacy_request(state["message"]):
-            return plan, {"forecast_slots": {}}  # nothing of a privacy request is kept
+            return plan, {"turn_slots": {}}  # nothing of a privacy request is kept
         slots |= {"status": "pending", "missing": [], "defaulted": [],
                   "reason": "clarification"}
-        return plan, {"forecast_slots": slots}
+        return plan, {"turn_slots": slots}
     if unresolved:
         slots["places"] = places + [{"mentioned": u, "primary": {"area_type": "unknown",
                                                                   "name": u}}
@@ -481,7 +574,7 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
     slots["places"] = places
     if g.ready:
         slots |= {"status": "complete", "missing": [], "defaulted": g.defaulted, "reason": None}
-        return plan, {"forecast_slots": slots}
+        return plan, {"turn_slots": slots}
     # missing: still needed from the user; defaulted: resolved by a default and disclosed
     slots |= {"status": "pending", "missing": g.missing, "defaulted": g.defaulted,
               "reason": g.reason}
@@ -496,7 +589,7 @@ def _forecast_gate(state: State, plan: dict, places: list[dict],
         slots["unknown_places"] = []
     turn_metrics().set(forecast_reason=g.reason, forecast_missing=g.missing)
     log.info("forecast request incomplete: %s missing %s", g.reason, g.missing)
-    return {**plan, "clarification": g.reply}, {"forecast_slots": slots}
+    return {**plan, "clarification": g.reply}, {"turn_slots": slots}
 
 
 async def _locate_building(name: str) -> dict | None:
@@ -864,7 +957,7 @@ async def forecast_analyst(state: State) -> dict:
     "not generated", "outside the horizon" or "stale", in fixed text, never zero."""
     emit("status", {"step": "forecasting"})
     plan = state["plan"]
-    slots = state.get("forecast_slots") or {}
+    slots = state.get("turn_slots") or {}
     es = slots.get("language") == "es"
     today = today_ny()
     start, end = _forecast_window(plan, today)
@@ -903,6 +996,7 @@ async def forecast_analyst(state: State) -> dict:
     query_types = [t for t in types if t not in av.missing_targets]
     columns: list[str] = []
     rows: list[dict] = []
+    exact: list[dict] = []
     truncated = False
     with stage("query_execution"):
         for area in usable:
@@ -912,8 +1006,11 @@ async def forecast_analyst(state: State) -> dict:
                     area, query_types, start, end)
             else:
                 cols, part, trunc = await forecast.total_forecast(area, start, end)
+            # Full-precision values stay in state for arithmetic and lineage, out of the table.
+            cols, part, part_exact = forecast.split_exact(cols, part)
             columns = ["area", *cols]
             rows += [{"area": label, **r} for r in part]
+            exact += part_exact
             truncated = truncated or trunc
     names = [a["name"] for a in areas] or ["citywide"]
     if not rows:
@@ -956,9 +1053,16 @@ async def forecast_analyst(state: State) -> dict:
         caveats.append("No forecast rows for: " + ", ".join(skipped + missing)
                        + " (this is not a forecast of zero).")
     turn_metrics().set(forecast_reason="available" if not av.partial else "partial")
+    req = quant.Request.from_dict(state.get("quant"))
+    qparts = await _quant_parts(req, columns, rows, exact, usable, by_type, query_types,
+                                truncated=truncated, partial=av.partial or bool(skipped or missing
+                                                                                 or av.missing_targets),
+                                asked=asked, shown=(start, end), period_source=source,
+                                today=today)
     got = await _retrieve(plan["standalone_question"], examples=0, glossary=1,
                           places=state.get("places", []))
-    return {**got, "language": "forecast", "query": query, "columns": columns, "rows": rows,
+    return {**got, **qparts, "language": "forecast", "query": query, "columns": columns,
+            "rows": rows, "forecast_exact": exact,
             "truncated": truncated, "attempts": 1, "outcome": "answered", "error": None,
             "semantics": FORECAST_SEMANTICS.as_dict(), "caveats": caveats,
             "description": {"dataset": "forecast", "areas": names,
@@ -970,6 +1074,90 @@ async def forecast_analyst(state: State) -> dict:
                                        else "none for daily totals"),
                             "model_data_through": str(generated) if generated else None,
                             "crime_types": query_types or ["all"]}}
+
+
+def _partial_note(rows: list[dict], truncated: bool, partial: bool, asked: tuple,
+                  shown: tuple) -> str | None:
+    """Said before any derived figure when the rows it is computed from are not the whole
+    request."""
+    if truncated:
+        return (f"Note: the forecast result was capped at {len(rows)} rows, so the figures "
+                "below cover only the rows returned, not the whole request.")
+    if partial:
+        days = (asked[1] - asked[0]).days + 1
+        got = len({r.get("date") for r in rows})
+        return (f"Note: forecasts cover only {got} of the {days} requested days ({shown[0]} to "
+                f"{shown[1]}; asked: {asked[0]} to {asked[1]}), so the figures below cover "
+                "only those days.")
+    return None
+
+
+async def _quant_parts(req: quant.Request, columns: list[str], rows: list[dict],
+                       exact: list[dict], usable: list, by_type: bool, types: list[str], *,
+                       truncated: bool, partial: bool, asked: tuple, shown: tuple,
+                       period_source: str, today: dt.date) -> dict:
+    """The typed quantitative parts of a forecast answer: arithmetic over the point
+    forecasts (checked by quant.verify), ledger lineage and the closest stored evaluation.
+    A part that cannot be answered is typed as such; it never fails the forecast."""
+    out: dict = {"derived": [], "lineage": [], "evaluation": [], "partial_note": None}
+    if not req.any:
+        return out
+    if req.aggregations:
+        try:
+            derived = quant.compute(columns, rows, exact, req.aggregations)
+        except quant.AggregationError as e:
+            log.warning("forecast aggregation refused: %s", type(e).__name__)
+            derived = []
+        bad = [p for d in derived for p in quant.verify(d, rows)]
+        if bad:
+            log.warning("forecast aggregation failed its own check (%d problems)", len(bad))
+            derived = []
+        out["derived"] = derived
+        out["partial_note"] = _partial_note(rows, truncated, partial, asked, shown)
+    one_area = len(usable) == 1 and usable[0] is not None and \
+        usable[0]["area_type"] != "borough"
+    kind = "per_area" if by_type and one_area else "summed"
+    for t in (types or [None]) if (req.lineage or req.evaluation) else []:
+        idx = [i for i, r in enumerate(rows) if t is None or r.get("crime_type") == t]
+        sub_rows, sub_exact = [rows[i] for i in idx], [exact[i] for i in idx]
+        ledger = None
+        if kind == "per_area" and t:
+            dates = [dt.date.fromisoformat(str(r["date"])[:10]) for r in sub_rows]
+            cutoffs = sorted({dt.date.fromisoformat(e["cutoff"]) for e in sub_exact
+                              if e.get("cutoff")})
+            try:
+                with stage("query_execution"):
+                    ledger = await forecast.lineage(usable[0], t, dates, cutoffs)
+            except Exception as exc:  # noqa: BLE001 - a part, typed as unavailable
+                log.warning("forecast lineage read failed: %s", type(exc).__name__)
+                ledger = None
+        lin = quant.lineage_summary(sub_rows, sub_exact, ledger, period_source,
+                                    kind if t else "summed")
+        lin["crime_type"] = t
+        if req.lineage:
+            out["lineage"].append(lin)
+        if req.evaluation:
+            if kind != "per_area" or not t:
+                ev = {"status": "unavailable", "reason": "no_matching_slice"}
+            else:
+                horizons = lin.get("horizon_days") or sorted({
+                    (dt.date.fromisoformat(str(r["date"])[:10])
+                     - dt.date.fromisoformat(e["cutoff"])).days
+                    for r, e in zip(sub_rows, sub_exact, strict=True) if e.get("cutoff")})
+                bucket = quant.horizon_bucket(horizons)
+                try:
+                    with stage("query_execution"):
+                        stored = await forecast.evaluations(usable[0], t, bucket)
+                except Exception as exc:  # noqa: BLE001 - a part, typed as unavailable
+                    log.warning("forecast evaluation read failed: %s", type(exc).__name__)
+                    stored = None
+                ev = quant.pick_evaluation(
+                    stored, forecast.studio_crime_type(t), str(usable[0]["id"]),
+                    usable[0]["name"], usable[0]["area_type"], bucket,
+                    lin.get("model_run_id") or [])
+            ev["crime_type"] = t
+            out["evaluation"].append(ev)
+    return out
 
 
 async def forecast_status() -> dict:
@@ -1028,7 +1216,8 @@ async def visit_analyst(state: State) -> dict:
     week, for_day = [], None
     if first and last and first <= day <= last:
         lo, hi = max(first, day - dt.timedelta(days=3)), min(last, day + dt.timedelta(days=3))
-        _, week, _ = await forecast.total_forecast(area, lo, hi)
+        wcols, week, _ = await forecast.total_forecast(area, lo, hi)
+        _, week, _ = forecast.split_exact(wcols, week)
         for_day = next((r for r in week if r["date"] == day.isoformat()), None)
     pct = next((c for c in place["candidates"] if c["area_type"] == "precinct"), None)
     visit = {
@@ -1115,6 +1304,15 @@ def build_evidence(state: State) -> Evidence:
     declared = ResultSemantics.from_dict(state["semantics"]) if state.get("semantics") else None
     sem = semantics_for(columns, rows, declared)
     desc = state.get("description") or {}
+    derived = list(state.get("derived") or [])
+    summary = metric_summary(columns, rows, sem, bool(state.get("truncated")))
+    if derived:
+        # The checked full-precision results replace the summary's total and average of the
+        # rounded point column: one total, computed once, from the unrounded values.
+        for d in {d["source_field"] for d in derived}:
+            if isinstance(summary.get(d), dict):
+                summary[d] = {k: v for k, v in summary[d].items()
+                              if k not in ("total", "average", "average_over")}
     entities = []
     for p in state.get("places", []):
         prim = p["primary"]
@@ -1149,8 +1347,9 @@ def build_evidence(state: State) -> Evidence:
                 for k, v in (state.get("params") or {}).items()},
         columns=columns, rows=rows, row_count=len(rows),
         truncated=bool(state.get("truncated")), semantics=sem.as_dict(),
-        summary=metric_summary(columns, rows, sem, bool(state.get("truncated"))),
+        summary=summary,
         caveats=notes, crime_types=list(plan.get("crime_types") or []),
+        derived=derived,
         extra={"visit": state["visit"]} if state.get("visit") else {},
         comparison=comparison,
     )
@@ -1170,6 +1369,8 @@ def _answer_input(state: State, ev: Evidence | None = None) -> str:
                                                 state.get("unresolved_places", [])))
     if state.get("outcome") == "answered" and state.get("language"):
         parts.append("EVIDENCE PACKET (the only source you may use):\n" + ev.for_prompt(s.llm_rows))
+        if quant.Request.from_dict(state.get("quant")).any:
+            parts.append(prompts.QUANT_INSTRUCTIONS)
     elif state.get("outcome") in ("no_valid_query", "query_error"):
         parts.append(f"No valid result: {state.get('error')}. Apologise briefly and suggest a "
                      "rephrasing; do not guess numbers.")
@@ -1294,6 +1495,31 @@ async def validated_answer(state: State, ev: Evidence) -> tuple[str, dict, dict]
                                         "claims": 0}
 
 
+def _code_built_forecast(state: State, ev: Evidence) -> tuple[str, dict, dict] | None:
+    """An answered forecast, written by code from the typed rows (forecast_answer.py) and
+    checked by the same claim validator as a written answer; None to use the answer model
+    (not a forecast, Spanish, or the code-built text failed its own check)."""
+    if state.get("route") != "forecast" or state.get("outcome") != "answered" or \
+            not state.get("rows") or (state.get("turn_slots") or {}).get("language") == "es":
+        return None
+    caveats = list(state.get("caveats") or [])
+    # The first caveat (what forecasts are) and the default-period note are said by the text.
+    notes = [c for c in caveats[1:] if not c.startswith("No period was named")]
+    built = forecast_answer.compose(ev, list(state.get("forecast_exact") or []), notes)
+    if built is None:
+        return None
+    with stage("validation") as st:
+        problems, checked = validate_answer(built.text, built.evidence, built.claims)
+        if problems:
+            st.fail("rejected")
+    if problems:
+        log.warning("code-built forecast answer failed its own check: %s; using the answer "
+                    "model", problem_kinds(problems))
+        return None
+    return built.text, {"chart": built.chart}, {"status": "code_built", "problems": [],
+                                                 "claims": len(checked)}
+
+
 def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dict:
     """What a follow-up may build on: the structured plan, resolved entities and query."""
     places = [{k: p[k] for k in ("mentioned", "primary", "candidates", "point") if k in p}
@@ -1306,8 +1532,8 @@ def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dic
                    for k, v in (state.get("params") or {}).items()},
         "dataset_version": state["context"].get("dataset_version"),
         "result_ref": answer_cache.result_ref(columns, rows), "columns": columns,
-        **({"period_source": forecast_slots.period_source(state["forecast_slots"])}
-           if plan.get("intent") == "forecast" and state.get("forecast_slots") else {}),
+        **({"period_source": forecast_slots.period_source(state["turn_slots"])}
+           if plan.get("intent") == "forecast" and state.get("turn_slots") else {}),
     }
 
 
@@ -1336,9 +1562,25 @@ async def answer(state: State) -> dict:
         validation = {"status": "contract_violation", "problems": []}
     else:
         ev = build_evidence(state)
-        text, meta, validation = await validated_answer(state, ev)
+        coded = _code_built_forecast(state, ev)
+        if coded is not None:
+            text, meta, validation = coded
+        else:
+            text, meta, validation = await validated_answer(state, ev)
         outcome = state.get("outcome") or (
             "off_topic" if plan["intent"] == "off_topic" else "answered")
+    req = quant.Request.from_dict(state.get("quant"))
+    parts: dict = {}
+    if req.any and plan.get("intent") == "forecast":
+        if outcome == "answered":
+            sections = _quant_sections(state, req)
+            if sections:
+                text = text.rstrip() + "\n\n" + "\n".join(sections)
+        lineage, evaluation = state.get("lineage") or [], state.get("evaluation") or []
+        parts = quant.parts(req, state.get("derived") or [],
+                            lineage[0] if lineage else None,
+                            evaluation[0] if evaluation else None, outcome)
+        turn_metrics().set(parts=parts)
     _emit_text(text)
     chart = None
     if plan.get("wants_chart") != "no" and outcome == "answered":
@@ -1356,13 +1598,46 @@ async def answer(state: State) -> dict:
                   "route": state.get("route", ""), "language": state.get("language") or "",
                   "query": state.get("query") or "", "row_count": len(rows), "answer": text[:600]}
     turns = (state.get("turns", []) + [turn])[-settings().history_turns:]
-    last = state.get("last") or {}
-    if outcome == "answered" and plan.get("intent") in ("data", "forecast", "visit"):
-        last = _last(state, plan, rows, columns)
-    return {"answer": text, "chart": chart, "outcome": outcome, "turns": turns, "last": last,
-            "validation": validation,
-            # keep the checkpoint small: rows are not needed after the turn
-            "rows": rows[:200]}
+    out = {"answer": text, "chart": chart, "outcome": outcome, "turns": turns,
+           "validation": validation, "parts": parts,
+           # keep the checkpoint small: rows are not needed after the turn
+           "rows": rows[:200]}
+    # The only place conversation state is committed. A turn that never gets here (an
+    # exception, a rate limit, a cancellation) or ends in an error outcome keeps the previous
+    # committed forecast_slots and last exactly as they were.
+    if outcome in COMMIT_OUTCOMES:
+        out["forecast_slots"] = dict(state.get("turn_slots") or {})
+        if outcome == "answered" and plan.get("intent") in ("data", "forecast", "visit"):
+            out["last"] = _last(state, plan, rows, columns)
+    return out
+
+
+def _quant_sections(state: State, req: quant.Request) -> list[str]:
+    """Code-built parts of a quantitative forecast answer, from typed evidence only."""
+    lines: list[str] = []
+    derived = state.get("derived") or []
+    if req.aggregations:
+        if derived:
+            lines.append("From the daily point forecasts (the likely-range bounds are never "
+                         "added up):")
+            lines += quant.derived_lines(derived, state.get("partial_note"), None)
+        else:
+            lines.append("The requested totals could not be computed and checked from these "
+                         "forecast rows.")
+    if req.weekly_interval:
+        lines += (["", quant.WEEKLY_INTERVAL_TEXT] if lines else [quant.WEEKLY_INTERVAL_TEXT])
+    multi = len(state.get("lineage") or state.get("evaluation") or []) > 1
+    for lin in state.get("lineage") or []:
+        block = quant.lineage_lines(lin)
+        if multi and lin.get("crime_type"):
+            block[0] = block[0].replace("Model lineage", f"Model lineage for {lin['crime_type']}")
+        lines += ["", *block]
+    for ev in state.get("evaluation") or []:
+        block = quant.evaluation_lines(ev)
+        if multi and ev.get("crime_type"):
+            block[0] = f"{ev['crime_type']}: " + block[0]
+        lines += ["", *block]
+    return lines
 
 
 # ── graph ────────────────────────────────────────────────────────────────────────────────

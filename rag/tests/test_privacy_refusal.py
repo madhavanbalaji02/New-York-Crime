@@ -353,9 +353,10 @@ async def test_both_unavailable_makes_no_call(monkeypatch, models):
     assert calls == []
 
 
-async def test_malformed_fallback_plan_is_a_generic_safe_error(monkeypatch, models):
-    """A non-privacy question whose plan fails the schema: the turn ends with the generic
-    message (nothing from the failed generation reaches the user), as before."""
+async def test_malformed_fallback_plan_is_a_controlled_planning_error(monkeypatch, models):
+    """A non-privacy question whose plan fails the schema on every model it could try: the
+    turn ends with the fixed planning message (it used to be the generic error); nothing from
+    the failed generation reaches the user."""
     main, fallback = models({})
     _fake_builds(monkeypatch, {main: "429", fallback: "malformed"})
 
@@ -380,9 +381,9 @@ async def test_malformed_fallback_plan_is_a_generic_safe_error(monkeypatch, mode
 
     req = api.ChatRequest(message="How many robberies in Brooklyn in 2024?", thread_id=THREAD)
     _final, outcome = await api._answer(req, req.message, Channel(), [])
-    assert outcome == "error"
+    assert outcome == "planning_error"
     assert sent == [{"event": "error", "data": {
-        "message": "Something went wrong answering that. Please try again.", "outcome": "error"}}]
+        "message": api.PLANNING_ERROR_MESSAGE, "outcome": "planning_error"}}]
     assert "off_topic" not in json.dumps(sent) and "failed_generation" not in json.dumps(sent)
 
 

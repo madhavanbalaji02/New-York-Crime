@@ -50,7 +50,8 @@ from typing import Any
 
 MAX_CLAIMS = 40
 CLAIM_TYPES = {"metric_value", "rate", "share", "change", "ranking", "comparison", "forecast",
-               "period"}
+               "period", "derived"}
+DERIVED_ID = "derived"  # query_id of a derived figure (forecast arithmetic, quant.py)
 # Claim types the data can never support: rejected by name.
 UNSUPPORTED_TYPES = {"causal", "cause", "probability", "risk", "personal_risk", "safety",
                      "prediction_of_victimisation", "explanation"}
@@ -291,6 +292,8 @@ class Table:
     data_through: dt.date | None = None
     # Two-period results: the period ("earlier"/"later") each one-period column belongs to.
     sides: dict[str, str] = field(default_factory=dict)
+    # Derived figures by id (forecast arithmetic computed by code from full-precision values).
+    derived: dict[str, dict] = field(default_factory=dict)
 
     @property
     def comparison(self) -> bool:
@@ -317,6 +320,8 @@ class Table:
                     bool(re.search(r"\bLIMIT\b", ev.query or "", re.IGNORECASE)),
                     list(ev.entities), [str(t) for t in ev.crime_types],
                     period_bounds(ev.period), through)
+        table.derived = {d["id"]: d for d in (getattr(ev, "derived", None) or [])
+                         if isinstance(d, dict) and isinstance(d.get("id"), str)}
         if table.comparison:
             table.sides = {c: c.split("_", 1)[0] for c in table.columns
                            if c.startswith(("earlier_", "later_"))
@@ -644,7 +649,7 @@ _RELATION = {"higher": 1, "more": 1, "greater": 1, "lower": -1, "fewer": -1, "le
 
 def _comparison(table: Table, claim: dict) -> Checked:
     rel = claim.get("relation")
-    if rel not in _RELATION:
+    if not isinstance(rel, str) or rel not in _RELATION:  # a list or object is not a relation
         raise ClaimError("comparison relation must be higher, lower or equal")
     sides = []
     for side in ("left", "right"):
@@ -698,6 +703,40 @@ def _shape(claim: Any) -> None:
         raise ClaimError("unexpected claim fields: " + ", ".join(sorted(map(str, extra))[:4]))
 
 
+def _derived(table: Table, claim: dict) -> Checked:
+    """A figure computed from other cells (a total or mean of daily point forecasts): the
+    derived entry is recomputed from its source cells, the source cells are checked against the
+    rows shown (point forecasts only, never a low/high bound), and the claimed value must be
+    the full-precision result at the precision written."""
+    from nyc_crime_rag import quant  # local: quant has no dependency on this module
+
+    ref = claim.get("evidence")
+    if not isinstance(ref, dict) or set(ref) - {"query_id", "row_id", "column"} \
+            or ref.get("query_id") != DERIVED_ID:
+        raise ClaimError("a derived claim must reference a derived figure")
+    entry = table.derived.get(ref.get("row_id")) if isinstance(ref.get("row_id"), str) else None
+    if entry is None:
+        raise ClaimError("the derived figure it names does not exist")
+    col = entry.get("source_field")
+    if ref.get("column") != col or forecast_role(str(col)) != "prediction":
+        raise ClaimError("derived figures come from the point forecast only, never a bound")
+    problems = quant.verify(entry, table.rows)
+    if problems:
+        raise ClaimError("derived figure failed its check: " + problems[0])
+    if claim.get("metric") not in (None, col, entry.get("operation")):
+        raise ClaimError(f"metric {claim.get('metric')!r} is not the derived {col}")
+    parsed = parse_value(claim.get("value"))
+    if parsed is None:
+        raise ClaimError("value is missing or not a number")
+    value, tol = parsed
+    actual = float(entry["value"])
+    if not _close(value, actual, tol):
+        raise ClaimError(f"the {entry.get('operation')} is {entry.get('display')}, not "
+                         f"{claim.get('value')}")
+    labels = {norm(x) for x in (entry.get("area"), entry.get("crime_type")) if x}
+    return Checked(claim, [(actual, tol)], [], labels, str(entry.get("unit") or ""))
+
+
 def check_claim(table: Table, claim: Any) -> Checked:
     _shape(claim)
     ctype = claim.get("claim_type")
@@ -711,6 +750,8 @@ def check_claim(table: Table, claim: Any) -> Checked:
         return _comparison(table, claim)
     if ctype == "period":
         return _period(table, claim)
+    if ctype == "derived":
+        return _derived(table, claim)
     if ctype == "share":
         return _value_claim(table, claim, {"percent"})
     if ctype == "rate":
