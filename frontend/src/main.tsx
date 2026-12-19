@@ -8,6 +8,10 @@ import 'leaflet/dist/leaflet.css'
 import './index.css'
 import App from './App.tsx'
 import { ThemeProvider } from './shell/theme'
+import { installChunkRecovery } from './shell/chunkRecovery'
+
+// Before the first render, so the first lazy import that fails is already handled.
+installChunkRecovery()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

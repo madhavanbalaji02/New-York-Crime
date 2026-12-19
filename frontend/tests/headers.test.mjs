@@ -60,17 +60,49 @@ test('CSP: no eval, no inline script, no framing', () => {
   assert.match(API_HEADERS['Content-Security-Policy'], /frame-ancestors 'none'/)
 })
 
-test('public/_headers applies exactly PAGE_HEADERS to every static path', () => {
-  const text = read('public/_headers')
-  const block = text.split(/\n(?=\/)/).find((b) => b.startsWith('/*'))
+// public/_headers as { path: [lines] }, without comments.
+function staticRules() {
+  const rules = {}
+  let path
+  for (const line of read('public/_headers').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    if (!/^\s/.test(line)) rules[(path = line.trim())] = []
+    else rules[path].push(line.trim())
+  }
+  return rules
+}
+
+test('public/_headers applies exactly PAGE_HEADERS (and no-cache) to every static path', () => {
   const got = Object.fromEntries(
-    block
-      .split('\n')
-      .slice(1)
-      .filter((l) => l.trim())
-      .map((l) => [l.trim().slice(0, l.trim().indexOf(':')), l.trim().slice(l.trim().indexOf(':') + 1).trim()]),
+    staticRules()['/*'].map((l) => [
+      l.slice(0, l.indexOf(':')),
+      l.slice(l.indexOf(':') + 1).trim(),
+    ]),
   )
-  assert.deepEqual(got, PAGE_HEADERS)
+  assert.deepEqual(got, { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' })
+})
+
+// A tab must pick up a deploy at its next load (pages and index.html revalidate), while the
+// content-hashed build files are cached for a year: the same on Cloudflare and on nginx.
+test('pages are no-cache and only hashed /assets/ files are immutable, everywhere', () => {
+  const rules = staticRules()
+  assert.deepEqual(rules['/assets/*'], [
+    '! Cache-Control',
+    'Cache-Control: public, max-age=31536000, immutable',
+  ])
+  assert.deepEqual(Object.keys(rules), ['/*', '/assets/*'])
+
+  const site = read('nginx-site.conf')
+  const block = (loc) => site.slice(site.indexOf(loc), site.indexOf('}', site.indexOf(loc)))
+  assert.match(
+    block('location /assets/ {'),
+    /add_header Cache-Control "public, max-age=31536000, immutable";/,
+  )
+  // A missing hashed file is nginx's plain 404, never the app: no SPA fallback under /assets/.
+  assert.doesNotMatch(block('location /assets/ {'), /try_files|index\.html/)
+  assert.match(block('location = /index.html {'), /add_header Cache-Control "no-cache";/)
+  assert.match(block('location / {'), /add_header Cache-Control "no-cache";/)
+  assert.equal((site.match(/add_header Cache-Control "[^"]*immutable/g) ?? []).length, 1)
 })
 
 test('the self-hosted nginx origin sends the same headers', () => {

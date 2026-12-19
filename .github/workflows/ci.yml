@@ -165,6 +165,10 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      # The real build behind the Worker in workerd (wrangler dev, local): a deleted hashed chunk
+      # is a 404 that is never cached, pages are no-cache, headers are sent once.
+      - name: Worker serves the built site (missing chunk, cache headers)
+        run: bash tests/worker-assets.sh
       - run: npm audit --omit=dev
       # The production image as the VM runs it, with ORIGIN_SECRET unset and set (a fake value
       # made per run; no repository secret). Local stand-ins replace the backend and chat.

@@ -4416,3 +4416,19 @@ tr.is-selected:hover td {
     min-height: 44px;
   }
 }
+
+/* In place of a chart (or another lazily loaded part) whose code belongs to an older build */
+.stale-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--inset);
+}
+
+.stale-notice p {
+  margin: 0;
+  color: var(--text-primary);
+}

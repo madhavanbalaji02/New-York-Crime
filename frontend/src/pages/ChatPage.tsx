@@ -23,6 +23,7 @@ import {
 } from '../chat/storage'
 import { ChatHttpError, streamChat } from '../chat/stream'
 import { busyMessage } from '../chat/retry'
+import { chunkRecovery } from '../shell/chunkRecovery'
 import type {
   ChartSpec,
   ChatMessage,
@@ -70,6 +71,12 @@ export function ChatPage() {
   // Checked on load so a used-up AI quota is said up front, not after someone has typed.
   const health = useApi<AssistantHealth>(endpoints.assistantHealth())
   const quotaNotice = health.data?.ai && !health.data.ai.available ? health.data.ai.message : null
+
+  // Unsaved work on screen (an answer still streaming, a question typed but not sent) would be
+  // lost by a reload, so meanwhile a stale chart file shows a Reload button instead of
+  // reloading by itself (chunkRecovery.ts).
+  const unsaved = busy || input.trim() !== ''
+  useEffect(() => (unsaved ? chunkRecovery.holdReload() : undefined), [unsaved])
 
   // Persist the transcript between answers (not on every streamed token).
   useEffect(() => {

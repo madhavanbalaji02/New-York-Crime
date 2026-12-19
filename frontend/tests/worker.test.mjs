@@ -9,11 +9,22 @@ afterEach(() => {
   globalThis.fetch = realFetch
 })
 
+let assetRequests = []
 const ENV = {
   ORIGIN_URL: 'https://origin.example.org',
   ORIGIN_SECRET: 'x'.repeat(40),
-  ASSETS: { fetch: async () => new Response('<html></html>', { headers: { 'X-From': 'assets' } }) },
+  ASSETS: {
+    fetch: async (request) => {
+      assetRequests.push(new URL(request.url).pathname)
+      return new Response('<html></html>', {
+        headers: { 'X-From': 'assets', 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    },
+  },
 }
+afterEach(() => {
+  assetRequests = []
+})
 
 test('API responses get the security headers and keep their own', async () => {
   let forwarded
@@ -93,4 +104,36 @@ test('origin offline: JSON 503 with Retry-After and security headers', async () 
 test('static paths go to the assets binding (headers from public/_headers)', async () => {
   const res = await worker.fetch(new Request('https://nyccrime.fyi/analytics'), ENV)
   assert.equal(res.headers.get('X-From'), 'assets')
+})
+
+// The Worker runs for a static path only when no file matches (not_found_handling "none").
+test('a missing hashed /assets/ file is a 404 that is never cached and never the app', async () => {
+  for (const name of ['vega-interpreter-BLkMPUUV.js', 'index-OLD12345.css', 'nested/x.js']) {
+    const res = await worker.fetch(new Request(`https://nyccrime.fyi/assets/${name}`), ENV)
+    assert.equal(res.status, 404, name)
+    assert.equal(res.headers.get('Cache-Control'), 'no-store', name)
+    assert.match(res.headers.get('Content-Type'), /^text\/plain/, name)
+    assert.doesNotMatch(res.headers.get('Content-Type'), /javascript|html/, name)
+    assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff', name)
+    assert.doesNotMatch(await res.text(), /<html|<div id="root"/, name)
+  }
+  assert.deepEqual(assetRequests, [], 'the app is never fetched for a missing asset')
+})
+
+test('any other path with no file gets the app (index.html) for its router', async () => {
+  for (const path of ['/no-such-page', '/area/precinct/75', '/assetsx/a.js']) {
+    const res = await worker.fetch(new Request(`https://nyccrime.fyi${path}`), ENV)
+    assert.equal(res.status, 200, path)
+    assert.equal(res.headers.get('X-From'), 'assets', path)
+  }
+  assert.deepEqual(assetRequests, ['/', '/', '/'])
+})
+
+test('wrangler.jsonc: files are served directly; misses reach the Worker', async () => {
+  const { readFileSync } = await import('node:fs')
+  const raw = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')
+  const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, ''))
+  assert.equal(config.assets.not_found_handling, 'none')
+  // The Worker must not run first for files that exist (they would all become Worker requests).
+  assert.deepEqual(config.assets.run_worker_first, ['/api/*', '/rag-api/*'])
 })

@@ -125,6 +125,18 @@ for MODE in unset secret; do
     check "port 80: / is 200" '[ "$(code "http://$P80/")" = 200 ]'
     check "port 80: /chat is 200" '[ "$(code "http://$P80/chat")" = 200 ]'
     check "port 80: /$asset is 200" '[ "$(code "http://$P80/$asset")" = 200 ]'
+    # Deploys and stale tabs (src/shell/chunkRecovery.ts): lazily loaded chunks are JavaScript
+    # and immutable; a chunk of an older build is a 404, never the app; pages revalidate.
+    lazy=$(docker exec "$fe" sh -c 'cd /usr/share/nginx/html && ls assets/vega-interpreter-*.js | head -n1' 2>/dev/null || true)
+    lh=$(curl -s -m 10 -o /dev/null -D - "http://$P80/$lazy" | tr -d '\r' || true)
+    check "port 80: lazy chunk /$lazy is 200 JavaScript" 'head -n1 <<<"$lh" | grep -q " 200" && grep -qiE "^content-type: (application|text)/javascript" <<<"$lh"'
+    check "port 80: hashed chunks are cached immutable" 'grep -qix "cache-control: public, max-age=31536000, immutable" <<<"$lh"'
+    mh=$(curl -s -m 10 -D - "http://$P80/assets/vega-interpreter-BLkMPUUV.js" | tr -d '\r' || true)
+    check "port 80: a deleted chunk is 404, not the app" 'head -n1 <<<"$mh" | grep -q " 404" && ! grep -qF "<div id=\"root\"" <<<"$mh"'
+    check "port 80: a deleted chunk is neither JavaScript nor immutable" '! grep -qiE "^content-type: (application|text)/javascript" <<<"$mh" && ! grep -qi "immutable" <<<"$mh"'
+    for p in / /analytics /chat /index.html /no-such-page; do
+        check "port 80: $p is no-cache" '[ "$(curl -s -m 10 -I "http://$P80$p" | tr -d "\r" | grep -i "^cache-control:" | cut -d" " -f2-)" = no-cache ]'
+    done
     # Prerendered routes, the old /forecast address, robots.txt and sitemap.xml
     fc=$(curl -s -m 10 "http://$P80/forecasts" || true)
     check "port 80: /forecasts serves its own title" 'grep -qF "<title>NYC Crime Forecasts with Uncertainty | NYC Crime</title>" <<<"$fc"'
