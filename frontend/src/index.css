@@ -4375,3 +4375,44 @@ tr.is-selected:hover td {
 .status-loading {
   padding: 4px 0;
 }
+
+/* Touch targets: at least 44 × 44 px wherever the primary pointer is a finger. Mouse layouts
+   keep their compact sizes. Links inside sentences are exempt (WCAG 2.5.8 "inline"). */
+@media (pointer: coarse) {
+  .brand {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .theme-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  .segmented button,
+  .chip,
+  .case-link,
+  .chat-menu-btn,
+  .new-chat-btn,
+  .send-btn {
+    min-height: 44px;
+  }
+
+  select,
+  .composer textarea {
+    min-height: 44px;
+  }
+
+  .table-view summary,
+  .vega-embed summary {
+    padding-block: 12px;
+  }
+
+  .site-footer-links a,
+  .trust-strip > a,
+  .link-button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
