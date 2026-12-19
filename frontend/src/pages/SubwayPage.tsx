@@ -12,6 +12,7 @@ import { StatusMessage } from '../components/StatusMessage'
 import { formatCompactCount, formatCount, formatRate } from '../format'
 import { useApi } from '../useApi'
 import { cssVar, useTheme } from '../shell/theme'
+import { ScrollRegion } from '../components/ScrollRegion'
 
 const META = pageMeta('/subway')
 
@@ -219,7 +220,7 @@ export function SubwayPage() {
                   reported at them.
                 </p>
               </div>
-              <div className="table-scroll">
+              <ScrollRegion className="table-scroll" label="Stations ranked">
                 <table>
                   <thead>
                     <tr>
@@ -245,7 +246,7 @@ export function SubwayPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
             </section>
           </div>
         </>

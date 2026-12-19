@@ -5,6 +5,7 @@ import { formatLongDate, formatPredicted, titleCase } from '../format'
 import { useApi } from '../useApi'
 import type { SelectedArea } from './CrimeMap'
 import { StatusMessage } from './StatusMessage'
+import { ScrollRegion } from './ScrollRegion'
 
 const KIND_ORDER = { total: 0, broad_rollup: 1, specific: 2 } as const
 
@@ -81,7 +82,7 @@ export function CrimeTypeTable({
           covered yet.
         </p>
       ) : (
-        <div className="table-scroll">
+        <ScrollRegion className="table-scroll" label="Forecast by crime type">
           <table>
             <thead>
               {area ? (
@@ -151,7 +152,7 @@ export function CrimeTypeTable({
               </button>
             </nav>
           )}
-        </div>
+        </ScrollRegion>
       )}
     </section>
   )

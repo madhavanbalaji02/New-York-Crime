@@ -15,6 +15,8 @@ import { PageHeader } from '../shell/PageHeader'
 import { pageMeta } from '../seo/routes.mjs'
 import { useApi } from '../useApi'
 import { LINKS } from '../shell/links'
+import { ScrollRegion } from '../components/ScrollRegion'
+import { useScrollRegion } from '../components/useScrollRegion'
 
 const META = pageMeta('/case-study')
 
@@ -364,7 +366,7 @@ function Evaluation({
         </p>
       )}
 
-      <div className="table-scroll table-full">
+      <ScrollRegion className="table-scroll table-full" label="Model accuracy on held-out days">
         <table className="case-table">
           <caption className="visually-hidden">
             Accuracy of three models on held-out days, {AREA_LABEL[area.area_type].toLowerCase()},{' '}
@@ -406,7 +408,7 @@ function Evaluation({
             })}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
 
       <dl className="case-defs">
         <div>
@@ -470,7 +472,10 @@ function Lift() {
         largest in December (precinct daily totals: 26.3% WAPE against 22.6%), when the holiday
         weeks break the “same weekday last month” pattern.
       </p>
-      <div className="table-scroll table-full">
+      <ScrollRegion
+        className="table-scroll table-full"
+        label="Change in error when features are removed"
+      >
         <table className="case-table">
           <caption className="visually-hidden">
             Change in error against the live model when features are removed
@@ -494,7 +499,7 @@ function Lift() {
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
       <p className="case-prose case-after-table">
         Where the lift comes from: given only the baseline’s own inputs (the same-weekday average,
         the crime type and the distance ahead), the model does no better than the baseline. The gain
@@ -522,6 +527,7 @@ RETURN p.name AS precinct,
 ORDER BY change DESC`
 
 function GraphExample() {
+  const query = useScrollRegion<HTMLPreElement>('Cypher query')
   return (
     <>
       <div className="card-head">
@@ -550,7 +556,7 @@ function GraphExample() {
       </p>
       <div className="query-view case-query">
         <p className="query-label">Cypher</p>
-        <pre>
+        <pre {...query}>
           <code>{GRAPH_QUERY}</code>
         </pre>
       </div>

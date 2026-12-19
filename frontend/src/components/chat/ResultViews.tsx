@@ -1,4 +1,6 @@
 import type { QueryInfo, TableData } from '../../chat/types'
+import { ScrollRegion } from '../ScrollRegion'
+import { useScrollRegion } from '../useScrollRegion'
 
 // Plain views of what the assistant ran and got back, shared by the inline "Data & query"
 // disclosure and the side panel.
@@ -21,7 +23,7 @@ export function ResultTable({ table, maxRows = 200 }: { table: TableData; maxRow
   const hidden = table.rows.length - rows.length
   return (
     <>
-      <div className="table-scroll">
+      <ScrollRegion className="table-scroll" label="Answer data">
         <table>
           <thead>
             <tr>
@@ -42,7 +44,7 @@ export function ResultTable({ table, maxRows = 200 }: { table: TableData; maxRow
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
       {(hidden > 0 || table.truncated) && (
         <p className="card-note">
           Showing {rows.length.toLocaleString()} rows
@@ -54,10 +56,12 @@ export function ResultTable({ table, maxRows = 200 }: { table: TableData; maxRow
 }
 
 export function QueryView({ query }: { query: QueryInfo }) {
+  const language = LANGUAGE_LABEL[query.language] ?? query.language
+  const region = useScrollRegion<HTMLPreElement>(`${language} query`)
   return (
     <div className="query-view">
-      <p className="query-label">{LANGUAGE_LABEL[query.language] ?? query.language}</p>
-      <pre>
+      <p className="query-label">{language}</p>
+      <pre {...region}>
         <code>{query.text}</code>
       </pre>
     </div>

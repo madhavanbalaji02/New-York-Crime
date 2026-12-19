@@ -10,6 +10,7 @@ import { StatusMessage } from '../components/StatusMessage'
 import { formatCount, formatFullDate, formatHour, formatLongDate, formatRate } from '../format'
 import { useApi } from '../useApi'
 import { cssVar, useTheme } from '../shell/theme'
+import { ScrollRegion } from '../components/ScrollRegion'
 
 const META = pageMeta('/shootings')
 
@@ -252,7 +253,10 @@ export function ShootingsPage() {
                   residents (2020 Census; residential neighborhoods only).
                 </p>
               </div>
-              <div className="table-scroll">
+              <ScrollRegion
+                className="table-scroll"
+                label="Neighborhoods with the highest shooting-incident rates"
+              >
                 <table>
                   <thead>
                     <tr>
@@ -276,7 +280,7 @@ export function ShootingsPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
 
               <h3 className="card-subhead">Time of day</h3>
               <ResponsiveContainer width="100%" height={180}>

@@ -2,6 +2,7 @@ import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { ArrestByCrimeType } from '../api'
 import { formatCompactCount, formatCount } from '../format'
+import { ScrollRegion } from './ScrollRegion'
 
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
 
@@ -82,7 +83,10 @@ export function ArrestByCrimeTypeChart({ rows }: { rows: ArrestByCrimeType[] }) 
 
       <details className="table-view">
         <summary>Show as table</summary>
-        <div className="table-scroll">
+        <ScrollRegion
+          className="table-scroll"
+          label="Complaints and arrests by crime type, as a table"
+        >
           <table>
             <thead>
               <tr>
@@ -103,7 +107,7 @@ export function ArrestByCrimeTypeChart({ rows }: { rows: ArrestByCrimeType[] }) 
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       </details>
     </>
   )

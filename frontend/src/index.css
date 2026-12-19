@@ -1158,16 +1158,24 @@ button:not(:disabled):active,
   font-size: 13px;
 }
 
+/* A label and its select(s). On a narrow phone the select drops below the label and narrows
+   to the line instead of widening the page; the longest crime type needs about 300px. */
 .field {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   color: var(--text-secondary);
   font-size: 14px;
   font-weight: 500;
 }
 
 select {
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
   appearance: none;
   -webkit-appearance: none;
   padding: 7px 30px 7px 12px;
@@ -3107,7 +3115,8 @@ tr.is-selected:hover td {
 
 .case-decisions {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  /* min(): one column on phones narrower than 300px of card instead of overflowing it */
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
   margin: 22px 0 0;
   padding: 0;

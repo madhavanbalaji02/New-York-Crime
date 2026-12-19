@@ -5,6 +5,7 @@ import { endpoints } from '../api'
 import { formatCount, formatFullDate } from '../format'
 import { useApi } from '../useApi'
 import { StatusMessage } from './StatusMessage'
+import { ScrollRegion } from './ScrollRegion'
 
 // Four small bars per row: the same 90 days three, two and one year ago (muted),
 // then this year (accent). One series in time order, so no legend; the numbers
@@ -76,7 +77,7 @@ export function AlertsCard() {
       ) : data && !data.alerts.length ? (
         <p className="card-note">Nothing stands out: every precinct is within its usual range.</p>
       ) : data ? (
-        <div className="table-scroll table-full">
+        <ScrollRegion className="table-scroll table-full" label="Precinct alerts">
           <table>
             <thead>
               <tr>
@@ -106,7 +107,7 @@ export function AlertsCard() {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       ) : null}
       {data && data.skipped_precincts.length > 0 && (
         <p className="card-note">

@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import useGlassLens from '../shell/useGlassLens'
 
 // A segmented control whose selection is the same Liquid Glass lens as the top bar: tap an
@@ -31,6 +31,19 @@ export function Segmented<T extends string>({
     onSelect: (key) => onChange(key as T),
   })
   const buttons = useRef(new Map<string, HTMLButtonElement>())
+  // On a narrow phone the options can be wider than the screen and scroll sideways inside the
+  // control. Keep the chosen one in view, by scrolling only the control (never the page).
+  useEffect(() => {
+    const button = buttons.current.get(value)
+    const bar = button?.parentElement
+    if (!button || !bar || bar.scrollWidth <= bar.clientWidth) return
+    const r = button.getBoundingClientRect()
+    const b = bar.getBoundingClientRect()
+    const left = r.left - b.left - bar.clientLeft + bar.scrollLeft
+    const right = left + r.width
+    if (left < bar.scrollLeft) bar.scrollLeft = left - 3
+    else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth + 3
+  }, [value])
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
     const edge = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1 : null

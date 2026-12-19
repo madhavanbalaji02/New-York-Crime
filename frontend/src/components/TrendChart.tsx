@@ -19,6 +19,7 @@ import {
   formatShortDate,
 } from '../format'
 import { StatusMessage } from './StatusMessage'
+import { ScrollRegion } from './ScrollRegion'
 
 interface Row {
   date: string
@@ -254,7 +255,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
 
           <details className="table-view">
             <summary>Show as table</summary>
-            <div className="table-scroll">
+            <ScrollRegion className="table-scroll" label="Trend, as a table">
               <table>
                 <thead>
                   <tr>
@@ -281,7 +282,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </details>
         </>
       )}

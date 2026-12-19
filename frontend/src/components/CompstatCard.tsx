@@ -4,6 +4,7 @@ import type { SelectedArea } from './CrimeMap'
 import { formatCount, formatFullDate, formatShortDate } from '../format'
 import { useApi } from '../useApi'
 import { StatusMessage } from './StatusMessage'
+import { ScrollRegion } from './ScrollRegion'
 
 // Change against the same period a year earlier. The arrow and the sign carry the direction,
 // so it never depends on color alone (red = more crime, green = less, as elsewhere).
@@ -100,7 +101,7 @@ export function CompstatCard({ granularity, area, dataThrough }: Props) {
         )
       ) : (
         <>
-          <div className="table-scroll table-full">
+          <ScrollRegion className="table-scroll table-full" label="Weekly CompStat numbers">
             <table className="compstat-table">
               <thead>
                 <tr>
@@ -118,7 +119,7 @@ export function CompstatCard({ granularity, area, dataThrough }: Props) {
                 <Rows rows={others ?? []} />
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
           <p className="card-note">
             “Total major felonies” is the seven crimes above it. Source:{' '}
             <a href={report.source_url} target="_blank" rel="noreferrer">

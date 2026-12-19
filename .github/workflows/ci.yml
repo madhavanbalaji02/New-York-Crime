@@ -173,6 +173,30 @@ jobs:
           docker build -t nyc-crime-frontend:ci .
           bash tests/nginx-image.sh nyc-crime-frontend:ci
 
+  # Phone layout: the nine pages at 320 and 390 px, light and dark, in a real browser
+  # (tests/browser/layout.mjs). The preview build gets its data from the public site with GET
+  # requests only; the script refuses chat and address lookups.
+  frontend-layout:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Phone layout, sky progress, touch targets and console errors
+        run: |
+          npx vite preview --port 4173 --strictPort &
+          for i in $(seq 30); do curl -sf -o /dev/null http://localhost:4173/ && break; sleep 1; done
+          npm run test:layout -- --base http://localhost:4173 --api https://nyccrime.fyi
+
   compose:
     runs-on: ubuntu-latest
     steps:
