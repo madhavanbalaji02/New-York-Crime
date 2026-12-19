@@ -7,8 +7,12 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    // BrowserRouter: a hard load of /analytics serves index.html.
-    "not_found_handling": "single-page-application",
+    // Files that exist are served directly, without running the Worker. A path with no file
+    // runs the Worker (worker/index.js): a missing /assets/ file is a 404, and any other path
+    // gets index.html for the app's router. Cloudflare's "single-page-application" mode
+    // answered a missing /assets/*.js with index.html and 200, which a tab opened before a
+    // deploy then received as a script, and which public/_headers marked immutable.
+    "not_found_handling": "none",
     // Only these paths run the Worker; everything else is a static file.
     "run_worker_first": ["/api/*", "/rag-api/*"]
   },

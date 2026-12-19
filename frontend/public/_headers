@@ -9,6 +9,11 @@
   X-Frame-Options: DENY
   Cross-Origin-Opener-Policy: same-origin
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Cache-Control: no-cache
 
+# Every page, index.html and the other unhashed files above are revalidated on each load, so
+# a deploy is picked up at once (the same as nginx-site.conf). The content-hashed build files
+# replace that with a year: their names change whenever their content does.
 /assets/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable

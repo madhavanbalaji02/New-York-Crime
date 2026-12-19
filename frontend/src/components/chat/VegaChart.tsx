@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChartSpec } from '../../chat/types'
+import { chunkRecovery, isChunkLoadError } from '../../shell/chunkRecovery'
+import { StaleBuildNotice } from '../../shell/StaleBuildNotice'
 import { cssVar, useTheme } from '../../shell/theme'
 
 // Renders a Vega-Lite spec built by the chat service (it is assembled from real query rows
@@ -41,7 +43,9 @@ interface Props {
 
 export function VegaChart({ spec, height, actions = false }: Props) {
   const ref = useRef<HTMLDivElement>(null)
-  const [error, setError] = useState<string | null>(null)
+  // 'stale': the chart library's files belong to an older build; 'error': anything else.
+  // Only the chart is replaced; the answer's text and table around it stay.
+  const [failed, setFailed] = useState<'stale' | 'error' | null>(null)
   const { theme } = useTheme()
 
   useEffect(() => {
@@ -67,13 +71,18 @@ export function VegaChart({ spec, height, actions = false }: Props) {
           finalize = () => result.finalize()
         })
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        if (cancelled) return
+        console.warn('The chart could not be drawn.', e)
+        setFailed(chunkRecovery.isStale() || isChunkLoadError(e) ? 'stale' : 'error')
+      })
     return () => {
       cancelled = true
       finalize?.()
     }
   }, [spec, height, actions, theme])
 
-  if (error) return <p className="status status-error">Chart could not be drawn: {error}</p>
+  if (failed === 'stale') return <StaleBuildNotice />
+  if (failed === 'error') return <p className="status status-error">This chart could not be drawn.</p>
   return <div ref={ref} className="vega-chart" />
 }
