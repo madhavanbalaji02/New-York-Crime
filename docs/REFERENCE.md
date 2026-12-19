@@ -22,9 +22,13 @@ setting up and loading the stack, tests, the API and the data sources.
   crime per million riders at every subway station.
 - **Chat** (`/chat`): ask "How many robberies were there in Bed-Stuy in 2024?" and get an
   answer, the data behind it, the query, a chart, and a map when the answer ranks areas.
-  Buildings and addresses work too ("best time to go to One World Trade Center on Tuesday"):
-  NYC's GeoSearch places them in their neighborhood and precinct, and the chat shows reported
-  crime within 300 m by hour for that weekday, with the area's forecast for the day.
+  Buildings and addresses work too: NYC's GeoSearch places them in their neighborhood. A
+  question about a safe time, personal risk or the chance of becoming a victim ("safe time to
+  visit One World Trade Center tomorrow") gets a fixed limitation first (reported complaints
+  are not probabilities, and there is no hour-level forecast), then a choice. The historical
+  hourly pattern ("hourly pattern of reported complaints near One World Trade Center on
+  Sundays") is the average of reported complaints per comparable day for the whole
+  neighborhood, with its dates and number of days (`rag/src/nyc_crime_rag/safety.py`).
 - **Architecture** (`/architecture`): how the pieces fit together, for non-engineers, and
   the latest data-quality check results.
 

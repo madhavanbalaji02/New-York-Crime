@@ -1,4 +1,5 @@
-"""Buildings and addresses -> areas, and the visit route (offline: backend and DB faked)."""
+"""Buildings and addresses -> areas, and the hourly-pattern route (offline: backend and DB
+faked; tests/test_safety_time.py covers personal-safety questions end to end)."""
 
 import asyncio
 import datetime as dt
@@ -28,12 +29,19 @@ def test_window_is_the_latest_whole_years():
     assert places.window(dt.date(2026, 9, 30)) == (dt.date(2023, 10, 1), dt.date(2026, 10, 1))
 
 
-def test_shown_query_fills_in_values_and_weekday():
-    day = dt.date(2026, 12, 15)  # a Tuesday: Postgres DOW 2
-    p = places.params_for(40.713011, -74.013175, day, dt.date(2023, 10, 1), dt.date(2026, 10, 1))
-    assert p["dow"] == 2 and p["lat_lo"] < 40.713011 < p["lat_hi"]
-    text = places.shown_query(places.HOURLY_SQL.format(day=places.day_column(day)), p)
-    assert "crimes_on_tuesdays" in text and "'2023-10-01'" in text and "%(" not in text
+def test_pattern_query_is_for_the_area_and_fills_in_values_and_weekday():
+    area = {"area_type": "neighborhood", "id": "MN0101", "name": "Financial District"}
+    sql, p = places.pattern_query(area, 6, dt.date(2023, 10, 1), dt.date(2026, 10, 1))
+    assert p == {"area": "MN0101", "start": dt.date(2023, 10, 1), "end": dt.date(2026, 10, 1),
+                 "dow": 0}  # Sunday: Python weekday 6, Postgres DOW 0
+    text = places.shown_query(sql, p)
+    assert '"NTA_CODE" = \'MN0101\'' in text and "'2023-10-01'" in text and "%(" not in text
+    assert "DOW" in text and "LATITUDE" not in text and "crimes_all_days" not in text
+    sql_all, p_all = places.pattern_query(area, None, dt.date(2023, 10, 1), dt.date(2026, 10, 1))
+    assert "DOW" not in sql_all and "dow" not in p_all
+    precinct = {"area_type": "precinct", "id": "1", "name": "1st Precinct"}
+    assert places.pattern_query(precinct, None, dt.date(2023, 10, 1),
+                                dt.date(2026, 10, 1))[1]["area"] == 1
 
 
 def _fake_backend(monkeypatch):
@@ -64,58 +72,51 @@ def test_building_label_keeps_apostrophes(monkeypatch):
         "Barclay's Center"
 
 
-def test_visit_analyst_counts_around_the_building_and_reads_the_days_forecast(monkeypatch):
+def test_pattern_analyst_counts_the_neighborhood_not_the_building(monkeypatch):
     _fake_backend(monkeypatch)
     seen = {}
 
-    async def by_hour(day, start, end, *, lat=None, lon=None, area=None):
-        seen.update(day=day, lat=lat, area=area)
-        rows = [{"hour": h, "crimes_on_tuesdays": h % 5, "crimes_all_days": h} for h in range(24)]
-        return ["hour", "crimes_on_tuesdays", "crimes_all_days"], rows, [], "SELECT ..."
+    async def counts(area, weekday, start, end):
+        seen.update(area=area, weekday=weekday, start=start, end=end)
+        return {h: h % 5 for h in range(24)}, "SELECT ..."
 
-    async def coverage():
-        return dt.date(2026, 10, 1), dt.date(2026, 12, 21)
-
-    async def total(area, start, end):
-        return ["date", "predicted_crimes"], [{"date": "2026-12-15", "predicted_crimes": 10.2}], False
-
-    monkeypatch.setattr(places, "crime_by_hour", by_hour)
-    monkeypatch.setattr(agent.forecast, "forecast_coverage", coverage)
-    monkeypatch.setattr(agent.forecast, "total_forecast", total)
+    monkeypatch.setattr(places, "hourly_counts", counts)
     monkeypatch.setattr(agent, "emit", lambda *a: None)
-    monkeypatch.setattr(agent, "today_ny", lambda: dt.date(2026, 12, 14))
+    monkeypatch.setattr(agent.resolve, "today_nyc", lambda: dt.date(2026, 12, 19))
     hit = asyncio.run(agent._locate_building("One Trade Center"))
-    state = {"plan": {"time_start": "2026-12-15"}, "context": {"data_through": "2026-09-30"},
-             "places": [hit]}
-    out = asyncio.run(agent.visit_analyst(state))
+    state = {"plan": {}, "context": {"data_through": "2026-09-30"}, "places": [hit],
+             "message": "Show the historical hourly complaint pattern near One World Trade "
+                        "Center on Sundays."}
+    out = asyncio.run(agent.pattern_analyst(state))
     assert out["outcome"] == "answered" and len(out["rows"]) == 24
-    assert seen["lat"] == 40.713011 and seen["area"] is None and seen["day"].isoweekday() == 2
-    assert out["visit"]["area_forecast_for_day"]["predicted_crimes"] == 10.2
-    assert "300 m" in out["visit"]["scope"]
+    assert seen["area"]["id"] == "MN0101" and seen["weekday"] == 6
+    assert (seen["start"], seen["end"]) == (dt.date(2023, 10, 1), dt.date(2026, 10, 1))
+    p = out["pattern"]
+    assert p["landmark"] == "One World Trade Center" and p["area_kind"] == "neighborhood"
+    assert (p["start"], p["end"], p["n_days"]) == ("2023-10-01", "2026-09-30", 157)
+    assert out["columns"] == ["hour", "hour_of_day", "reported_complaints_total",
+                              "average_reported_complaints_per_sunday"]
+    assert out["rows"][4]["average_reported_complaints_per_sunday"] == round(4 / 157, 2)
 
 
-def test_visit_without_a_place_asks_for_one(monkeypatch):
+def test_pattern_without_a_place_asks_for_one(monkeypatch):
     monkeypatch.setattr(agent, "emit", lambda *a: None)
     monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace())
-    out = asyncio.run(agent.visit_analyst({"plan": {}, "context": {}, "places": []}))
+    out = asyncio.run(agent.pattern_analyst({"plan": {}, "context": {}, "places": []}))
     assert out["outcome"] == "no_valid_query"
 
 
-def test_day_comparison_is_computed_not_guessed():
-    week = [{"date": d, "predicted_crimes": v} for d, v in [
-        ("2026-12-12", 9.0), ("2026-12-13", 7.8), ("2026-12-14", 9.6), ("2026-12-15", 10.2),
-        ("2026-12-16", 10.3), ("2026-12-17", 10.4), ("2026-12-18", 10.4)]]
-    text = agent._compare_day(week[3], week)
-    assert "above the 6 nearby days' average of 9.6" in text
-    assert "3 of those 6 days are predicted higher" in text
-    assert agent._compare_day(None, week) is None
-
-
-def test_visit_chart_is_hourly_bars():
+def test_pattern_chart_says_what_was_measured():
+    from nyc_crime_rag import safety
     from nyc_crime_rag.charts import build_chart
-    rows = [{"hour": h, "crimes_on_tuesdays": h % 7, "crimes_all_days": h} for h in range(24)]
-    spec = {"mark": "bar", "x": "hour", "y": "crimes_on_tuesdays", "x_type": "ordinal"}
-    assert build_chart(spec, ["hour", "crimes_on_tuesdays", "crimes_all_days"], rows)
+    columns, rows = safety.pattern_rows({h: h % 7 for h in range(24)}, 157, 6)
+    chart = safety.pattern_chart(build_chart(
+        {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}, columns, rows),
+        {"weekday": 6, "n_days": 157, "start": "2023-10-01", "end": "2026-09-30"})
+    assert chart["title"] == ("Average reported complaints per Sunday, by hour (157 Sundays, "
+                              "2023-10-01 to 2026-09-30)")
+    assert chart["encoding"]["y"]["title"] == "Average reported complaints per comparable day"
+    assert chart["encoding"]["x"]["title"] == "Hour of day"
 
 
 def test_unresolved_place_is_tried_as_a_building(monkeypatch):
@@ -127,7 +128,12 @@ def test_unresolved_place_is_tried_as_a_building(monkeypatch):
 
     monkeypatch.setattr(agent, "aresolve_place", no_area)
     state = {"plan": {"intent": "visit", "places": ["one trade center"], "buildings": []},
-             "context": {"window_start": "2022-01-01"}}
+             "context": {"window_start": "2022-01-01"},
+             "message": "hourly pattern of reported complaints near one trade center"}
     out = asyncio.run(agent.route_node(state))
-    assert out["route"] == "visit" and out["unresolved_places"] == []
+    assert out["route"] == "pattern" and out["unresolved_places"] == []
     assert out["places"][0]["point"]["label"] == "One World Trade Center"
+    # The same place, asked as "when should I go": the fixed limitation, not the data.
+    out = asyncio.run(agent.route_node({**state, "message": "when should I go to one trade "
+                                                            "center"}))
+    assert out["route"] == "safety"

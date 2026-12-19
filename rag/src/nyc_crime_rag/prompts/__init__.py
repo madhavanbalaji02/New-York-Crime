@@ -105,21 +105,6 @@ Fields:
   it (e.g. an ambiguous place with no way to choose); otherwise null.
 - reason: at most 12 words."""
 
-VISIT_INSTRUCTIONS = """This is a question about when to go somewhere. Using only the data above:
-- Say which place you looked up (as matched) and the area it lies in, and that the hours are
-  reported crimes around it (the scope above), on the same weekday, over the years shown.
-- If there is a forecast for that day, give the predicted crimes for it, for the area named
-  in forecast_covers (never "within 300 m": only the hourly counts are around the place), and
-  compare it with the nearby days using area_forecast_compared exactly (do not judge it
-  yourself). If not, say forecasts only cover the dates listed.
-- From the hourly results, name the busiest and the quietest hours for reports, as usable time
-  ranges (e.g. "8 am to noon"). Use the exact summary for highs and lows.
-- Explain that more reports mostly mean more people around: name the main crime types there
-  (usually theft). The late-night hours have the fewest reports but also the fewest people, so
-  they are not safer. Suggest the hours when the place is in normal use but reports are lower.
-- Never call a place or time "safe", and give no advice beyond the data (no tips on what to
-  carry). Keep it short."""
-
 # ── graph analyst (Cypher) ───────────────────────────────────────────────────────────────
 
 GRAPH_SCHEMA = f"""Neo4j graph of NYPD crime complaints in New York City from {{window_start}} through {{data_through}}.

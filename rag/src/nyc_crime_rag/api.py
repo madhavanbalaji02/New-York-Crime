@@ -29,7 +29,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError
 
-from nyc_crime_rag import agent, answer_cache, llm, observability, resolve
+from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, safety
 from nyc_crime_rag.concurrency import (
     Capacity,
     CapacityFull,
@@ -41,7 +41,7 @@ from nyc_crime_rag.concurrency import (
 )
 from nyc_crime_rag.config import settings
 from nyc_crime_rag.observability import TurnMetrics
-from nyc_crime_rag.tools import postgres, retrieval
+from nyc_crime_rag.tools import forecast, postgres, retrieval
 from nyc_crime_rag.tools.neo4j_mcp import graph_healthy
 
 log = logging.getLogger("nyc_crime_rag")
@@ -216,8 +216,8 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
     events, turn, last = hit
     turn = {**turn, "question": message, "standalone_question": message}
     # The conversation remembers the cached turn and its plan, so a follow-up has its context.
-    await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last},
-                                           as_node="answer")
+    await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last,
+                                                    "safety_pending": {}}, as_node="answer")
     for e in events:
         await channel.send(e)
     models.append("cache")
@@ -311,8 +311,15 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
     before: dict[str, set[tuple]] | None = None
     committed = False
     try:
+        values = (await graph.aget_state(config)).values
+        if values.get("safety_pending"):
+            # A reply to a personal-safety limitation ("1", "the forecast"): code only.
+            handled = await _safety_follow_up(message, values["safety_pending"], config,
+                                              channel)
+            if handled is not None:
+                return handled
         ctx = await agent.data_context()
-        first = not (await graph.aget_state(config)).values.get("turns")
+        first = not values.get("turns")
         if first and await _replay_cached(message, config, channel, models, ctx):
             observability.metrics().set(answer_cache="hit")
             return {"outcome": "answered", "route": "cache", "context": ctx}, "answered"
@@ -424,6 +431,135 @@ def _privacy_refusal(message: str) -> StreamingResponse:
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _text_events(text: str) -> list[dict]:
+    return [{"event": "token", "data": text[i:i + 48]} for i in range(0, len(text), 48)]
+
+
+def safety_events(text: str) -> list[dict]:
+    """The whole stream of a personal-safety limitation (safety.notice), built by code."""
+    events: list[dict] = [{"event": "status", "data": {"step": "planning"}},
+                          {"event": "guardrail", "data": {"rule": "personal_safety",
+                                                          "action": "limited"}}]
+    events += _text_events(text)
+    events.append({"event": "done", "data": {
+        "trace_id": None, "outcome": "clarify", "models": [], "data_through": None,
+        "route": "safety", "validation": "guardrail", "llm_calls": 0}})
+    return events
+
+
+async def _safety_notice(req: ChatRequest, message: str):
+    """A question about a safe time, personal risk, the chance of becoming a victim or when a
+    crime will occur: the fixed limitation and its choices. Before capacity, cache, data,
+    tracing or any model, like a privacy refusal: no model call, no query, no trace, and
+    nothing of the question in the logs. Only the open choice (the place as typed and the date)
+    is stored with the conversation, so that a reply of "1" can be understood."""
+    tm = observability.TurnMetrics()
+    observability.current.set(tm)
+    tm.set(models=[], guardrail="personal_safety")
+    text, pending = safety.notice(message, resolve.today_nyc())
+    try:
+        app_state["threads"].reserve(req.thread_id)
+    except ThreadBusy as exc:
+        return _busy(429, exc.retry_after,
+                     "This conversation is still answering an earlier question.")
+    try:
+        async with app_state["threads"].hold(req.thread_id):
+            await app_state["graph"].aupdate_state(
+                {"configurable": {"thread_id": req.thread_id}}, {"safety_pending": pending},
+                as_node="answer")
+        with contextlib.suppress(Exception):
+            await _touch_thread(req.thread_id)
+    except Exception as exc:  # noqa: BLE001 - the limitation stands; only the choice is lost
+        log.warning("safety limitation: choice not stored (%s)", type(exc).__name__)
+    observability.log_turn("clarify", "safety")
+    events = safety_events(text)
+
+    async def stream():
+        for e in events:
+            yield _sse(e["event"], e["data"])
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def _safety_follow_up(message: str, pending: dict, config: dict,
+                            channel: Channel) -> tuple[dict, str] | None:
+    """A reply to the limitation's choices, answered by code (no model call): 1 the recorded
+    hourly pattern of the area containing the place, 2 that area's daily forecast for the
+    date, 3 where official alerts are. The first query of the conversation runs here, and only
+    when the user chose 1 or 2. Anything else (a new question) returns None and goes to the
+    planner, whose committed turn closes the choice."""
+    graph = app_state["graph"]
+    today = resolve.today_nyc()
+    choice = safety.read_choice(message)
+
+    async def say(text: str, route: str, outcome: str, **extra) -> tuple[dict, str]:
+        for e in _text_events(text):
+            await channel.send(e)
+        status = "guardrail" if outcome == "clarify" else "code_built"
+        observability.metrics().set(route=route, guardrail="personal_safety")
+        return {"route": route, "validation": {"status": status}, **extra}, outcome
+
+    if pending.get("candidates") and not pending.get("day"):
+        reading = safety.read_day(message, today)
+        if reading.day and not reading.conflict and \
+                reading.day.isoformat() in pending["candidates"]:
+            pending = {**pending, "day": reading.day.isoformat(),
+                       "weekday": reading.day.weekday(), "candidates": []}
+            await graph.aupdate_state(config, {"safety_pending": pending}, as_node="answer")
+            return await say(safety.options_after_date(pending), "safety", "clarify")
+        if choice is None:
+            return None
+        return await say(safety.which_date(pending["candidates"]), "safety", "clarify")
+    if choice is None:
+        return None
+    if choice == 3:
+        return await say(safety.ALERTS_TEXT, "safety_alerts", "answered")
+    place, day = pending.get("place"), pending.get("day")
+    if not place:
+        return await say(safety.NEED_PLACE, "safety", "clarify")
+    if choice == 2 and not day:
+        return await say(safety.NEED_DATE, "safety", "clarify")
+    await channel.send({"event": "status", "data": {"step": "locating"}})
+    resolved = await agent.place_for_pattern(place)
+    if not resolved:
+        return await say(safety.PLACE_NOT_FOUND.format(place=safety.display_place(place)),
+                         "safety", "clarify")
+    await channel.send({"event": "resolved", "data": agent.resolved_event(resolved)})
+    ctx = await agent.data_context()
+    area, point = resolved["primary"], resolved.get("point")
+    if choice == 1:
+        out = await agent.hourly_pattern(resolved, pending.get("weekday"), ctx)
+        await channel.send({"event": "table", "data": {
+            "columns": out["columns"], "rows": out["rows"], "truncated": False}})
+        await channel.send({"event": "query", "data": {
+            "language": "sql", "text": out["query"], "source": "sql"}})
+        final = await say(safety.pattern_text(out["pattern"]), "safety_pattern", "answered",
+                          context=ctx)
+        chart = safety.pattern_chart(agent.build_chart(
+            {"mark": "bar", "x": "hour", "y": out["columns"][-1], "x_type": "ordinal"},
+            out["columns"], out["rows"]), out["pattern"])
+        if chart:
+            await channel.send({"event": "chart", "data": chart})
+        return final
+    d = dt.date.fromisoformat(day)
+    first, last = await forecast.forecast_coverage()
+    row = None
+    if first and last and first <= d <= last:
+        cols, rows, _ = await forecast.total_forecast(area, d, d)
+        _, rows, _ = forecast.split_exact(cols, rows)
+        row = next((r for r in rows if str(r["date"]) == d.isoformat()), None)
+    if row is not None:
+        await channel.send({"event": "table", "data": {
+            "columns": ["date", "area", "predicted_reported_complaints_whole_day"],
+            "rows": [{"date": d.isoformat(), "area": area["name"],
+                      "predicted_reported_complaints_whole_day": row["predicted_crimes"]}],
+            "truncated": False}})
+    text = safety.forecast_text(area["name"], area["area_type"].replace("_", " "),
+                                point["label"] if point else None, d, row, first, last)
+    return await say(text, "safety_forecast", "answered", context=ctx)
+
+
 @app.post(f"{PREFIX}/chat")
 async def chat(req: ChatRequest, request: Request):
     s = settings()
@@ -439,6 +575,9 @@ async def chat(req: ChatRequest, request: Request):
         # Before capacity, cache, data, memory, tracing or any model: a fixed reply that needs
         # nothing, so it works even when every model is rate limited or the service is busy.
         return _privacy_refusal(message)
+    if safety.personal_safety_request(message):
+        # The same place in the order, for the same reasons: a fixed limitation needs nothing.
+        return await _safety_notice(req, message)
     if app_state.get("draining"):
         return _busy(503, s.retry_after_s, "The assistant is restarting; try again shortly.")
     try:

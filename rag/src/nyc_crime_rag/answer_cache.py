@@ -43,7 +43,7 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 )"""
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
-CACHE_SCHEMA = "4"
+CACHE_SCHEMA = "5"  # 5: "when to go" answers are a fixed limitation or a code-built pattern
 PLAN_FIELDS = ("intent", "dataset", "metric", "dimensions", "time_grain", "comparison", "top_n",
                "sort", "requires_graph_relationships", "law_category", "completed",
                "subway_premises", "role", "age_group", "sex", "shooting_measure", "crime_types",
@@ -57,7 +57,7 @@ def _h(*parts) -> str:
 
 
 def prompt_version() -> str:
-    text = f"{CACHE_SCHEMA}{prompts.PLAN_SYSTEM}{prompts.ANSWER_SYSTEM}{prompts.SQL_SYSTEM_PROMPT}{prompts.CYPHER_SYSTEM}{prompts.VISIT_INSTRUCTIONS}"
+    text = f"{CACHE_SCHEMA}{prompts.PLAN_SYSTEM}{prompts.ANSWER_SYSTEM}{prompts.SQL_SYSTEM_PROMPT}{prompts.CYPHER_SYSTEM}"
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
