@@ -30,5 +30,9 @@ export function useScrollRegion<T extends HTMLElement>(label: string) {
     }
   }, [])
 
-  return scrolls ? { ref, role: 'region' as const, 'aria-label': label, tabIndex: 0 } : { ref }
+  // data-scroll-region marks every such box for tests/browser/layout.mjs.
+  const marker = { 'data-scroll-region': '' }
+  return scrolls
+    ? { ref, ...marker, role: 'region' as const, 'aria-label': label, tabIndex: 0 }
+    : { ref, ...marker }
 }
