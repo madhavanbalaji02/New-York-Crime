@@ -36,7 +36,8 @@ const LAZY: [string, ComponentType][] = [
   ['/chat', ChatPage],
 ]
 
-// The shared chrome (navigation, and the skyline on the overview only) plus the route table.
+// The shared chrome (the sky and skyline behind every page in light mode, and the navigation)
+// plus the route table.
 // Content is visible from its first frame: the arrival animation moves it a few pixels
 // (CSS, .route) and never starts it transparent, and reduced motion turns it off.
 export default function App() {
@@ -48,7 +49,7 @@ export default function App() {
         Skip to content
       </a>
       <RouteMeta />
-      {location.pathname === '/' && <Sky />}
+      <Sky />
       <Navigation />
 
       <div className="route" key={location.pathname}>
