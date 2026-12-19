@@ -7,16 +7,17 @@ backend's /api/place endpoints: the backend already proxies GeoSearch and places
 its neighborhood, precinct and council district from the boundary files the map uses (the
 database holds no boundary shapes).
 
-Crime "around" a point means complaints within RADIUS_M metres over the latest YEARS years
-of data, counted by hour. NYPD records an unknown time as exactly midnight, so complaints
-timed 00:00:00 are left out of hour-of-day counts.
+A place's hourly pattern (safety.py) is counted for the whole area that contains it (its
+neighborhood), never "around the building": the records are not specific to it. It covers the
+latest YEARS years of data. The pipeline writes 00:00 when the source time is missing or
+invalid, so complaints timed exactly 00:00 are counted separately (hour -1), never in an hour
+and never silently dropped (safety.py, "Midnight").
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import logging
-import math
 import re
 
 import httpx
@@ -27,59 +28,24 @@ from nyc_crime_rag.tools import postgres
 
 log = logging.getLogger(__name__)
 
-RADIUS_M = 300
 MAX_EXTRA_WORDS = 2
 YEARS = 3
 NYC_BOUNDS = (40.47, -74.27, 40.93, -73.68)  # lat/lon box around the five boroughs
-_M_PER_DEG_LAT = 111_320
 
-# Hours of the given weekday (Postgres DOW, 0 = Sunday) and of all days, within the radius.
-# Bounding box first (cheap), then the exact great-circle distance.
-HOURLY_SQL = """
-SELECT EXTRACT(HOUR FROM c."INCIDENT_DATE")::int AS hour,
-       count(*) FILTER (WHERE EXTRACT(DOW FROM c."INCIDENT_DATE") = %(dow)s) AS crimes_on_{day},
-       count(*) AS crimes_all_days
-FROM crime_incidents c
-WHERE c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s
-  AND c."INCIDENT_DATE"::time <> '00:00'
-  AND c."LATITUDE" BETWEEN %(lat_lo)s AND %(lat_hi)s
-  AND c."LONGITUDE" BETWEEN %(lon_lo)s AND %(lon_hi)s
-  AND 6371000 * 2 * asin(sqrt(power(sin(radians(c."LATITUDE" - %(lat)s) / 2), 2)
-      + cos(radians(%(lat)s)) * cos(radians(c."LATITUDE"))
-      * power(sin(radians(c."LONGITUDE" - %(lon)s) / 2), 2))) <= %(radius)s
-GROUP BY 1 ORDER BY 1"""
-
-TYPES_SQL = """
-SELECT c."CRIME_TYPE_CLEAN" AS crime_type, count(*) AS crimes
-FROM crime_incidents c
-WHERE c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s
-  AND c."LATITUDE" BETWEEN %(lat_lo)s AND %(lat_hi)s
-  AND c."LONGITUDE" BETWEEN %(lon_lo)s AND %(lon_hi)s
-  AND 6371000 * 2 * asin(sqrt(power(sin(radians(c."LATITUDE" - %(lat)s) / 2), 2)
-      + cos(radians(%(lat)s)) * cos(radians(c."LATITUDE"))
-      * power(sin(radians(c."LONGITUDE" - %(lon)s) / 2), 2))) <= %(radius)s
-GROUP BY 1 ORDER BY 2 DESC LIMIT 5"""
-
-# Same counts for a whole area, when only an area name (no point) is known. {col} comes from
-# AREA_COLUMN (fixed names), never from the question.
+# Reported complaints by hour of day in one area, over [start, end), on one weekday (Postgres
+# DOW, 0 = Sunday) or on every day. Hour -1 = timed exactly 00:00 (see above). {col} comes from AREA_COLUMN (fixed names) and {dow} is one
+# of two fixed strings: nothing from the question is spliced in.
 AREA_COLUMN = {"neighborhood": '"NTA_CODE"', "precinct": '"PRECINCT"',
                "council_district": '"COUNCIL_DISTRICT"', "borough": '"BOROUGH"'}
-HOURLY_AREA_SQL = """
-SELECT EXTRACT(HOUR FROM c."INCIDENT_DATE")::int AS hour,
-       count(*) FILTER (WHERE EXTRACT(DOW FROM c."INCIDENT_DATE") = %(dow)s) AS crimes_on_{day},
-       count(*) AS crimes_all_days
+PATTERN_SQL = """
+SELECT CASE WHEN c."INCIDENT_DATE"::time = '00:00' THEN -1
+            ELSE EXTRACT(HOUR FROM c."INCIDENT_DATE")::int END AS hour,
+       count(*) AS reported_complaints
 FROM crime_incidents c
 WHERE c.{col} = %(area)s
-  AND c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s
-  AND c."INCIDENT_DATE"::time <> '00:00'
+  AND c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s{dow}
 GROUP BY 1 ORDER BY 1"""
-
-TYPES_AREA_SQL = """
-SELECT c."CRIME_TYPE_CLEAN" AS crime_type, count(*) AS crimes
-FROM crime_incidents c
-WHERE c.{col} = %(area)s
-  AND c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s
-GROUP BY 1 ORDER BY 2 DESC LIMIT 5"""
+_DOW = '\n  AND EXTRACT(DOW FROM c."INCIDENT_DATE") = %(dow)s'
 
 
 class PlaceServiceUnavailable(Exception):
@@ -165,19 +131,6 @@ def window(data_through: dt.date, years: int = YEARS) -> tuple[dt.date, dt.date]
     return start, end
 
 
-def params_for(lat: float, lon: float, day: dt.date, start: dt.date, end: dt.date,
-               radius: float = RADIUS_M) -> dict:
-    dlat = radius / _M_PER_DEG_LAT
-    dlon = radius / (_M_PER_DEG_LAT * max(0.1, math.cos(math.radians(lat))))
-    return {"lat": lat, "lon": lon, "radius": radius, "dow": day.isoweekday() % 7,
-            "start": start, "end": end, "lat_lo": lat - dlat, "lat_hi": lat + dlat,
-            "lon_lo": lon - dlon, "lon_hi": lon + dlon}
-
-
-def day_column(day: dt.date) -> str:
-    return day.strftime("%A").lower() + "s"  # "tuesdays"
-
-
 def shown_query(sql: str, params: dict) -> str:
     """The query as run, with its values filled in, for the "Data & query" panel."""
     text = sql
@@ -188,26 +141,31 @@ def shown_query(sql: str, params: dict) -> str:
     return text.strip()
 
 
-async def crime_by_hour(day: dt.date, start: dt.date, end: dt.date, *, lat: float | None = None,
-                        lon: float | None = None, area: dict | None = None):
-    """(columns, rows, top types, query text) around a point, or across one resolved area."""
-    col = day_column(day)
-    if lat is not None and lon is not None:
-        params = params_for(lat, lon, day, start, end)
-        hourly, types = HOURLY_SQL.format(day=col), TYPES_SQL
-    else:
-        area_col = AREA_COLUMN[area["area_type"]]
-        value = int(area["id"]) if area["area_type"] in ("precinct", "council_district") \
-            else str(area["id"])
-        params = {"area": value, "dow": day.isoweekday() % 7, "start": start, "end": end}
-        hourly = HOURLY_AREA_SQL.format(day=col, col=area_col)
-        types = TYPES_AREA_SQL.format(col=area_col)
+def pattern_query(area: dict, weekday: int | None, start: dt.date,
+                  end: dt.date) -> tuple[str, dict]:
+    """The hourly-pattern SQL and its parameters for one resolved area (weekday: 0 = Monday,
+    None = every day)."""
+    col = AREA_COLUMN[area["area_type"]]
+    value = int(area["id"]) if area["area_type"] in ("precinct", "council_district") \
+        else str(area["id"])
+    params: dict = {"area": value, "start": start, "end": end}
+    if weekday is not None:
+        params["dow"] = (weekday + 1) % 7
+    return PATTERN_SQL.format(col=col, dow=_DOW if weekday is not None else ""), params
+
+
+async def hourly_counts(area: dict, weekday: int | None, start: dt.date,
+                        end: dt.date) -> tuple[dict[int, int], int, str]:
+    """({hour: reported complaints} in the area, every hour present, zero included; the
+    complaints timed exactly 00:00; the query as run, for the "Data & query" panel)."""
+    sql, params = pattern_query(area, weekday, start, end)
     async with postgres.connection() as conn:
-        columns, rows, _ = await postgres.fetch(conn, hourly, params, max_rows=24)
-        _, top, _ = await postgres.fetch(conn, types, params, max_rows=5)
-    # Every hour appears, zero included, so "quietest hour" can be an hour with no reports.
-    got = {r["hour"]: r for r in rows}
-    rows = [got.get(h, {"hour": h, f"crimes_on_{col}": 0, "crimes_all_days": 0})
-            for h in range(24)]
-    columns = columns or ["hour", f"crimes_on_{col}", "crimes_all_days"]
-    return columns, rows, top, shown_query(hourly, params)
+        _, rows, _ = await postgres.fetch(conn, sql, params, max_rows=25)
+    counts = {h: 0 for h in range(24)}
+    midnight = 0
+    for r in rows:
+        if int(r["hour"]) == -1:
+            midnight = int(r["reported_complaints"])
+        else:
+            counts[int(r["hour"])] = int(r["reported_complaints"])
+    return counts, midnight, shown_query(sql, params)

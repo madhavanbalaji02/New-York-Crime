@@ -33,6 +33,7 @@ from nyc_crime_rag import (
     prompts,
     quant,
     resolve,
+    safety,
     semantic,
 )
 from nyc_crime_rag.charts import build_chart
@@ -106,7 +107,7 @@ class State(TypedDict, total=False):
     # per run
     plan: dict
     period_note: str | None  # how a relative period was read ("'last year' was read as ...")
-    route: str  # graph | sql | forecast | visit | knowledge | none
+    route: str  # graph | compiled | sql | forecast | pattern | safety | knowledge | clarify | none
     places: list[dict]  # resolve_place results
     unresolved_places: list[str]
     context: dict  # data_through, window_start, ...
@@ -126,7 +127,12 @@ class State(TypedDict, total=False):
     fallback: bool
     # The result did not have the shape the plan asks for: no answer is written from it.
     contract_violation: bool
-    visit: dict | None  # visit route: the place, its areas, the day's forecast, nearby types
+    visit: dict | None  # unused (the former visit route); kept for stored conversations
+    pattern: dict | None  # pattern route: area, landmark, weekday, dates, days, rows
+    # persisted: the choice a personal-safety limitation left open (safety.notice): the place
+    # as typed, the date, the weekday, and the candidate dates while they conflict. Written by
+    # api.py (the limitation is code, outside the graph) and cleared by the next committed turn.
+    safety_pending: dict
     # persisted: the previous turn's structured plan, resolved entities and query, so a
     # follow-up modifies it deterministically instead of re-reading a shortened answer
     last: dict
@@ -236,7 +242,7 @@ _RESET = {
     "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
     "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
     "fallback": False, "contract_violation": False,
-    "visit": None, "semantics": {}, "params": {}, "description": {},
+    "visit": None, "pattern": None, "semantics": {}, "params": {}, "description": {},
     "llm_sql": False, "validation": {}, "caveats": [], "preset_places": None,
     "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
     "evaluation": [], "partial_note": None, "parts": {},
@@ -379,6 +385,13 @@ def _explicit_plan(explicit: forecast_slots.Explicit) -> Plan:
 
 async def plan_node(state: State) -> dict:
     emit("status", {"step": "planning"})
+    if safety.personal_safety_request(state["message"]):
+        # api.chat answers these before the graph; the same rule holds here: no model, no query.
+        return {**_RESET, "plan": {"intent": "visit", "safety_notice": True,
+                                   "standalone_question": "", "places": [], "buildings": [],
+                                   "wants_chart": "no"},
+                "context": {}, "follow_up": [], "reuse_places": False, "period_note": None,
+                "turn_slots": {}, "preset_places": None, "quant": {}}
     ctx = await data_context()
     today = resolve.today_nyc()
     slots = state.get("forecast_slots")
@@ -474,6 +487,9 @@ async def plan_node(state: State) -> dict:
 
 async def route_node(state: State) -> dict:
     plan, ctx = state["plan"], state["context"]
+    if plan.get("safety_notice"):
+        turn_metrics().set(route="safety")
+        return {"route": "safety", "places": [], "unresolved_places": [], "plan": plan}
     if state.get("quant_clarify"):
         return {"route": "clarify", "places": [], "unresolved_places": [], "plan": plan}
     intent = plan["intent"]
@@ -536,8 +552,16 @@ async def route_node(state: State) -> dict:
     elif state.get("turn_slots"):
         updates = {"turn_slots": {}}
     route = semantic.route(plan, ctx)
+    if route == "visit" or (route in ("compiled", "graph") and any(p.get("point") for p in places)
+                            and safety.historical_pattern_request(state.get("message", ""))):
+        # "When to go to <place>" is never answered as safety advice: a direct question about
+        # the recorded hourly pattern gets that pattern (code-written, labelled, averaged per
+        # comparable day); anything else gets the fixed limitation and its choices.
+        route = "pattern" if safety.historical_pattern_request(state.get("message", "")) \
+            and places \
+            else "safety"
     turn_metrics().set(route=route)
-    if route not in ("none", "clarify") and (state.get("period_note") or places):
+    if route not in ("none", "clarify", "safety") and (state.get("period_note") or places):
         # Show how the question was read before the answer arrives.
         emit("resolved", {
             "period": (f"{plan['time_start']} to {plan['time_end']}"
@@ -615,8 +639,9 @@ async def _locate_building(name: str) -> dict | None:
 
 def after_route(state: State) -> str:
     return {"graph": "graph_analyst", "compiled": "compiled_analyst", "sql": "sql_analyst",
-            "forecast": "forecast_analyst", "visit": "visit_analyst", "knowledge": "knowledge",
-            "clarify": "answer", "none": "answer"}[state["route"]]
+            "forecast": "forecast_analyst", "pattern": "pattern_analyst",
+            "knowledge": "knowledge", "safety": "answer", "clarify": "answer",
+            "none": "answer"}[state["route"]]
 
 
 # ── shared retrieval ─────────────────────────────────────────────────────────────────────
@@ -1181,80 +1206,68 @@ async def forecast_status() -> dict:
     return out
 
 
-# ── visit: when to go somewhere ──────────────────────────────────────────────────────────
+# ── pattern: the recorded hourly pattern of an area (safety.py) ───────────────────────────
 
 
-async def visit_analyst(state: State) -> dict:
-    """"Best time to go to <building / place> on <date>": reported crime by hour around the
-    building (or across the area), for that weekday, over the latest years of data, plus the
-    area's forecast for that day."""
-    emit("status", {"step": "locating"})
-    plan, ctx = state["plan"], state["context"]
-    today = today_ny()
+async def place_for_pattern(name: str) -> dict | None:
+    """A typed place -> a resolved place (an area, or a building with the area containing it),
+    the same order as route_node: areas first, then buildings and addresses."""
     try:
-        day = (dt.date.fromisoformat(plan["time_start"]) if plan.get("time_start")
-               else today + dt.timedelta(days=1))
-    except ValueError:
-        day = today + dt.timedelta(days=1)
+        res = await aresolve_place(read_cypher, name)
+    except (GraphUnavailable, CypherError):
+        res = {"primary": None}
+    if res.get("primary") and not res.get("ambiguous"):
+        return {"mentioned": name, **{k: v for k, v in res.items() if k != "ambiguous"}}
+    return await _locate_building(name)
+
+
+async def hourly_pattern(place: dict, weekday: int | None, ctx: dict, lang: str = "en") -> dict:
+    """The hourly pattern of reported complaints in the area containing `place` (safety.py:
+    averages per comparable day, the dates, the day count, the geography)."""
+    area = place["primary"]
+    data_through = dt.date.fromisoformat(str(ctx["data_through"]))
+    start, end = place_tools.window(data_through)
+    counts, midnight, query = await place_tools.hourly_counts(area, weekday, start, end)
+    n_days = safety.comparable_days(start, end, weekday)
+    columns, rows = safety.pattern_rows(counts, n_days, weekday)
+    point = place.get("point")
+    return {"columns": columns, "rows": rows, "query": query, "pattern": {
+        "area_name": area["name"], "area_kind": area["area_type"].replace("_", " "),
+        "landmark": point["label"] if point else None, "weekday": weekday,
+        "start": start.isoformat(), "end": (end - dt.timedelta(days=1)).isoformat(),
+        "n_days": n_days, "years": place_tools.YEARS, "data_through": data_through.isoformat(),
+        "midnight": midnight, "lang": lang, "rows": rows}}
+
+
+def resolved_event(place: dict) -> dict:
+    """How the place was read: the landmark as typed, and the area the counts are for."""
+    return {"period": None, "note": None, "places": [
+        {"mentioned": place.get("mentioned"), "name": place["primary"]["name"],
+         "type": place["primary"]["area_type"]}]}
+
+
+async def pattern_analyst(state: State) -> dict:
+    """A direct historical question about the hourly pattern near a place: code-written, for
+    the area that contains it, as averages per comparable day. No model call."""
+    emit("status", {"step": "locating"})
+    ctx, message = state["context"], state.get("message", "")
     found = state.get("places", [])
     place = next((p for p in found if p.get("point")), None) or (found[0] if found else None)
     if not place:
         return {"outcome": "no_valid_query", "attempts": 0,
                 "error": "could not find that place in New York City; try a street address, "
                          "a building name or a neighborhood"}
-    area, point = place["primary"], place.get("point")
-    data_through = dt.date.fromisoformat(str(ctx["data_through"]))
-    start, end = place_tools.window(data_through)
+    reading = safety.read_day(message, resolve.today_nyc())
+    if reading.conflict:
+        return {"outcome": "clarify", "attempts": 0,
+                "answer": safety.date_question(reading.conflict, safety.language(message))}
     try:
-        columns, rows, top, query = await place_tools.crime_by_hour(
-            day, start, end, lat=point and point["lat"], lon=point and point["lon"],
-            area=None if point else area)
+        out = await hourly_pattern(place, reading.weekday, ctx, safety.language(message))
     except Exception as exc:  # noqa: BLE001 - a failed lookup is a failed answer, not a crash
-        log.warning("visit query failed: %s", redact(exc))
-        return {"outcome": "query_error", "attempts": 1, "error": "the crime lookup failed"}
-    first, last = await forecast.forecast_coverage()
-    week, for_day = [], None
-    if first and last and first <= day <= last:
-        lo, hi = max(first, day - dt.timedelta(days=3)), min(last, day + dt.timedelta(days=3))
-        wcols, week, _ = await forecast.total_forecast(area, lo, hi)
-        _, week, _ = forecast.split_exact(wcols, week)
-        for_day = next((r for r in week if r["date"] == day.isoformat()), None)
-    pct = next((c for c in place["candidates"] if c["area_type"] == "precinct"), None)
-    visit = {
-        "place": point["label"] if point else area["name"],
-        "scope": (f"reported crimes within {place_tools.RADIUS_M} m of it" if point
-                  else f"reported crimes across the whole {area['area_type'].replace('_', ' ')}"),
-        "in_area": f"{area['name']} ({area['area_type'].replace('_', ' ')})",
-        "precinct": pct["name"] if pct else None,
-        "day": f"{day.strftime('%A')} {day.isoformat()}",
-        "hours_from": f"{start} to {data_through} ({place_tools.YEARS} years; reports with an "
-                      "unknown time, recorded as midnight, are left out)",
-        "top_crime_types_there": top,
-        "forecast_covers": (f"the whole {area['name']} "
-                            f"{area['area_type'].replace('_', ' ')}, not just around the place"),
-        "area_forecast_for_day": for_day,
-        "area_forecast_compared": _compare_day(for_day, week),
-        "area_forecast_nearby_days": week,
-        "forecasts_available": f"{first} to {last}",
-    }
-    return {"language": "sql", "query": query, "columns": columns, "rows": rows,
-            "truncated": False, "attempts": 1, "outcome": "answered", "error": None,
-            "visit": visit}
-
-
-def _compare_day(for_day: dict | None, week: list[dict]) -> str | None:
-    """The day's forecast against the nearby days, computed here so the answer can't misread
-    a middling day as a high one."""
-    others = [r["predicted_crimes"] for r in week if for_day and r["date"] != for_day["date"]]
-    if not for_day or not others:
-        return None
-    v = float(for_day["predicted_crimes"])
-    avg = sum(float(o) for o in others) / len(others)
-    higher = sum(float(o) > v for o in others)
-    rel = ("about the same as" if abs(v - avg) < 0.05 * avg
-           else "above" if v > avg else "below")
-    return (f"{v:g} predicted, {rel} the {len(others)} nearby days' average of {avg:.1f}; "
-            f"{higher} of those {len(others)} days are predicted higher")
+        log.warning("hourly pattern query failed: %s", type(exc).__name__)
+        return {"outcome": "query_error", "attempts": 1, "error": "the lookup failed"}
+    return {**out, "language": "sql", "truncated": False, "attempts": 1, "outcome": "answered",
+            "error": None}
 
 
 # ── knowledge (definitions) ──────────────────────────────────────────────────────────────
@@ -1350,7 +1363,7 @@ def build_evidence(state: State) -> Evidence:
         summary=summary,
         caveats=notes, crime_types=list(plan.get("crime_types") or []),
         derived=derived,
-        extra={"visit": state["visit"]} if state.get("visit") else {},
+        extra={},
         comparison=comparison,
     )
 
@@ -1376,8 +1389,6 @@ def _answer_input(state: State, ev: Evidence | None = None) -> str:
                      "rephrasing; do not guess numbers.")
     elif ev.caveats:
         parts.append("Relevant notes:\n" + "\n".join(f"- {c}" for c in ev.caveats))
-    if plan["intent"] == "visit" and state.get("visit"):
-        parts.append(prompts.VISIT_INSTRUCTIONS)
     if plan["intent"] == "off_topic":
         parts.append("This is outside what the assistant can answer: explain in one or two "
                      "sentences that it answers questions about reported crime in New York "
@@ -1549,7 +1560,24 @@ async def answer(state: State) -> dict:
                        .get(state.get("language"), "")})
     validation: dict = {"status": "not_needed", "problems": []}
     meta: dict = {}
-    if state.get("route") == "clarify" or state.get("outcome") == "clarify":
+    pending: dict = {}
+    if state.get("route") == "safety":
+        # Fixed and code-written, whatever the planner said: never a model, never data.
+        where = (state.get("plan") or {}).get("buildings") or \
+            (state.get("plan") or {}).get("places") or []
+        text, pending = safety.notice(state["message"], resolve.today_nyc(),
+                                      place=where[0] if where else None)
+        outcome = "clarify"
+        validation = {"status": "guardrail", "problems": []}
+    elif state.get("route") == "pattern" and state.get("outcome") == "answered":
+        text, outcome = safety.pattern_text(state["pattern"],
+                                            state["pattern"].get("lang", "en")), "answered"
+        validation = {"status": "code_built", "problems": []}
+    elif state.get("route") == "pattern" and state.get("outcome") != "clarify":
+        # The lookup failed or found no place: said by code, no model call.
+        text = safety.pattern_unavailable(safety.language(state.get("message", "")))
+        outcome = state.get("outcome") or "query_error"
+    elif state.get("route") == "clarify" or state.get("outcome") == "clarify":
         text = plan.get("clarification") or state.get("answer") or \
             "Could you say a little more about what you'd like to know?"
         outcome = "clarify"
@@ -1581,15 +1609,25 @@ async def answer(state: State) -> dict:
                             lineage[0] if lineage else None,
                             evaluation[0] if evaluation else None, outcome)
         turn_metrics().set(parts=parts)
+    if safety.advice(text):
+        # Defence in depth: whatever route or fallback wrote it, an answer that recommends a time
+        # or states someone's risk is replaced by the fixed limitation (no further model call).
+        where = plan.get("buildings") or plan.get("places") or []
+        text, pending = safety.notice(state.get("message", ""), resolve.today_nyc(),
+                                      place=where[0] if where else None,
+                                      lang=safety.language(state.get("message", "")))
+        outcome, parts = "clarify", {}
+        validation = {"status": "safety_guard", "problems": ["advice"]}
+        turn_metrics().set(guardrail="advice")
     _emit_text(text)
     chart = None
     if plan.get("wants_chart") != "no" and outcome == "answered":
         spec = meta.get("chart")
-        if state.get("route") == "visit" and len(columns) > 1:
-            # Always the hourly bars for that weekday: the point of a "when to go" answer.
-            spec = {"mark": "bar", "x": "hour", "y": columns[1], "x_type": "ordinal",
-                    "title": f"Reported crimes by hour on {columns[1].removeprefix('crimes_on_')}"}
+        if state.get("route") == "pattern":
+            spec = {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}
         chart = build_chart(spec, columns, rows)
+        if state.get("route") == "pattern":
+            chart = safety.pattern_chart(chart, state["pattern"], state["pattern"].get("lang", "en"))
     if chart:
         emit("chart", chart)
     turn_metrics().set(validation=validation["status"])
@@ -1607,6 +1645,8 @@ async def answer(state: State) -> dict:
     # committed forecast_slots and last exactly as they were.
     if outcome in COMMIT_OUTCOMES:
         out["forecast_slots"] = dict(state.get("turn_slots") or {})
+        # A limitation leaves its choice open; any other committed turn closes it.
+        out["safety_pending"] = pending
         if outcome == "answered" and plan.get("intent") in ("data", "forecast", "visit"):
             out["last"] = _last(state, plan, rows, columns)
     return out
@@ -1651,7 +1691,7 @@ def build_graph(checkpointer=None):
     g.add_node("compiled_analyst", compiled_analyst)
     g.add_node("sql_analyst", sql_analyst)
     g.add_node("forecast_analyst", forecast_analyst)
-    g.add_node("visit_analyst", visit_analyst)
+    g.add_node("pattern_analyst", pattern_analyst)
     g.add_node("knowledge", knowledge)
     g.add_node("answer", answer)
     g.add_edge(START, "plan")
@@ -1659,7 +1699,7 @@ def build_graph(checkpointer=None):
     g.add_conditional_edges("route", after_route)
     g.add_conditional_edges("graph_analyst", after_graph)
     g.add_conditional_edges("compiled_analyst", after_compiled)
-    for node in ("sql_analyst", "forecast_analyst", "visit_analyst", "knowledge"):
+    for node in ("sql_analyst", "forecast_analyst", "pattern_analyst", "knowledge"):
         g.add_edge(node, "answer")
     g.add_edge("answer", END)
     return g.compile(checkpointer=checkpointer)
