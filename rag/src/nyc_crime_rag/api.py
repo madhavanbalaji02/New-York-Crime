@@ -283,6 +283,14 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             "message": llm.busy_message(exc.retry_after),
             "retry_after": exc.retry_after, "outcome": "rate_limited"}})
         return final, "rate_limited"
+    except llm.StructuredOutputFailed as exc:
+        # The question could not be planned: every model tried returned a reply that did not
+        # fit the plan schema. Enumerated facts only in the log; nothing was committed.
+        log.error("chat turn failed: planning_error (structured_output %s on %d model(s) at "
+                  "%s)", exc.code, len(exc.models), _where(exc))
+        await channel.send({"event": "error", "data": {
+            "message": PLANNING_ERROR_MESSAGE, "outcome": "planning_error"}})
+        return final, "planning_error"
     except Exception as exc:  # noqa: BLE001 - every turn ends with a typed event
         # Classified for the logs by exception type and code location only: an exception's
         # message or traceback locals can carry the question, SQL, values or model output.
@@ -294,11 +302,17 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
         return final, "error"
 
 
+PLANNING_ERROR_MESSAGE = (
+    "I couldn't work out how to answer that question just now. Please try again, or ask it "
+    "more simply (for example: a crime type, an area and dates).")
+
+
 # Exceptions that come from the model provider or from a model reply the schema refused (the
 # planner's structured output). The user sees the same safe message; the logs say which.
 def failure_kind(exc: BaseException) -> str:
     """model_error (provider or schema), query_error (database) or internal_error."""
-    if isinstance(exc, groq.APIError | ValidationError | OutputParserException):
+    if isinstance(exc, groq.APIError | ValidationError | OutputParserException
+                  | llm.StructuredOutputFailed):
         return "model_error"
     module = type(exc).__module__ or ""
     if module.startswith(("psycopg", "asyncpg")) or type(exc).__name__ in (
