@@ -219,9 +219,20 @@ def _metric_cols(ev: Evidence) -> list[str]:
             if (ev.semantics.get("columns", {}).get(c, {}) or {}).get("kind") != "dimension"]
 
 
+# Rows the data-only answer writes out: a forecast lists every day asked for (up to two
+# months), other results their first five.
+DATA_ONLY_ROWS = 5
+DATA_ONLY_FORECAST_ROWS = 62
+
+
+def _data_only_rows(ev: Evidence) -> int:
+    return DATA_ONLY_FORECAST_ROWS if ev.dataset == "forecast" else DATA_ONLY_ROWS
+
+
 def data_only_claims(ev: Evidence) -> list[dict]:
     """Claims for every figure `data_only_answer` quotes (so it passes the same validator)."""
-    return [cell_claim(ev, i, c) for i in range(min(5, len(ev.rows))) for c in _metric_cols(ev)
+    return [cell_claim(ev, i, c) for i in range(min(_data_only_rows(ev), len(ev.rows)))
+            for c in _metric_cols(ev)
             if isinstance(ev.rows[i].get(c), int | float)
             and not isinstance(ev.rows[i].get(c), bool)]
 
@@ -261,11 +272,12 @@ def data_only_answer(ev: Evidence) -> str:
             for r in ev.rows for side in claim_rules.SIDES):
         # The header already names both windows; rows labelled differently keep their labels.
         dim_cols = [c for c in dim_cols if c not in ("earlier_period", "later_period")]
-    for r in ev.rows[:5]:
+    shown = _data_only_rows(ev)
+    for r in ev.rows[:shown]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
         values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
         lines.append(f"- {label + ' — ' if label else ''}{values}")
-    if ev.row_count > 5:
+    if ev.row_count > shown:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")
     if ev.truncated:
         lines.append("The result was capped, so the table is not the complete result.")

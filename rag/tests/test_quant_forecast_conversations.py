@@ -163,7 +163,10 @@ def derived(chat) -> dict:
 # ── 1-7: the forecast and arithmetic on it ──
 
 
-async def test_01_seven_day_forecast(chat):
+async def test_01_seven_day_forecast(chat, monkeypatch):
+    # The answer model's packet: the written-answer path (the code-built answer keeps the full
+    # precision out too: tests/test_explicit_forecast.py).
+    monkeypatch.setattr(agent.forecast_answer, "compose", lambda *a, **k: None)
     out = await chat.say(SIMPLE, ROBBERY_75)
     assert out["outcome"] == "answered" and len(out["rows"]) == 7
     assert [r["date"] for r in out["rows"]] == [d.isoformat() for d in DATES]
@@ -261,6 +264,10 @@ def fail_at(monkeypatch, chat, stage):
         async def bad(*a, **k):
             raise Boom("canceling statement due to statement timeout")
         patch(agent.forecast, "crime_type_forecast", bad)
+    if stage in ("writer", "rate_limit"):
+        # A forecast answer is written by code; the answer model writes it only when that is
+        # unavailable (a Spanish answer, or a code-built text that failed its own check).
+        patch(agent.forecast_answer, "compose", lambda *a, **k: None)
     if stage == "writer":
         async def bad(*a, **k):
             raise Boom("model output")

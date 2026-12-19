@@ -357,7 +357,10 @@ async def test_15_an_unsupported_target_lists_the_supported_ones(chat):
     assert chat.queried[0][2] == ("Violent",)
 
 
-async def test_16_a_zero_forecast_row_is_shown_as_zero(chat):
+async def test_16_a_zero_forecast_row_is_shown_as_zero(chat, monkeypatch):
+    # The answer model's packet: the written-answer path (the code-built forecast answer shows
+    # a zero row too: tests/test_explicit_forecast.py).
+    monkeypatch.setattr(agent.forecast_answer, "compose", lambda *a, **k: None)
     await chat.say("Forecast burglaries in Queens tomorrow",
                    {"intent": "forecast", "crime_types": ["Burglary"], "places": ["Queens"]})
     assert chat.out["outcome"] == "answered"
@@ -821,6 +824,8 @@ async def test_forecast_answers_rejected_twice_log_fingerprints_without_content(
     """PR #26's diagnostics on a forecast answer: both rejected attempts are fingerprinted, and
     neither the fingerprints nor any other log line carries the question, the answer, places,
     crime types, dates or row values."""
+    # Written answers only (a forecast answer is otherwise written by code, with no attempts).
+    monkeypatch.setattr(agent.forecast_answer, "compose", lambda *a, **k: None)
     monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(
         history_turns=5, max_result_rows=1000, llm_rows=30, pg_analytics_db="analytics",
         max_query_attempts=3, answer_diagnostics=True))

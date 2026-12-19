@@ -27,6 +27,7 @@ from nyc_crime_rag import (
     answer_cache,
     contract,
     diagnostics,
+    forecast_answer,
     forecast_slots,
     llm,
     prompts,
@@ -1494,6 +1495,31 @@ async def validated_answer(state: State, ev: Evidence) -> tuple[str, dict, dict]
                                         "claims": 0}
 
 
+def _code_built_forecast(state: State, ev: Evidence) -> tuple[str, dict, dict] | None:
+    """An answered forecast, written by code from the typed rows (forecast_answer.py) and
+    checked by the same claim validator as a written answer; None to use the answer model
+    (not a forecast, Spanish, or the code-built text failed its own check)."""
+    if state.get("route") != "forecast" or state.get("outcome") != "answered" or \
+            not state.get("rows") or (state.get("turn_slots") or {}).get("language") == "es":
+        return None
+    caveats = list(state.get("caveats") or [])
+    # The first caveat (what forecasts are) and the default-period note are said by the text.
+    notes = [c for c in caveats[1:] if not c.startswith("No period was named")]
+    built = forecast_answer.compose(ev, list(state.get("forecast_exact") or []), notes)
+    if built is None:
+        return None
+    with stage("validation") as st:
+        problems, checked = validate_answer(built.text, built.evidence, built.claims)
+        if problems:
+            st.fail("rejected")
+    if problems:
+        log.warning("code-built forecast answer failed its own check: %s; using the answer "
+                    "model", problem_kinds(problems))
+        return None
+    return built.text, {"chart": built.chart}, {"status": "code_built", "problems": [],
+                                                 "claims": len(checked)}
+
+
 def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dict:
     """What a follow-up may build on: the structured plan, resolved entities and query."""
     places = [{k: p[k] for k in ("mentioned", "primary", "candidates", "point") if k in p}
@@ -1536,7 +1562,11 @@ async def answer(state: State) -> dict:
         validation = {"status": "contract_violation", "problems": []}
     else:
         ev = build_evidence(state)
-        text, meta, validation = await validated_answer(state, ev)
+        coded = _code_built_forecast(state, ev)
+        if coded is not None:
+            text, meta, validation = coded
+        else:
+            text, meta, validation = await validated_answer(state, ev)
         outcome = state.get("outcome") or (
             "off_topic" if plan["intent"] == "off_topic" else "answered")
     req = quant.Request.from_dict(state.get("quant"))

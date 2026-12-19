@@ -36,6 +36,9 @@ INVENTED = [
 @pytest.fixture
 def chat(monkeypatch):
     c = Chat(monkeypatch)
+    # These tests pin what the answer model is given and the data-only text: the written-answer
+    # path (a forecast answer is otherwise written by code; tests/test_explicit_forecast.py).
+    monkeypatch.setattr(agent.forecast_answer, "compose", lambda *a, **k: None)
 
     async def write(_system, user):  # an empty reply, read by the real contract parser
         c.answer_calls += 1
