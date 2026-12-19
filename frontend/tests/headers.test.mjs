@@ -93,13 +93,26 @@ test('pages are no-cache and only hashed /assets/ files are immutable, everywher
   assert.deepEqual(Object.keys(rules), ['/*', '/assets/*'])
 
   const site = read('nginx-site.conf')
-  const block = (loc) => site.slice(site.indexOf(loc), site.indexOf('}', site.indexOf(loc)))
+  // A location's body runs to its closing brace at the start of a line (a nested `types { }`
+  // closes on the same line).
+  const block = (loc) => site.slice(site.indexOf(loc), site.indexOf('\n}', site.indexOf(loc)))
   assert.match(
     block('location /assets/ {'),
     /add_header Cache-Control "public, max-age=31536000, immutable";/,
   )
-  // A missing hashed file is nginx's plain 404, never the app: no SPA fallback under /assets/.
-  assert.doesNotMatch(block('location /assets/ {'), /try_files|index\.html/)
+  // A missing hashed file is a plain-text 404 that is never stored, never the app: no SPA
+  // fallback under /assets/ (the same answer as the Worker's staticFallback).
+  const assets = block('location /assets/ {')
+  assert.match(assets, /^\s*try_files \$uri =404;$/m)
+  assert.match(assets, /^\s*error_page 404 = @asset_missing;$/m)
+  assert.doesNotMatch(assets, /index\.html|\$uri\.html|\$uri\//)
+  const missing = block('location @asset_missing {')
+  assert.match(missing, /^\s*types \{ \}$/m)
+  assert.match(missing, /^\s*default_type text\/plain;$/m)
+  assert.match(missing, /^\s*add_header Cache-Control "no-store" always;$/m)
+  assert.match(missing, /^\s*include \/etc\/nginx\/nyc-security-headers\.conf;$/m)
+  assert.match(missing, /^\s*return 404 "Not found\\n";$/m)
+  assert.doesNotMatch(missing, /immutable|index\.html|try_files/)
   assert.match(block('location = /index.html {'), /add_header Cache-Control "no-cache";/)
   assert.match(block('location / {'), /add_header Cache-Control "no-cache";/)
   assert.equal((site.match(/add_header Cache-Control "[^"]*immutable/g) ?? []).length, 1)
@@ -112,8 +125,8 @@ test('the self-hosted nginx origin sends the same headers', () => {
   }
   const site = read('nginx-site.conf')
   // Locations with their own add_header must re-include the headers (nginx drops inherited ones).
-  for (const loc of ['location /assets/', 'location = /index.html']) {
-    const body = site.slice(site.indexOf(loc), site.indexOf('}', site.indexOf(loc)))
+  for (const loc of ['location /assets/', 'location @asset_missing', 'location = /index.html']) {
+    const body = site.slice(site.indexOf(loc), site.indexOf('\n}', site.indexOf(loc)))
     assert.match(body, /include \/etc\/nginx\/nyc-security-headers\.conf;/, loc)
   }
 })

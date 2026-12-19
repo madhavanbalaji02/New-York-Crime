@@ -28,6 +28,8 @@ WRONG=$(openssl rand -hex 24)
 [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$FAKE"
 
 failures=0
+SITE_CSP=$(sed -n 's/^add_header Content-Security-Policy "\(.*\)" always;$/\1/p' "$HERE/../nginx-security-headers.conf")
+[ -n "$SITE_CSP" ] || { echo "could not read the CSP from nginx-security-headers.conf"; exit 2; }
 pass() { echo "  ok   $1"; }
 fail() { echo "  FAIL $1"; failures=$((failures + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
@@ -67,6 +69,60 @@ location_block() {
 
 code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
 count_header() { curl -s -m 10 -I "$2" | grep -ciE "^$1:" || true; }
+
+# Static files, pages and stale build files (src/shell/chunkRecovery.ts), on one port:
+#   static_checks <label> <base url> [curl options, e.g. the origin secret]
+# Existing hashed JS and CSS are 200 and immutable. A JS chunk or CSS file of an older build
+# (names that no build produced) is the same answer as the Cloudflare Worker: 404, text/plain,
+# no-store, nosniff, never index.html. Every canonical page is its own prerendered HTML,
+# revalidated (no-cache); an unknown path is the app (its noindex "not found"), also no-cache.
+PAGES=(/ /forecasts /analytics /area /chat /subway /shootings /architecture /case-study)
+static_checks() {
+    local label=$1 base=$2 hh body p canon
+    shift 2
+    local opt=("$@")
+    for kind in js css; do
+        local f
+        f=$(docker exec "$fe" sh -c "cd /usr/share/nginx/html && ls assets/*.$kind | head -n1" 2>/dev/null || true)
+        hh=$(curl -s -m 10 -o /dev/null -D - ${opt[@]+"${opt[@]}"} "$base/$f" | tr -d '\r' || true)
+        if [ "$kind" = js ]; then
+            check "$label: existing JS /$f is 200 JavaScript" '[ -n "$f" ] && head -n1 <<<"$hh" | grep -q " 200" && grep -qiE "^content-type: (application|text)/javascript" <<<"$hh"'
+        else
+            check "$label: existing CSS /$f is 200 text/css" '[ -n "$f" ] && head -n1 <<<"$hh" | grep -q " 200" && grep -qi "^content-type: text/css" <<<"$hh"'
+        fi
+        check "$label: existing $kind is immutable, exactly one Cache-Control" '[ "$(grep -ci "^cache-control:" <<<"$hh")" = 1 ] && grep -qix "cache-control: public, max-age=31536000, immutable" <<<"$hh"'
+    done
+    lazy=$(docker exec "$fe" sh -c 'cd /usr/share/nginx/html && ls assets/vega-interpreter-*.js | head -n1' 2>/dev/null || true)
+    hh=$(curl -s -m 10 -o /dev/null -D - ${opt[@]+"${opt[@]}"} "$base/$lazy" | tr -d '\r' || true)
+    check "$label: lazy chunk /$lazy is 200 JavaScript, immutable" 'head -n1 <<<"$hh" | grep -q " 200" && grep -qiE "^content-type: (application|text)/javascript" <<<"$hh" && grep -qix "cache-control: public, max-age=31536000, immutable" <<<"$hh"'
+    for missing in /assets/vega-interpreter-BLkMPUUV.js /assets/index-zzzzzzzz.js /assets/index-zzzzzzzz.css /assets/no-such-dir/x.js /assets/; do
+        for mode in script style navigate; do
+            hh=$(curl -s -m 10 -D - ${opt[@]+"${opt[@]}"} -H "Sec-Fetch-Dest: $mode" "$base$missing" | tr -d '\r' || true)
+            body=$(sed -e '1,/^$/d' <<<"$hh")
+            check "$label: missing $missing ($mode) is 404 text/plain, no-store, not the app" \
+                'head -n1 <<<"$hh" | grep -q " 404" && grep -qix "content-type: text/plain; charset=utf-8" <<<"$hh" && [ "$(grep -ci "^cache-control:" <<<"$hh")" = 1 ] && grep -qix "cache-control: no-store" <<<"$hh" && [ "$body" = "Not found" ] && ! grep -qiE "<html|<div id=\"root\"" <<<"$body"'
+        done
+        hh=$(curl -s -m 10 -D - ${opt[@]+"${opt[@]}"} "$base$missing" | tr -d '\r' || true)
+        for h in strict-transport-security content-security-policy x-frame-options x-content-type-options referrer-policy permissions-policy cross-origin-opener-policy; do
+            check "$label: missing $missing sends $h exactly once" '[ "$(grep -ciE "^$h:" <<<"$hh")" = 1 ]'
+        done
+        check "$label: missing $missing is nosniff" 'grep -qix "x-content-type-options: nosniff" <<<"$hh"'
+        check "$label: missing $missing keeps the site CSP" 'grep -qixF "content-security-policy: $SITE_CSP" <<<"$hh"'
+    done
+    for p in "${PAGES[@]}"; do
+        hh=$(curl -s -m 10 -D - ${opt[@]+"${opt[@]}"} "$base$p" | tr -d '\r' || true)
+        canon="https://nyccrime.fyi$p"
+        [ "$p" = / ] && canon=https://nyccrime.fyi/
+        check "$label: page $p is 200 HTML, no-cache, its own canonical" \
+            'head -n1 <<<"$hh" | grep -q " 200" && grep -qi "^content-type: text/html" <<<"$hh" && [ "$(grep -ci "^cache-control:" <<<"$hh")" = 1 ] && grep -qix "cache-control: no-cache" <<<"$hh" && grep -qF "<link rel=\"canonical\" href=\"$canon\"" <<<"$hh" && grep -qF "<div id=\"root\"" <<<"$hh"'
+        check "$label: page $p keeps the site CSP" 'grep -qixF "content-security-policy: $SITE_CSP" <<<"$hh"'
+    done
+    hh=$(curl -s -m 10 -D - ${opt[@]+"${opt[@]}"} "$base/no-such-page" | tr -d '\r' || true)
+    check "$label: unknown route /no-such-page is the app (200 HTML, no-cache), for its noindex not-found" \
+        'head -n1 <<<"$hh" | grep -q " 200" && grep -qi "^content-type: text/html" <<<"$hh" && grep -qix "cache-control: no-cache" <<<"$hh" && grep -qF "<div id=\"root\"" <<<"$hh"'
+    hh=$(curl -s -m 10 -o /dev/null -D - ${opt[@]+"${opt[@]}"} "$base/forecast" | tr -d '\r' || true)
+    check "$label: /forecast is a 301 to /forecasts" 'head -n1 <<<"$hh" | grep -q " 301" && grep -qix "location: /forecasts" <<<"$hh"'
+}
 
 for MODE in unset secret; do
     echo "== ORIGIN_SECRET $MODE"
@@ -125,15 +181,7 @@ for MODE in unset secret; do
     check "port 80: / is 200" '[ "$(code "http://$P80/")" = 200 ]'
     check "port 80: /chat is 200" '[ "$(code "http://$P80/chat")" = 200 ]'
     check "port 80: /$asset is 200" '[ "$(code "http://$P80/$asset")" = 200 ]'
-    # Deploys and stale tabs (src/shell/chunkRecovery.ts): lazily loaded chunks are JavaScript
-    # and immutable; a chunk of an older build is a 404, never the app; pages revalidate.
-    lazy=$(docker exec "$fe" sh -c 'cd /usr/share/nginx/html && ls assets/vega-interpreter-*.js | head -n1' 2>/dev/null || true)
-    lh=$(curl -s -m 10 -o /dev/null -D - "http://$P80/$lazy" | tr -d '\r' || true)
-    check "port 80: lazy chunk /$lazy is 200 JavaScript" 'head -n1 <<<"$lh" | grep -q " 200" && grep -qiE "^content-type: (application|text)/javascript" <<<"$lh"'
-    check "port 80: hashed chunks are cached immutable" 'grep -qix "cache-control: public, max-age=31536000, immutable" <<<"$lh"'
-    mh=$(curl -s -m 10 -D - "http://$P80/assets/vega-interpreter-BLkMPUUV.js" | tr -d '\r' || true)
-    check "port 80: a deleted chunk is 404, not the app" 'head -n1 <<<"$mh" | grep -q " 404" && ! grep -qF "<div id=\"root\"" <<<"$mh"'
-    check "port 80: a deleted chunk is neither JavaScript nor immutable" '! grep -qiE "^content-type: (application|text)/javascript" <<<"$mh" && ! grep -qi "immutable" <<<"$mh"'
+    static_checks "port 80" "http://$P80"
     for p in / /analytics /chat /index.html /no-such-page; do
         check "port 80: $p is no-cache" '[ "$(curl -s -m 10 -I "http://$P80$p" | tr -d "\r" | grep -i "^cache-control:" | cut -d" " -f2-)" = no-cache ]'
     done
@@ -170,6 +218,8 @@ for MODE in unset secret; do
         check "port 8081: the right secret, /chat is 200" '[ "$(code "${ok[@]}" "http://$P81/chat")" = 200 ]'
         check "port 8081: the right secret, /$asset is 200" '[ "$(code "${ok[@]}" "http://$P81/$asset")" = 200 ]'
         check "port 8081: the right secret, /rag-api/health is 200" '[ "$(code "${ok[@]}" "http://$P81/rag-api/health")" = 200 ]'
+        static_checks "port 8081" "http://$P81" "${ok[@]}"
+        check "port 8081: no secret, a missing asset is still 403" '[ "$(code "http://$P81/assets/index-zzzzzzzz.js")" = 403 ]'
         check "port 8081: HSTS sent exactly once" '[ "$(curl -s -m 10 -I "${ok[@]}" "http://$P81/" | grep -ciE "^strict-transport-security:" || true)" = 1 ]'
         sse_url=http://$P81/rag-api/chat
         sse_secret=$FAKE
