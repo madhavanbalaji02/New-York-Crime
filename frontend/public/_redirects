@@ -1,0 +1,3 @@
+# Old addresses, redirected permanently (Cloudflare Workers Static Assets reads this file;
+# nginx-site.conf has the same for the self-hosted origin; src/seo/routes.mjs lists them).
+/forecast /forecasts 301

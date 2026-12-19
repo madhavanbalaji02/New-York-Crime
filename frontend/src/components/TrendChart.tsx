@@ -73,7 +73,7 @@ function makeTooltip(lastActual: string | null) {
           <div className="chart-tooltip-row">
             <span className="line-key" style={{ background: 'var(--series-predicted)' }} />
             <strong>{formatPredicted(Number(predicted))}</strong>
-            <span>{isForecast ? 'Forecast' : 'Predicted'}</span>
+            <span>{isForecast ? 'Forecast' : 'Backtest'}</span>
           </div>
         )}
         {range && (
@@ -138,12 +138,12 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
   return (
     <section className={`card trend-card${loading ? ' is-loading' : ''}`}>
       <div className="card-head">
-        <h2>Daily crimes</h2>
+        <h2>Daily reported complaints</h2>
         <p className="card-sub">
-          {scopeLabel}, actual vs. predicted. Past predictions are one-day-ahead backtests of the
+          {scopeLabel}, observed vs. modelled. Past model values are one-day-ahead backtests of the
           current model; dots are forecasts past the last day of real data, through the next 7 days.
           {miss &&
-            ` Average daily miss over this range: ${formatPredicted(miss.crimes)} crimes (${miss.percent.toFixed(1)}%).`}
+            ` Average daily miss over this range: ${formatPredicted(miss.crimes)} complaints (${miss.percent.toFixed(1)}%).`}
           {range &&
             ` The shaded band is the likely range: replaying this forecast from ${formatShortDate(range.origin_date)} over ${range.horizon_days} days the model never saw, ${Math.round(range.coverage * 100)}% of real days landed inside it.`}
         </p>
@@ -160,7 +160,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
             </span>
             <span className="legend-item">
               <span className="line-key" style={{ background: 'var(--series-predicted)' }} />
-              Predicted
+              Backtest
             </span>
             <span className="legend-item">
               <span className="dot-key" style={{ background: 'var(--series-predicted)' }} />
@@ -237,7 +237,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
               />
               <Line
                 dataKey="predicted"
-                name="Predicted"
+                name="Model"
                 stroke="var(--series-predicted)"
                 strokeWidth={1.5}
                 dot={forecastDot}
@@ -260,7 +260,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                   <tr>
                     <th>Date</th>
                     <th className="num">Actual</th>
-                    <th className="num">Predicted</th>
+                    <th className="num">Model</th>
                     <th className="num">Likely range</th>
                   </tr>
                 </thead>

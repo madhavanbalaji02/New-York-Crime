@@ -125,6 +125,22 @@ for MODE in unset secret; do
     check "port 80: / is 200" '[ "$(code "http://$P80/")" = 200 ]'
     check "port 80: /chat is 200" '[ "$(code "http://$P80/chat")" = 200 ]'
     check "port 80: /$asset is 200" '[ "$(code "http://$P80/$asset")" = 200 ]'
+    # Prerendered routes, the old /forecast address, robots.txt and sitemap.xml
+    fc=$(curl -s -m 10 "http://$P80/forecasts" || true)
+    check "port 80: /forecasts serves its own title" 'grep -qF "<title>NYC Crime Forecasts with Uncertainty | NYC Crime</title>" <<<"$fc"'
+    check "port 80: /forecasts has its canonical URL" 'grep -qF "<link rel=\"canonical\" href=\"https://nyccrime.fyi/forecasts\"" <<<"$fc"'
+    fh=$(curl -s -m 10 -I "http://$P80/forecast" | tr -d '\r' || true)
+    check "port 80: /forecast is a 301 to /forecasts" 'head -n1 <<<"$fh" | grep -q " 301" && grep -qix "location: /forecasts" <<<"$fh"'
+    check "port 80: the redirect sends the security headers" 'grep -qi "^content-security-policy:" <<<"$fh"'
+    rh=$(curl -s -m 10 -D - "http://$P80/robots.txt" | tr -d '\r' || true)
+    check "port 80: robots.txt is text/plain" 'grep -qi "^content-type: text/plain" <<<"$rh"'
+    check "port 80: robots.txt names the sitemap" 'grep -qx "Sitemap: https://nyccrime.fyi/sitemap.xml" <<<"$rh"'
+    sh_=$(curl -s -m 10 -D - "http://$P80/sitemap.xml" | tr -d '\r' || true)
+    check "port 80: sitemap.xml is XML, not the app" 'grep -qiE "^content-type: (text|application)/xml" <<<"$sh_" && grep -qF "<urlset" <<<"$sh_" && ! grep -qF "<div id=\"root\"" <<<"$sh_"'
+    check "port 80: an unknown path still loads the app (200)" '[ "$(code "http://$P80/no-such-page")" = 200 ]'
+    for h in strict-transport-security content-security-policy x-frame-options x-content-type-options referrer-policy permissions-policy; do
+        check "port 80: $h sent exactly once on /forecasts" '[ "$(count_header "$h" "http://$P80/forecasts")" = 1 ]'
+    done
     check "port 80: /api/stats/summary reaches the backend (200)" '[ "$(code "http://$P80/api/stats/summary")" = 200 ]'
     for h in strict-transport-security content-security-policy x-frame-options x-content-type-options referrer-policy permissions-policy; do
         check "port 80: $h sent exactly once on /" '[ "$(count_header "$h" "http://$P80/")" = 1 ]'

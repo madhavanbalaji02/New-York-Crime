@@ -1,11 +1,14 @@
 import { useState } from 'react'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import type { AnalyticsResponse } from '../api'
 import { endpoints } from '../api'
 import { ArrestAnalyticsCard } from '../components/ArrestAnalyticsCard'
 import { DemographicsCard } from '../components/DemographicsCard'
 import { TemporalPatternsCard } from '../components/TemporalPatternsCard'
 import { useApi } from '../useApi'
+
+const META = pageMeta('/analytics')
 
 // The data starts in 2006; the upper bound is generous on purpose so the
 // filter keeps working as the ETL adds years (the API just matches nothing
@@ -30,8 +33,8 @@ export function AnalyticsPage() {
   )
 
   return (
-    <main className="page">
-      <PageHeader eyebrow="Crime analytics" title="When, where and who.">
+    <main className="page" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
         <p>
           When crime happens across the week, how arrests compare with reported crime, and who it
           affects.
@@ -41,7 +44,11 @@ export function AnalyticsPage() {
       <div className="filters">
         <label className="field">
           Years
-          <select value={startYear} onChange={(e) => setStartYear(Number(e.target.value))}>
+          <select
+            aria-label="From year"
+            value={startYear}
+            onChange={(e) => setStartYear(Number(e.target.value))}
+          >
             {YEARS.filter((y) => y <= endYear).map((y) => (
               <option key={y} value={y}>
                 {y}
@@ -49,7 +56,11 @@ export function AnalyticsPage() {
             ))}
           </select>
           <span className="field-sep">to</span>
-          <select value={endYear} onChange={(e) => setEndYear(Number(e.target.value))}>
+          <select
+            aria-label="To year"
+            value={endYear}
+            onChange={(e) => setEndYear(Number(e.target.value))}
+          >
             {YEARS.filter((y) => y >= startYear).map((y) => (
               <option key={y} value={y}>
                 {y}

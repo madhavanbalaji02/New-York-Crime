@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { CircleMarker, MapContainer, TileLayer, Tooltip as MapTooltip } from 'react-leaflet'
@@ -9,6 +10,8 @@ import { StatusMessage } from '../components/StatusMessage'
 import { formatCount, formatFullDate, formatHour, formatLongDate, formatRate } from '../format'
 import { useApi } from '../useApi'
 import { cssVar, useTheme } from '../shell/theme'
+
+const META = pageMeta('/shootings')
 
 const FIRST_YEAR = 2006
 const LAST_YEAR = new Date().getUTCFullYear()
@@ -93,8 +96,8 @@ export function ShootingsPage() {
   const fatal = data?.points.filter((p) => (p.murders ?? 0) > 0).length ?? 0
 
   return (
-    <main className="page">
-      <PageHeader eyebrow="Shooting incidents" title="Every shooting since 2006.">
+    <main className="page" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
         <p>
           Every NYPD-recorded shooting incident since 2006, from its own dataset
           {data?.data_through && (
@@ -110,7 +113,11 @@ export function ShootingsPage() {
       <div className="filters">
         <label className="field">
           Years
-          <select value={startYear} onChange={(e) => setStartYear(Number(e.target.value))}>
+          <select
+            aria-label="From year"
+            value={startYear}
+            onChange={(e) => setStartYear(Number(e.target.value))}
+          >
             {YEARS.filter((y) => y <= endYear).map((y) => (
               <option key={y} value={y}>
                 {y}
@@ -118,7 +125,11 @@ export function ShootingsPage() {
             ))}
           </select>
           <span className="field-sep">to</span>
-          <select value={endYear} onChange={(e) => setEndYear(Number(e.target.value))}>
+          <select
+            aria-label="To year"
+            value={endYear}
+            onChange={(e) => setEndYear(Number(e.target.value))}
+          >
             {YEARS.filter((y) => y >= startYear).map((y) => (
               <option key={y} value={y}>
                 {y}
@@ -235,7 +246,7 @@ export function ShootingsPage() {
 
             <section className={`card${res.loading ? ' is-loading' : ''}`}>
               <div className="card-head">
-                <h2>Hardest-hit neighborhoods</h2>
+                <h2>Neighborhoods with the highest recorded shooting-incident rates</h2>
                 <p className="card-sub">
                   Most shooting incidents, {startYear}–{endYear}, with the yearly rate per 100,000
                   residents (2020 Census; residential neighborhoods only).

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
 import { PageHeader } from '../shell/PageHeader'
 import { useSearchParams } from 'react-router'
 import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { PlaceCandidate, PlaceProfile } from '../api'
 import { endpoints } from '../api'
+import { PlaceSearch } from '../components/PlaceSearch'
 import { StatusMessage } from '../components/StatusMessage'
+import { pageMeta } from '../seo/routes.mjs'
 import {
   formatCount,
   formatFullDate,
@@ -17,6 +18,7 @@ import {
 } from '../format'
 import { useApi } from '../useApi'
 
+const META = pageMeta('/area')
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
 
 function MonthTooltip({ active, payload }: TooltipContentProps) {
@@ -31,29 +33,6 @@ function MonthTooltip({ active, payload }: TooltipContentProps) {
       </div>
     </div>
   )
-}
-
-// Debounced suggestions from the city's geocoder, through the backend.
-function useSuggestions(text: string): PlaceCandidate[] {
-  const [items, setItems] = useState<PlaceCandidate[]>([])
-  useEffect(() => {
-    if (text.trim().length < 3) {
-      setItems([])
-      return
-    }
-    const controller = new AbortController()
-    const timer = window.setTimeout(() => {
-      fetch(endpoints.placeSearch(text.trim()), { signal: controller.signal })
-        .then((r) => (r.ok ? r.json() : []))
-        .then((rows: PlaceCandidate[]) => setItems(rows))
-        .catch(() => undefined)
-    }, 250)
-    return () => {
-      window.clearTimeout(timer)
-      controller.abort()
-    }
-  }, [text])
-  return items
 }
 
 function RateBars({ profile }: { profile: PlaceProfile }) {
@@ -78,9 +57,6 @@ function RateBars({ profile }: { profile: PlaceProfile }) {
 
 export function AreaPage() {
   const [params, setParams] = useSearchParams()
-  const [text, setText] = useState(params.get('label') ?? '')
-  const [open, setOpen] = useState(false)
-  const suggestions = useSuggestions(open ? text : '')
   const lat = params.get('lat')
   const lon = params.get('lon')
   const profile = useApi<PlaceProfile>(
@@ -89,52 +65,22 @@ export function AreaPage() {
   const p = profile.data
 
   const choose = (c: PlaceCandidate) => {
-    setText(c.label)
-    setOpen(false)
     // In the URL, so a profile can be bookmarked or shared.
     setParams({ lat: String(c.lat), lon: String(c.lon), label: c.label })
   }
 
   return (
-    <main className="page">
-      <PageHeader eyebrow="Your area" title="Crime around your block.">
-        <p>
-          Type a New York City address to see its neighborhood&rsquo;s crime over the last year,
-          compared with its borough and the city.
-        </p>
+    <main className="page" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
+        <p>{META.intro}</p>
       </PageHeader>
 
-      <div className="address-search">
-        <input
-          type="search"
-          value={text}
-          placeholder="e.g. 350 5th Avenue, Manhattan"
-          aria-label="NYC address"
-          autoComplete="off"
-          onChange={(e) => {
-            setText(e.target.value)
-            setOpen(true)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && suggestions[0]) choose(suggestions[0])
-            if (e.key === 'Escape') setOpen(false)
-          }}
-        />
-        {open && suggestions.length > 0 && (
-          <ul className="address-suggestions" role="listbox">
-            {suggestions.map((c) => (
-              <li key={`${c.lat},${c.lon},${c.label}`}>
-                <button type="button" onClick={() => choose(c)}>
-                  {c.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="card-note">
-          Addresses are looked up with NYC&rsquo;s GeoSearch geocoder and are not stored.
-        </p>
-      </div>
+      <PlaceSearch
+        key={params.get('label') ?? ''}
+        initial={params.get('label') ?? ''}
+        label="NYC address"
+        onChoose={choose}
+      />
 
       {lat && lon && !p && <StatusMessage error={profile.error} what="this area" />}
 

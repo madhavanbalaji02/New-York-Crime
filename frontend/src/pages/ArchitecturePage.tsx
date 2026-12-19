@@ -1,8 +1,11 @@
 import type { AssistantHealth, QualityReport, StatsSummary, Trend } from '../api'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import { endpoints } from '../api'
 import { formatCompactCount, formatFullDate } from '../format'
 import { useApi } from '../useApi'
+
+const META = pageMeta('/architecture')
 
 // How the project fits together, written for readers who aren't engineers: a left-to-right
 // flow chart (top-to-bottom on narrow screens), how a chat question is answered, and the
@@ -58,7 +61,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'Forecast models',
-        text: 'Machine-learning models learn from past patterns to predict how many crimes each area will see in the coming days, in total and by crime type, with a likely range measured on days the models never saw.',
+        text: 'Machine-learning models learn from past patterns to forecast how many complaints will be reported in each area in the coming days, in total and by crime type, with a likely range measured on days the models never saw.',
         tags: ['LightGBM', 'MLflow'],
         live: 'forecast',
       },
@@ -125,7 +128,7 @@ const STACK: { group: string; items: [string, string][] }[] = [
       ['Data quality checks', 'Ten checks on each release (rows lost, duplicates, late reports, unnamed areas, weekly numbers arriving) before anything is forecast.'],
       ['Shapely', 'Works out which neighborhood and council district each crime’s location falls in.'],
       ['SciPy', 'Matches each subway crime to its nearest station.'],
-      ['2020 Census blocks', 'Residents of every area, for crimes per 100,000 residents.'],
+      ['2020 Census blocks', 'Residents of every area, for complaints per 100,000 residents.'],
       ['Apache Spark', 'Processes millions of rows at once, split across several workers.'],
       ['Apache Iceberg', 'Stores the processed data as tables that keep their history.'],
       ['MinIO', 'Keeps the raw files, like a private cloud drive.'],
@@ -141,7 +144,7 @@ const STACK: { group: string; items: [string, string][] }[] = [
   {
     group: 'Forecasting',
     items: [
-      ['LightGBM', 'Predicts the daily number of crimes in each area, and of each type of crime with a likely range.'],
+      ['LightGBM', 'Forecasts the daily number of reported complaints in each area, in total and by crime type, with a likely range.'],
       ['MLflow', 'Keeps every trained model version with its accuracy, so the best one is used.'],
       ['pandas', 'Prepares the data the models learn from.'],
     ],
@@ -220,14 +223,14 @@ export function ArchitecturePage() {
   }
 
   return (
-    <main className="page">
-      <PageHeader eyebrow="Architecture" title="From open data to this page.">
+    <main className="page" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
         <p>How crime records travel from the city’s data portal to this website, and the tools used along the way.</p>
       </PageHeader>
 
       <div className="stat-tiles arch-facts">
         <div className="stat-tile">
-          <span className="stat-tile-label">Crimes on record</span>
+          <span className="stat-tile-label">Complaints on record</span>
           <span className="stat-tile-value">{records ?? '…'}</span>
           <span className="stat-tile-sub">since {firstYear}</span>
         </div>

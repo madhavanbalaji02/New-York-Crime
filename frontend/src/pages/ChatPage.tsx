@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 import type { AssistantHealth } from '../api'
 import { endpoints } from '../api'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import { useApi } from '../useApi'
 import { AssistantMessage } from '../components/chat/AssistantMessage'
 import { ChartPanel } from '../components/chat/ChartPanel'
@@ -31,15 +33,18 @@ import type {
   TableData,
 } from '../chat/types'
 
+const META = pageMeta('/chat')
+
 // The /chat page: a streamed conversation with the crime-data assistant (rag/ service), with
 // past chats in a sidebar. The server keeps each chat's context; this page keeps the
 // transcripts in the browser for 24 h after their last message (see chat/storage.ts).
 
 const MAX_CHARS = 1000
 const EXAMPLES = [
-  'How many robberies were there in Bed-Stuy in 2024?',
-  'Show the monthly trend of felony assaults in 2025',
-  "What's the crime forecast for the 75th precinct next week?",
+  'How did robbery change in Brooklyn from 2023 to 2024?',
+  'Compare Astoria with Queens.',
+  'What is forecast for the 75th precinct next week?',
+  'Which precincts neighboring the 75th saw robbery increase?',
 ]
 const EXPIRY_CHECK_MS = 60_000
 
@@ -48,7 +53,15 @@ export function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadChat(chatId))
   const [chats, setChats] = useState<ChatSummary[]>(() => listChats())
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [input, setInput] = useState('')
+  // A question picked on the overview arrives in the router's state (never the URL): it fills
+  // the box, unsent, and the state is cleared so a reload doesn't bring it back.
+  const location = useLocation()
+  const navigate = useNavigate()
+  const draft = (location.state as { draft?: unknown } | null)?.draft
+  const [input, setInput] = useState(() => (typeof draft === 'string' ? draft.slice(0, MAX_CHARS) : ''))
+  useEffect(() => {
+    if (draft !== undefined) navigate('.', { replace: true, state: null })
+  }, [draft, navigate])
   const [busy, setBusy] = useState(false)
   const [panel, setPanel] = useState<ChatMessage | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -230,7 +243,7 @@ export function ChatPage() {
   const empty = messages.length === 0
 
   return (
-    <main className={`chat-page${panel ? ' with-panel' : ''}`}>
+    <main id="main" className={`chat-page${panel ? ' with-panel' : ''}`}>
       <ChatSidebar
         chats={chats}
         currentId={chatId}
@@ -259,7 +272,7 @@ export function ChatPage() {
         </div>
 
         {empty && (
-          <PageHeader eyebrow="Crime chat" title="Ask the data anything.">
+          <PageHeader eyebrow={META.eyebrow} title={META.h1}>
             <p>
               Ask about reported crime in New York City since <strong>2006</strong>, or about the forecasts. Each
               answer shows the data and query behind it.
@@ -281,7 +294,7 @@ export function ChatPage() {
           </p>
         )}
 
-        <div className="chat-log" aria-live="polite">
+        <div className="chat-log" role="log" aria-live="polite" aria-busy={busy}>
           {messages.map((m) =>
             m.role === 'user' ? (
               <div key={m.id} className="msg msg-user">

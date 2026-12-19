@@ -1,6 +1,7 @@
 import { Segmented } from '../components/Segmented'
 import { useMemo, useState } from 'react'
 import { PageHeader } from '../shell/PageHeader'
+import { pageMeta } from '../seo/routes.mjs'
 import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { CircleMarker, MapContainer, TileLayer, Tooltip as MapTooltip } from 'react-leaflet'
@@ -11,6 +12,8 @@ import { StatusMessage } from '../components/StatusMessage'
 import { formatCompactCount, formatCount, formatRate } from '../format'
 import { useApi } from '../useApi'
 import { cssVar, useTheme } from '../shell/theme'
+
+const META = pageMeta('/subway')
 
 const BOROUGHS = ['Manhattan', 'Bronx', 'Brooklyn', 'Queens']
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
@@ -79,8 +82,8 @@ export function SubwayPage() {
   const current = data?.by_year.find((y) => y.year === data.year)
 
   return (
-    <main className="page">
-      <PageHeader eyebrow="Subway crime" title="Crime per million riders.">
+    <main className="page" id="main">
+      <PageHeader eyebrow={META.eyebrow} title={META.h1}>
         <p>
           Crime reported in the subway per million riders, by station: NYPD complaints matched to
           the nearest station, MTA ridership from turnstile and OMNY counts.
