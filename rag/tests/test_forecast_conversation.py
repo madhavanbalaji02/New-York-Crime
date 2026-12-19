@@ -123,6 +123,10 @@ class Chat:
         self.before = (self.planner_calls, self.answer_calls, len(self.queries))
         self.out = await self.graph.ainvoke(
             {"message": message}, {"configurable": {"thread_id": thread}})
+        if planner is not None and self.planned == 0 and self.plans:
+            # An explicit forecast request is planned by code: the planner output queued for
+            # this turn was not used and must not answer the next one.
+            self.plans.pop()
         return self.out
 
     # what the last turn cost

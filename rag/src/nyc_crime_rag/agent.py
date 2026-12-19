@@ -362,6 +362,20 @@ def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict
     return plan, slots, preset, note
 
 
+def _explicit_plan(explicit: forecast_slots.Explicit) -> Plan:
+    """The plan of an explicit forecast request, written by code from its typed slots. The
+    period is the user's own (it is read again from the message by _forecast_request)."""
+    slots = {"plan": {"crime_types": [explicit.crime_type],
+                      "time_start": explicit.window.start.isoformat(),
+                      "time_end": explicit.window.end.isoformat()},
+             "places": [explicit.place]}
+    return Plan(standalone_question=_forecast_question(slots), intent="forecast",
+                places=[explicit.place["mentioned"]], crime_types=[explicit.crime_type],
+                time_start=explicit.window.start.isoformat(),
+                time_end=explicit.window.end.isoformat(),
+                reason="explicit forecast request (planned by code)")
+
+
 async def plan_node(state: State) -> dict:
     emit("status", {"step": "planning"})
     ctx = await data_context()
@@ -385,14 +399,24 @@ async def plan_node(state: State) -> dict:
         reply = await forecast_slots.read_reply(state["message"], today, _lookup_area)
         if reply is not None:
             return await _slot_reply_turn(state, ctx, slots, reply, today)
-    turns = state.get("turns", [])[-settings().history_turns:]
-    system = prompts.PLAN_SYSTEM.format(**ctx)
-    user = (f"Conversation so far:\n{_history(turns)}\n\n" if turns else "") + \
-           f"Latest message: {state['message']}"
-    model = llm.chat_model("low").with_structured_output(Plan, method="json_schema", strict=True)
-    with stage("planner"):
-        plan: Plan = await llm.invoke(model, [SystemMessage(system), HumanMessage(user)])
-        turn_metrics().llm_calls += 1
+    # A forecast request that names every slot itself (one supported crime type, one numbered
+    # area, one date range) is planned by code; anything else goes to the planner model.
+    explicit = await forecast_slots.explicit_request(state["message"], today, _lookup_area)
+    if explicit is not None:
+        plan = _explicit_plan(explicit)
+        log.info("explicit forecast request: planned without the planner model")
+        turn_metrics().set(planner="deterministic")
+    else:
+        turns = state.get("turns", [])[-settings().history_turns:]
+        system = prompts.PLAN_SYSTEM.format(**ctx)
+        user = (f"Conversation so far:\n{_history(turns)}\n\n" if turns else "") + \
+            f"Latest message: {state['message']}"
+        model = llm.chat_model("low").with_structured_output(Plan, method="json_schema",
+                                                             strict=True)
+        with stage("planner"):
+            plan = await llm.invoke(model, [SystemMessage(system), HumanMessage(user)])
+            turn_metrics().llm_calls += 1
+        turn_metrics().set(planner="model")
     if plan.wants_chart == "no" and not _NO_CHART.search(state["message"]):
         plan.wants_chart = "auto"
     if plan.intent == "data" and not plan.other_dataset and (
@@ -430,6 +454,9 @@ async def plan_node(state: State) -> dict:
         planned, new_slots, preset, note = _forecast_request(
             planned, message, today, slots, clarification, follow_up=follow_up)
         period_note = note or period_note
+        if preset is None and explicit is not None and \
+                planned.get("places") == [explicit.place["mentioned"]]:
+            preset = [explicit.place]  # resolved already: not looked up again
         if preset is not None:
             reuse_places = False
     if clarification and not planned.get("clarification"):

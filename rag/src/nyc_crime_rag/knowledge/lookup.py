@@ -22,16 +22,20 @@ import re
 from collections.abc import Awaitable, Callable
 
 _LUCENE_SPECIAL = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
-_PRECINCT = re.compile(
-    r"^\s*(?:(?:the\s+)?(\d{1,3})(?:st|nd|rd|th)?\s+(?:precinct|pct)"
-    r"|(?:precinct|pct)\s*#?\s*(\d{1,3}))\s*$",
-    re.IGNORECASE,
-)
-_COUNCIL = re.compile(
-    r"^\s*(?:(?:city\s+)?council\s+district|council|district)\s*#?\s*(\d{1,2})\s*$",
-    re.IGNORECASE,
-)
-_NTA_CODE = re.compile(r"^\s*((?:MN|BX|BK|QN|SI)\d{4})\s*$", re.IGNORECASE)
+# One definition per numbered reference: matched whole by direct_reference() and found inside
+# a sentence by direct_references_in().
+_PRECINCT_REF = (r"(?:(?:the\s+)?(\d{1,3})(?:st|nd|rd|th)?\s+(?:precinct|pct)"
+                 r"|(?:precinct|pct)\s*#?\s*(\d{1,3}))")
+_COUNCIL_REF = r"(?:(?:city\s+)?council\s+district|council|district)\s*#?\s*(\d{1,2})"
+_NTA_REF = r"((?:MN|BX|BK|QN|SI)\d{4})"
+_PRECINCT = re.compile(rf"^\s*{_PRECINCT_REF}\s*$", re.IGNORECASE)
+_COUNCIL = re.compile(rf"^\s*{_COUNCIL_REF}\s*$", re.IGNORECASE)
+_NTA_CODE = re.compile(rf"^\s*{_NTA_REF}\s*$", re.IGNORECASE)
+# Inside a sentence a bare "district 3" or "council 3" is too loose; only "council district N"
+# (optionally "city council district N") is taken as a council district there.
+_IN_TEXT = re.compile(
+    rf"\b(?:{_PRECINCT_REF}|(?:city\s+)?council\s+district\s*#?\s*\d{{1,2}}|{_NTA_REF})\b",
+    re.IGNORECASE)
 BOROUGHS = {
     "manhattan": "Manhattan", "new york county": "Manhattan",
     "bronx": "Bronx", "the bronx": "Bronx", "bronx county": "Bronx",
@@ -93,6 +97,14 @@ def direct_reference(place: str) -> tuple[str, str, dict] | None:
         return ("Borough", "MATCH (a:Borough {name: $name}) RETURN a.name AS id, a.name AS name",
                 {"name": borough})
     return None
+
+
+def direct_references_in(text: str) -> list[re.Match]:
+    """Numbered area references inside a sentence ("for the 75th Precinct", "council district
+    33", "BK0101"), each one a span that direct_reference() matches whole. Borough and
+    neighborhood names are not found here: they need the full-text lookup and can be part of
+    other names ("Manhattan Beach", "Queens Village")."""
+    return [m for m in _IN_TEXT.finditer(text) if direct_reference(m.group(0))]
 
 
 # Two neighborhoods whose scores are this close both plausibly match what was typed.
