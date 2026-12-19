@@ -13,6 +13,7 @@ import {
 import type { Trend } from '../api'
 import type { ForecastDay } from '../forecast'
 import { formatCount, formatLongDate, formatShortDate } from '../format'
+import { ScrollRegion } from './ScrollRegion'
 
 // The overview's "next seven days": the last four weeks of observed complaints as a solid
 // line, then the seven forecast days dashed with their 80% range shaded. NYPD data arrives
@@ -157,7 +158,10 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
       </div>
       <details className="table-view">
         <summary>Show as table</summary>
-        <div className="table-scroll">
+        <ScrollRegion
+          className="table-scroll"
+          label="Daily complaints, observed and forecast, as a table"
+        >
           <table>
             <caption className="visually-hidden">
               Daily reported complaints, observed and forecast, citywide
@@ -187,7 +191,7 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       </details>
     </figure>
   )

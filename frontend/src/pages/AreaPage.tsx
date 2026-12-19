@@ -17,6 +17,7 @@ import {
   formatWeekday,
 } from '../format'
 import { useApi } from '../useApi'
+import { ScrollRegion } from '../components/ScrollRegion'
 
 const META = pageMeta('/area')
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
@@ -119,7 +120,7 @@ export function AreaPage() {
                 <h2>Most common crimes</h2>
                 <p className="card-sub">Last 12 months, against the 12 before.</p>
               </div>
-              <div className="table-scroll">
+              <ScrollRegion className="table-scroll" label="Most common crimes">
                 <table>
                   <thead>
                     <tr>
@@ -142,7 +143,7 @@ export function AreaPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
               <dl className="fact-list">
                 <div>
                   <dt>Shootings, last 12 months</dt>

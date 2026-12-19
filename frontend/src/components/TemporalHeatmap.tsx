@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import type { HeatmapCell } from '../api'
 import { colorScale } from '../colorScale'
 import { DAY_LABELS, formatCount, formatHour } from '../format'
+import { ScrollRegion } from './ScrollRegion'
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h)
 // Every third hour only — 24 labels across the grid's width collide.
@@ -21,7 +22,7 @@ export function TemporalHeatmap({ cells }: { cells: HeatmapCell[] }) {
   }, [cells])
 
   return (
-    <div className="heatmap-scroll">
+    <ScrollRegion className="heatmap-scroll" label="Incidents by day of week and hour of day">
       <div className="heatmap" role="img" aria-label="Incidents by day of week and hour of day">
         <div className="heatmap-corner" />
         {HOURS.map((hour) => (
@@ -47,6 +48,6 @@ export function TemporalHeatmap({ cells }: { cells: HeatmapCell[] }) {
           }),
         ])}
       </div>
-    </div>
+    </ScrollRegion>
   )
 }

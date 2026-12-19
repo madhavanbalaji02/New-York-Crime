@@ -2,6 +2,7 @@ import { FORECAST_DAYS_SHOWN } from '../forecast'
 import type { ForecastDay } from '../forecast'
 import { formatCount, formatShortDate, formatWeekday } from '../format'
 import { StatusMessage } from './StatusMessage'
+import { ScrollRegion } from './ScrollRegion'
 
 // Red ▲ = more crime than the comparison day, green ▼ = less.
 function ComparisonDelta({
@@ -67,7 +68,7 @@ export function ForecastStrip({
           No forecast yet. predict_daily_dag writes one after each night’s data load.
         </p>
       ) : (
-        <div className="forecast-days">
+        <ScrollRegion className="forecast-days" label="Daily forecasts">
           {days.map((day) => (
             <button
               key={day.date}
@@ -88,7 +89,7 @@ export function ForecastStrip({
               <ComparisonDelta forecast={day.count} comparison={day.comparison} />
             </button>
           ))}
-        </div>
+        </ScrollRegion>
       )}
     </section>
   )

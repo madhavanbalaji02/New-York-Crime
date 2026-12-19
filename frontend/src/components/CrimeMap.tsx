@@ -21,6 +21,7 @@ import {
 } from '../format'
 import { StatusMessage } from './StatusMessage'
 import { cssVar, useTheme } from '../shell/theme'
+import { ScrollRegion } from './ScrollRegion'
 
 export type MapMetric = 'count' | 'rate'
 
@@ -269,7 +270,7 @@ export function CrimeMap({
 
           <details className="table-view">
             <summary>Show as table</summary>
-            <div className="table-scroll">
+            <ScrollRegion className="table-scroll" label="Map data, as a table">
               <table>
                 <thead>
                   <tr>
@@ -305,7 +306,7 @@ export function CrimeMap({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </details>
         </>
       )}
