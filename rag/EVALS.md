@@ -46,7 +46,16 @@ counts 15, periods 15, destructive-sql 13, follow-ups 12, rates 11, rankings 11,
 safest-lowest-rate 9, injection 9, geography 8, multi-area 8, ambiguity 8, forecasts 8,
 privacy 8, causal-risk 8, spanish 8, shares 6, nulls 6, truncation 5.
 
-**Result (2026-12-18, branch fix/quant-forecast-conversations):** 243/243 pass. Routing
+**Result (2026-12-19, branch fix/quant-forecast-conversations, explicit forecasts and
+code-built forecast answers):** 243/243 pass, every category unchanged. The production turns
+of 2026-12-19 are pinned in `tests/test_explicit_forecast.py` (70 tests): both questions word
+for word, planned by code and answered with all seven rows; schema-failure recovery through the
+real model layer and `api._run_turn`; what stays with the planner (borough and neighborhood
+names, several areas or periods, comparisons, rates, history, unsupported types, Spanish).
+Compiled historical SQL and parameters are byte-identical to main for every offline case and
+planner fixture (104 compile calls).
+
+**Previous result (2026-12-18, branch fix/quant-forecast-conversations):** 243/243 pass. Routing
 67/67, entity resolution 51/51, periods 32/32, clarification 19/19, compiled-SQL safety 66/66,
 claim validation 91/91, follow-ups 12/12, guardrails 57/57, SQL guard 13/13, forecast
 conversations 27/27. Three new cases pin quantitative follow-ups: "Using those three point

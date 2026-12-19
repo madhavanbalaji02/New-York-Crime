@@ -59,6 +59,14 @@ those changes, with what is still open, is in `docs/PRODUCTION_READINESS.md`.
 | Compound questions (forecast + arithmetic + lineage + evaluation) had no representation: the extra asks were dropped or left to prose | **Typed parts** read from the user's words: aggregations, weekly-interval request, lineage (forecast ledger rows matched to the rows shown) and evaluation (closest stored `forecast_evaluation` slice, n < 30 insufficient). Each part has its own outcome; a missing evaluation never fails the forecast |
 | A claim the validator didn't expect (a list as a comparison relation) raised and ended the turn with the generic error; the API logged the exception with its message | Any malformed claim is a **rejection** (regeneration, then the data-only answer); the API logs the failure kind, exception type and code location only |
 
+### What changed on 2026-12-19: explicit forecasts, structured-output recovery, code-built forecast answers
+
+| Before | Now |
+|---|---|
+| Every new question went to the planner model. When Groq refused the plan's structured output (400 `json_validate_failed`), `_with_models` let the error escape without trying the fallback model, and the turn ended with the generic error | **Explicit forecast requests are planned by code** (`forecast_slots.explicit_request`) when the message itself names a forecast, exactly one supported crime type, exactly one numbered area (precinct, council district or neighborhood code) and exactly one calendar date or date range not yet past. Anything else, including borough and neighborhood names, a second area or period, comparisons, rates, history, unsupported types, Spanish and privacy requests, goes to the planner as before |
+| A planner structured-output failure was the generic "Something went wrong" | **One fallback try** for a reply that does not fit the schema (`json_validate_failed`, LangChain parser or schema errors); the failed model is not marked busy. When every model tried failed that way, the turn ends with the fixed planning message (outcome `planning_error`) and `done`, committing nothing. Authentication, permission, rate limits and other bad requests are not retried as schema failures |
+| A forecast answer was written by the answer model and had to bind about 21 figures with claims; any figure the packet did not type (the 80% interval level, the horizon) was `unbound_number`. Two rejections gave the data-only answer, which wrote five rows and "see the table" | **The forecast answer is written by code** (`forecast_answer.py`) from the typed rows: every row (date, point forecast, likely range), what the range is, that daily bounds are never added into a multi-day range, the training-data cutoff and horizon from each row's snapshot batch, and what the values are not. It passes the same validator (one claim per figure, unchanged rules, including the claim cap), checked against the packet plus the typed facts it quotes; the written-answer path's packet is unchanged. The data-only fallback lists every forecast day (up to 62) |
+
 ## 1. Decisions already made (not reopened here)
 
 Neo4j holds a rolling 5-full-years window (2021-01-01 onward in 2026), reached **through the
@@ -96,6 +104,13 @@ Design response, regardless of plan:
   (gpt-oss-20b: same family, its own free quota of 100 requests a day). When every model is
   busy, reply with the real wait ("try again in about 14 minutes"; "in a minute" for short
   waits) and outcome `rate_limited`.
+- **Structured-output failures** (the reply did not fit the requested JSON schema: Groq's 400
+  `json_validate_failed`, or LangChain refusing to parse it): the same request moves to the next
+  model once, without marking the first busy. If every model tried failed that way,
+  `llm.StructuredOutputFailed` is raised and the API answers with a fixed planning message
+  (outcome `planning_error`), then `done`. Other errors are not retried. The log line carries
+  the category, exception class, provider error code, model and call site only: never the
+  provider's body, its `failed_generation`, or any prompt.
 
 Even so, the free tier supports a handful of users: **it is suitable for a portfolio demo
 only**. Move to Groq's Developer plan (or another paid model API) before any real public use.
@@ -128,6 +143,15 @@ paying an LLM call per hand-off.
 ## 4. Nodes
 
 ### ① `plan` (LLM, structured output, then code)
+
+Before the planner model, in order: arithmetic on the forecast shown (`quant.py`), a short
+slot reply to a stored forecast request (`forecast_slots.read_reply`), and an **explicit
+forecast request** (`forecast_slots.explicit_request`, no model call): one forecast, one
+supported crime type, one numbered area resolved by the area lookup's own reference patterns
+(`knowledge.lookup.direct_references_in`) and one calendar date or range, read with the same
+vocabularies and date reader the planner path uses. Its plan goes through the same
+normalisation, `check_plan`, follow-up merge and forecast gate as a planner plan. The turn
+metrics record `planner: deterministic | model`.
 
 Since 2026-12-17 the plan also carries structured **semantic fields** (`semantic.SemanticFields`):
 `dataset` (complaints | arrests | shootings | demographics | subway | compstat | forecast |
@@ -412,6 +436,13 @@ Vector search (TEI, with the bge query prefix) over `GlossaryEntry` (top 3) and 
 the others.
 
 ### ③ `answer` (evidence → LLM → validator)
+
+**Forecasts are the exception** (since 2026-12-19): an answered forecast is written by code
+from its typed rows (`forecast_answer.compose`) and checked by the validator below, with
+validation status `code_built` (not cached, like data-only answers). The answer model writes a
+forecast answer only when that is unavailable: a Spanish forecast, or a code-built text that
+failed its own check (logged by problem kind).
+
 Code first builds an **evidence packet** (`evidence.Evidence`): dataset and data version,
 resolved entities, the exact period, the query and its bound parameters, ≤30 result rows plus
 the row count and truncation flag, each column's metric semantics, the exact summary
