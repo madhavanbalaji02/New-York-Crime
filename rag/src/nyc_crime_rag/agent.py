@@ -1221,13 +1221,13 @@ async def place_for_pattern(name: str) -> dict | None:
     return await _locate_building(name)
 
 
-async def hourly_pattern(place: dict, weekday: int | None, ctx: dict) -> dict:
+async def hourly_pattern(place: dict, weekday: int | None, ctx: dict, lang: str = "en") -> dict:
     """The hourly pattern of reported complaints in the area containing `place` (safety.py:
     averages per comparable day, the dates, the day count, the geography)."""
     area = place["primary"]
     data_through = dt.date.fromisoformat(str(ctx["data_through"]))
     start, end = place_tools.window(data_through)
-    counts, query = await place_tools.hourly_counts(area, weekday, start, end)
+    counts, midnight, query = await place_tools.hourly_counts(area, weekday, start, end)
     n_days = safety.comparable_days(start, end, weekday)
     columns, rows = safety.pattern_rows(counts, n_days, weekday)
     point = place.get("point")
@@ -1236,7 +1236,7 @@ async def hourly_pattern(place: dict, weekday: int | None, ctx: dict) -> dict:
         "landmark": point["label"] if point else None, "weekday": weekday,
         "start": start.isoformat(), "end": (end - dt.timedelta(days=1)).isoformat(),
         "n_days": n_days, "years": place_tools.YEARS, "data_through": data_through.isoformat(),
-        "rows": rows}}
+        "midnight": midnight, "lang": lang, "rows": rows}}
 
 
 def resolved_event(place: dict) -> dict:
@@ -1259,10 +1259,10 @@ async def pattern_analyst(state: State) -> dict:
                          "a building name or a neighborhood"}
     reading = safety.read_day(message, resolve.today_nyc())
     if reading.conflict:
-        return {"outcome": "clarify", "answer": safety.date_question(reading.conflict),
-                "attempts": 0}
+        return {"outcome": "clarify", "attempts": 0,
+                "answer": safety.date_question(reading.conflict, safety.language(message))}
     try:
-        out = await hourly_pattern(place, reading.weekday, ctx)
+        out = await hourly_pattern(place, reading.weekday, ctx, safety.language(message))
     except Exception as exc:  # noqa: BLE001 - a failed lookup is a failed answer, not a crash
         log.warning("hourly pattern query failed: %s", type(exc).__name__)
         return {"outcome": "query_error", "attempts": 1, "error": "the lookup failed"}
@@ -1570,12 +1570,12 @@ async def answer(state: State) -> dict:
         outcome = "clarify"
         validation = {"status": "guardrail", "problems": []}
     elif state.get("route") == "pattern" and state.get("outcome") == "answered":
-        text, outcome = safety.pattern_text(state["pattern"]), "answered"
+        text, outcome = safety.pattern_text(state["pattern"],
+                                            state["pattern"].get("lang", "en")), "answered"
         validation = {"status": "code_built", "problems": []}
     elif state.get("route") == "pattern" and state.get("outcome") != "clarify":
         # The lookup failed or found no place: said by code, no model call.
-        text = (f"I couldn't show the hourly pattern: {state.get('error') or 'the lookup failed'}"
-                ". Please try again.")
+        text = safety.pattern_unavailable(safety.language(state.get("message", "")))
         outcome = state.get("outcome") or "query_error"
     elif state.get("route") == "clarify" or state.get("outcome") == "clarify":
         text = plan.get("clarification") or state.get("answer") or \
@@ -1609,6 +1609,16 @@ async def answer(state: State) -> dict:
                             lineage[0] if lineage else None,
                             evaluation[0] if evaluation else None, outcome)
         turn_metrics().set(parts=parts)
+    if safety.advice(text):
+        # Defence in depth: whatever route or fallback wrote it, an answer that recommends a time
+        # or states someone's risk is replaced by the fixed limitation (no further model call).
+        where = plan.get("buildings") or plan.get("places") or []
+        text, pending = safety.notice(state.get("message", ""), resolve.today_nyc(),
+                                      place=where[0] if where else None,
+                                      lang=safety.language(state.get("message", "")))
+        outcome, parts = "clarify", {}
+        validation = {"status": "safety_guard", "problems": ["advice"]}
+        turn_metrics().set(guardrail="advice")
     _emit_text(text)
     chart = None
     if plan.get("wants_chart") != "no" and outcome == "answered":
@@ -1617,7 +1627,7 @@ async def answer(state: State) -> dict:
             spec = {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}
         chart = build_chart(spec, columns, rows)
         if state.get("route") == "pattern":
-            chart = safety.pattern_chart(chart, state["pattern"])
+            chart = safety.pattern_chart(chart, state["pattern"], state["pattern"].get("lang", "en"))
     if chart:
         emit("chart", chart)
     turn_metrics().set(validation=validation["status"])

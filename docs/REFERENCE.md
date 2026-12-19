@@ -24,11 +24,25 @@ setting up and loading the stack, tests, the API and the data sources.
   answer, the data behind it, the query, a chart, and a map when the answer ranks areas.
   Buildings and addresses work too: NYC's GeoSearch places them in their neighborhood. A
   question about a safe time, personal risk or the chance of becoming a victim ("safe time to
-  visit One World Trade Center tomorrow") gets a fixed limitation first (reported complaints
-  are not probabilities, and there is no hour-level forecast), then a choice. The historical
-  hourly pattern ("hourly pattern of reported complaints near One World Trade Center on
-  Sundays") is the average of reported complaints per comparable day for the whole
-  neighborhood, with its dates and number of days (`rag/src/nyc_crime_rag/safety.py`).
+  visit One World Trade Center tomorrow", "¿cuál es la hora más segura para visitar …?") gets
+  a fixed, code-written limitation in English or Spanish before any model, query or address
+  lookup (reported complaints are not probabilities, and there is no hour-level forecast),
+  then three choices: the historical pattern, the area's daily forecast, or official emergency
+  contacts and alert services (fixed links to Notify NYC, NYC Emergency Management, NYPD and
+  311; the site has no live information). "Tomorrow" that disagrees with a written date is
+  asked about first. Whatever route an answer took, one that recommends a time or states
+  someone's risk is replaced by the fixed limitation. The historical hourly pattern ("hourly
+  pattern of reported complaints near One World Trade Center on Sundays") is the average of
+  reported complaints per comparable day for the whole neighborhood (not the building or a
+  radius around it), with its dates, weekday, number of days, numerator and denominator
+  (`rag/src/nyc_crime_rag/safety.py`).
+  - *Midnight:* the pipeline stores 00:00 when NYPD's time is missing or invalid
+    (`airflow/nyc_crime_scripts/silver/build_silver.py`) and drops seconds, so a time of
+    exactly 00:00 mixes real midnight reports with unknown times. Those complaints are shown
+    separately, with their count and share and that note, and are not put in any hour; the
+    00:00–00:59 row counts 00:01 to 00:59. A source-level audit (exact-00:00 share by year,
+    crime type and area against the neighbouring minutes) has not yet been run against
+    production data.
 - **Architecture** (`/architecture`): how the pieces fit together, for non-engineers, and
   the latest data-quality check results.
 

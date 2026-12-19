@@ -9,8 +9,9 @@ database holds no boundary shapes).
 
 A place's hourly pattern (safety.py) is counted for the whole area that contains it (its
 neighborhood), never "around the building": the records are not specific to it. It covers the
-latest YEARS years of data. NYPD records an unknown time as exactly midnight, so complaints
-timed 00:00:00 are left out of hour-of-day counts.
+latest YEARS years of data. The pipeline writes 00:00 when the source time is missing or
+invalid, so complaints timed exactly 00:00 are counted separately (hour -1), never in an hour
+and never silently dropped (safety.py, "Midnight").
 """
 
 from __future__ import annotations
@@ -32,16 +33,17 @@ YEARS = 3
 NYC_BOUNDS = (40.47, -74.27, 40.93, -73.68)  # lat/lon box around the five boroughs
 
 # Reported complaints by hour of day in one area, over [start, end), on one weekday (Postgres
-# DOW, 0 = Sunday) or on every day. {col} comes from AREA_COLUMN (fixed names) and {dow} is one
+# DOW, 0 = Sunday) or on every day. Hour -1 = timed exactly 00:00 (see above). {col} comes from AREA_COLUMN (fixed names) and {dow} is one
 # of two fixed strings: nothing from the question is spliced in.
 AREA_COLUMN = {"neighborhood": '"NTA_CODE"', "precinct": '"PRECINCT"',
                "council_district": '"COUNCIL_DISTRICT"', "borough": '"BOROUGH"'}
 PATTERN_SQL = """
-SELECT EXTRACT(HOUR FROM c."INCIDENT_DATE")::int AS hour, count(*) AS reported_complaints
+SELECT CASE WHEN c."INCIDENT_DATE"::time = '00:00' THEN -1
+            ELSE EXTRACT(HOUR FROM c."INCIDENT_DATE")::int END AS hour,
+       count(*) AS reported_complaints
 FROM crime_incidents c
 WHERE c.{col} = %(area)s
-  AND c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s
-  AND c."INCIDENT_DATE"::time <> '00:00'{dow}
+  AND c."INCIDENT_DATE" >= %(start)s AND c."INCIDENT_DATE" < %(end)s{dow}
 GROUP BY 1 ORDER BY 1"""
 _DOW = '\n  AND EXTRACT(DOW FROM c."INCIDENT_DATE") = %(dow)s'
 
@@ -153,13 +155,17 @@ def pattern_query(area: dict, weekday: int | None, start: dt.date,
 
 
 async def hourly_counts(area: dict, weekday: int | None, start: dt.date,
-                        end: dt.date) -> tuple[dict[int, int], str]:
-    """{hour: reported complaints} in the area (every hour present, zero included) and the
-    query as run, for the "Data & query" panel."""
+                        end: dt.date) -> tuple[dict[int, int], int, str]:
+    """({hour: reported complaints} in the area, every hour present, zero included; the
+    complaints timed exactly 00:00; the query as run, for the "Data & query" panel)."""
     sql, params = pattern_query(area, weekday, start, end)
     async with postgres.connection() as conn:
-        _, rows, _ = await postgres.fetch(conn, sql, params, max_rows=24)
+        _, rows, _ = await postgres.fetch(conn, sql, params, max_rows=25)
     counts = {h: 0 for h in range(24)}
+    midnight = 0
     for r in rows:
-        counts[int(r["hour"])] = int(r["reported_complaints"])
-    return counts, shown_query(sql, params)
+        if int(r["hour"]) == -1:
+            midnight = int(r["reported_complaints"])
+        else:
+            counts[int(r["hour"])] = int(r["reported_complaints"])
+    return counts, midnight, shown_query(sql, params)

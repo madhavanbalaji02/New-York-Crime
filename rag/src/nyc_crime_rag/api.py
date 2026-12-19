@@ -492,6 +492,11 @@ async def _safety_follow_up(message: str, pending: dict, config: dict,
     graph = app_state["graph"]
     today = resolve.today_nyc()
     choice = safety.read_choice(message)
+    # The language of the limitation; a choice made in the other language ("1", "dos") is
+    # answered in the language the user now writes when that is clear, from fixed texts only.
+    lang = pending.get("lang") or "en"
+    if choice is None or len(message.split()) > 1:
+        lang = safety.language(message) if safety.spanish(message) else lang
 
     async def say(text: str, route: str, outcome: str, **extra) -> tuple[dict, str]:
         for e in _text_events(text):
@@ -507,38 +512,40 @@ async def _safety_follow_up(message: str, pending: dict, config: dict,
             pending = {**pending, "day": reading.day.isoformat(),
                        "weekday": reading.day.weekday(), "candidates": []}
             await graph.aupdate_state(config, {"safety_pending": pending}, as_node="answer")
-            return await say(safety.options_after_date(pending), "safety", "clarify")
+            return await say(safety.options_after_date({**pending, "lang": lang}), "safety",
+                             "clarify")
         if choice is None:
             return None
-        return await say(safety.which_date(pending["candidates"]), "safety", "clarify")
+        return await say(safety.which_date(pending["candidates"], lang), "safety", "clarify")
     if choice is None:
         return None
     if choice == 3:
-        return await say(safety.ALERTS_TEXT, "safety_alerts", "answered")
+        # Official resources, fixed text: no query, no model, no claim about current conditions.
+        return await say(safety.alerts_text(lang), "safety_alerts", "answered")
     place, day = pending.get("place"), pending.get("day")
     if not place:
-        return await say(safety.NEED_PLACE, "safety", "clarify")
+        return await say(safety.t(lang, "need_place"), "safety", "clarify")
     if choice == 2 and not day:
-        return await say(safety.NEED_DATE, "safety", "clarify")
+        return await say(safety.t(lang, "need_date"), "safety", "clarify")
     await channel.send({"event": "status", "data": {"step": "locating"}})
     resolved = await agent.place_for_pattern(place)
     if not resolved:
-        return await say(safety.PLACE_NOT_FOUND.format(place=safety.display_place(place)),
+        return await say(safety.t(lang, "not_found").format(place=safety.display_place(place)),
                          "safety", "clarify")
     await channel.send({"event": "resolved", "data": agent.resolved_event(resolved)})
     ctx = await agent.data_context()
     area, point = resolved["primary"], resolved.get("point")
     if choice == 1:
-        out = await agent.hourly_pattern(resolved, pending.get("weekday"), ctx)
+        out = await agent.hourly_pattern(resolved, pending.get("weekday"), ctx, lang)
         await channel.send({"event": "table", "data": {
             "columns": out["columns"], "rows": out["rows"], "truncated": False}})
         await channel.send({"event": "query", "data": {
             "language": "sql", "text": out["query"], "source": "sql"}})
-        final = await say(safety.pattern_text(out["pattern"]), "safety_pattern", "answered",
-                          context=ctx)
+        final = await say(safety.pattern_text(out["pattern"], lang), "safety_pattern",
+                          "answered", context=ctx)
         chart = safety.pattern_chart(agent.build_chart(
             {"mark": "bar", "x": "hour", "y": out["columns"][-1], "x_type": "ordinal"},
-            out["columns"], out["rows"]), out["pattern"])
+            out["columns"], out["rows"]), out["pattern"], lang)
         if chart:
             await channel.send({"event": "chart", "data": chart})
         return final
@@ -556,7 +563,7 @@ async def _safety_follow_up(message: str, pending: dict, config: dict,
                       "predicted_reported_complaints_whole_day": row["predicted_crimes"]}],
             "truncated": False}})
     text = safety.forecast_text(area["name"], area["area_type"].replace("_", " "),
-                                point["label"] if point else None, d, row, first, last)
+                                point["label"] if point else None, d, row, first, last, lang)
     return await say(text, "safety_forecast", "answered", context=ctx)
 
 

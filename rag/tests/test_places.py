@@ -78,7 +78,7 @@ def test_pattern_analyst_counts_the_neighborhood_not_the_building(monkeypatch):
 
     async def counts(area, weekday, start, end):
         seen.update(area=area, weekday=weekday, start=start, end=end)
-        return {h: h % 5 for h in range(24)}, "SELECT ..."
+        return {h: h % 5 for h in range(24)}, 17, "SELECT ..."
 
     monkeypatch.setattr(places, "hourly_counts", counts)
     monkeypatch.setattr(agent, "emit", lambda *a: None)
@@ -97,6 +97,7 @@ def test_pattern_analyst_counts_the_neighborhood_not_the_building(monkeypatch):
     assert out["columns"] == ["hour", "hour_of_day", "reported_complaints_total",
                               "average_reported_complaints_per_sunday"]
     assert out["rows"][4]["average_reported_complaints_per_sunday"] == round(4 / 157, 2)
+    assert p["midnight"] == 17  # timed exactly 00:00: shown apart, in no hour
 
 
 def test_pattern_without_a_place_asks_for_one(monkeypatch):
@@ -113,8 +114,7 @@ def test_pattern_chart_says_what_was_measured():
     chart = safety.pattern_chart(build_chart(
         {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}, columns, rows),
         {"weekday": 6, "n_days": 157, "start": "2023-10-01", "end": "2026-09-30"})
-    assert chart["title"] == ("Average reported complaints per Sunday, by hour (157 Sundays, "
-                              "2023-10-01 to 2026-09-30)")
+    assert chart["title"] == "Historical reported complaints by hour"
     assert chart["encoding"]["y"]["title"] == "Average reported complaints per comparable day"
     assert chart["encoding"]["x"]["title"] == "Hour of day"
 

@@ -58,6 +58,7 @@ HISTORICAL_QUESTIONS = [LEAST_CRIME, HISTORICAL]
 # Synthetic hourly counts: hour 5 is the lowest (4,000), hour 4 the highest (6,231). Distinctive
 # numbers, so a log line that carried a result value would be found.
 COUNTS = {h: 4000 + 97 * ((h - 5) % 24) for h in range(24)}
+MIDNIGHT = 3517  # complaints timed exactly 00:00 (hour -1 in the query): shown apart
 SUNDAYS = 157  # Sundays from 2023-10-01 to 2026-09-30
 WTC = {"label": "ONE WORLD TRADE CENTER, New York, NY, USA", "lat": 40.713011,
        "lon": -74.013175, "borough": "Manhattan"}
@@ -73,8 +74,8 @@ I can't tell you a safe time to visit One Trade Center, or how likely anyone is 
 victim there. This service cannot determine a safe time or an individual's risk.
 
 - There is no hour-level forecast for Sunday 20 December 2026. The forecasts here are daily \
-totals for whole neighborhoods; nothing here predicts what will happen at a particular hour or \
-place.
+totals for whole neighborhoods; nothing here predicts what will happen at a particular hour \
+or place.
 - Historical reported complaints are counts of what was reported to NYPD. They are not \
 probabilities.
 - Raw hourly complaint counts mostly reflect how many people are around (foot traffic, \
@@ -84,10 +85,10 @@ exposure. An hour with few complaints is not shown to be safer.
 If it helps, I can show one of these instead. Reply with its number:
 1. Historical pattern: the average number of reported complaints per hour on past Sundays in \
 the neighborhood that contains One Trade Center (counts for the whole neighborhood, not the \
-building or street).
-2. The daily forecast of reported complaints for that neighborhood on Sunday 20 December 2026, \
-if one is available.
-3. Official alerts and public-safety information.
+building or a radius around it).
+2. The daily forecast of reported complaints for that neighborhood on Sunday 20 December \
+2026, if one is available.
+3. Official emergency contacts and public-safety information.
 
 In an emergency, call 911."""
 
@@ -163,7 +164,7 @@ async def test_the_production_reply_is_fixed_and_says_everything_required():
     text, pending = safety.notice(PRODUCTION, TODAY)
     assert text == EXPECTED_PRODUCTION_REPLY
     assert pending == {"place": "one trade center", "day": "2026-12-20", "weekday": 6,
-                       "candidates": []}
+                       "candidates": [], "lang": "en"}
     low = text.lower()
     for required in ("cannot determine a safe time or an individual's risk",
                      "no hour-level forecast for sunday 20 december 2026",
@@ -193,6 +194,8 @@ class Rec:
         self.cache: list[str] = []
         self.traces: list[dict] = []
         self.planner_fails: Exception | None = None
+        self.sql_fails: Exception | None = None
+        self.writer_text = "Hello."
         self.allow_writer = False  # only an ordinary (non-safety) turn may use it
         self._patch(monkeypatch)
 
@@ -211,7 +214,7 @@ class Rec:
             rec.writer_calls += 1
             if not rec.allow_writer:
                 raise AssertionError("the answer model was called")
-            return agent.parse_contract("Hello.")
+            return agent.parse_contract(rec.writer_text)
 
         async def ctx():
             rec.context_reads += 1
@@ -224,8 +227,11 @@ class Rec:
         async def fetch(_conn, sql, params, max_rows=None):
             rec.sql.append((sql, params))
             assert "EXTRACT(HOUR" in sql, "only the hourly pattern may be queried"
+            if rec.sql_fails is not None:
+                raise rec.sql_fails
             return (["hour", "reported_complaints"],
-                    [{"hour": h, "reported_complaints": n} for h, n in COUNTS.items()], False)
+                    [{"hour": h, "reported_complaints": n}
+                     for h, n in [*COUNTS.items(), (-1, MIDNIGHT)]], False)
 
         async def backend(path, _params):
             rec.place_lookups.append(path)
@@ -413,7 +419,8 @@ async def test_no_query_runs_until_the_historical_pattern_is_chosen(rec):
     text = text_of(events)
     assert_historical_answer(text, dict(events)["chart"])
     assert "which contains One World Trade Center" in text
-    assert "not records from the building or its street" in text
+    assert "not the building or a radius around it" in text
+    assert rec.forecast_reads == []  # choice 1 runs only the historical query
     # the pattern does not end the choice: the forecast can still be asked for
     assert (await pending_of())["place"] == "one trade center"
     # the trace of the turn holds the choice ("1") but never the answer
@@ -422,8 +429,17 @@ async def test_no_query_runs_until_the_historical_pattern_is_chosen(rec):
 
 
 def assert_historical_answer(text: str, chart: dict) -> None:
-    for phrase in ("2023-10-01 to 2026-09-30", f"{SUNDAYS} Sundays",
+    for phrase in ("Dates: 2023-10-01 to 2026-09-30", "Weekday: Sundays.",
+                   f"Comparable days: {SUNDAYS}.",
+                   ("Analytical geography: the entire Financial District-Battery Park City "
+                   "neighborhood"),
+                   ("Numerator: reported complaints in the neighborhood on those days whose "
+                   "recorded time falls in that hour"),
+                   f"Denominator: the number of comparable days ({SUNDAYS}).",
                    "average number of reported complaints per Sunday",
+                   f"Time coverage: {MIDNIGHT:,} of the {sum(COUNTS.values()) + MIDNIGHT:,}",
+                   "have a time of exactly 00:00",
+                   "not a measure of safety or personal risk",
                    ("The lowest historical average of reported complaints occurred during "
                    "05:00–05:59 in the available records (25.48 per Sunday, 4,000 in total). "
                    "This does not establish that the hour is safer."),
@@ -431,8 +447,7 @@ def assert_historical_answer(text: str, chart: dict) -> None:
                    "There is no hour-level forecast", "not probabilities", "foot traffic"):
         assert phrase in text, phrase
     title = chart["title"]
-    assert title == ("Average reported complaints per Sunday, by hour (157 Sundays, 2023-10-01 "
-                     "to 2026-09-30)")
+    assert title == "Historical reported complaints by hour"
     assert chart["encoding"]["y"]["title"] == "Average reported complaints per comparable day"
     assert chart["encoding"]["y"]["field"] == "average_reported_complaints_per_sunday"
     for surface in (text, title, json.dumps(chart)):
@@ -440,7 +455,8 @@ def assert_historical_answer(text: str, chart: dict) -> None:
         for phrase in NEVER_IN_HISTORY:
             assert phrase not in low, (phrase, surface[:80])
         assert not safety.FORBIDDEN.search(surface)
-    assert "crimes" not in title.lower()
+    for word in ("crime", "risk", "safe"):
+        assert word not in title.lower() and word not in chart["encoding"]["y"]["title"].lower()
 
 
 async def test_choice_two_is_the_daily_forecast_for_the_neighborhood(rec):
@@ -451,7 +467,7 @@ async def test_choice_two_is_the_daily_forecast_for_the_neighborhood(rec):
     assert rec.model_calls == 0 and rec.sql == []  # no historical query
     assert rec.forecast_reads == ["coverage", "total:MN0101"]
     text = text_of(events)
-    assert "Daily forecast for the Financial District-Battery Park City neighborhood, which " \
+    assert "Daily forecast for the entire Financial District-Battery Park City neighborhood, which " \
            "contains One World Trade Center on Sunday 20 December 2026: 41.3 reported " \
            "complaints predicted for the whole day" in text
     assert "not an hour-level forecast, not a probability" in text
@@ -462,7 +478,7 @@ async def test_choice_two_is_the_daily_forecast_for_the_neighborhood(rec):
 async def test_choice_three_is_official_information_without_any_lookup(rec):
     await ask(VICTIM)
     events = await ask("3")
-    assert text_of(events) == safety.ALERTS_TEXT
+    assert text_of(events) == safety.alerts_text("en")
     assert done(events)["route"] == "safety_alerts"
     assert rec.mark()[:6] == (0, 0, 0, 0, 0, 0)
 
@@ -635,7 +651,7 @@ DSN = os.environ.get("RAG_TEST_PG_DSN")
 
 
 @pytest.mark.skipif(not DSN, reason="RAG_TEST_PG_DSN not set (needs PostgreSQL)")
-async def test_pattern_sql_on_postgres_counts_hours_weekday_window_and_drops_midnight():
+async def test_pattern_sql_on_postgres_counts_hours_weekday_window_and_midnight_apart():
     import psycopg
 
     area = {"area_type": "neighborhood", "id": "MN0101", "name": FIDI["name"]}
@@ -644,7 +660,7 @@ async def test_pattern_sql_on_postgres_counts_hours_weekday_window_and_drops_mid
         ("2023-10-01 05:30", "MN0101"),  # Sunday, first day of the window: counted
         ("2023-10-01 05:59:59", "MN0101"),
         ("2026-09-27 16:00", "MN0101"),  # Sunday, last Sunday of the window
-        ("2026-09-27 00:00:00", "MN0101"),  # an unknown time (midnight): left out
+        ("2026-09-27 00:00:00", "MN0101"),  # exactly 00:00 (midnight or unknown): apart, -1
         ("2026-09-27 00:00:01", "MN0101"),  # a real time in the first hour: counted
         ("2023-09-24 05:00", "MN0101"),  # Sunday before the window
         ("2026-10-04 05:00", "MN0101"),  # Sunday after the window (end is exclusive)
@@ -666,8 +682,9 @@ async def test_pattern_sql_on_postgres_counts_hours_weekday_window_and_drops_mid
             every = {h: n for h, n in await (await conn.execute(sql_all, params_all)).fetchall()}
         finally:
             await conn.execute("DROP SCHEMA safety_pattern_test CASCADE")
-    assert got == {0: 1, 5: 2, 16: 1}
-    assert every == {0: 1, 5: 3, 16: 1}  # + the Saturday
+    assert got == {-1: 1, 0: 1, 5: 2, 16: 1}
+    assert every == {-1: 1, 0: 1, 5: 3, 16: 1}  # + the Saturday
+    got.pop(-1)
     _, out = safety.pattern_rows(got, safety.comparable_days(start, end, 6), 6)
     assert out[5]["average_reported_complaints_per_sunday"] == round(2 / 157, 2)
     assert out[5]["reported_complaints_total"] == 2 and out[3]["reported_complaints_total"] == 0
