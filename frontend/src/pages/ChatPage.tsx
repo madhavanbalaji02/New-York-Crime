@@ -72,9 +72,11 @@ export function ChatPage() {
   const health = useApi<AssistantHealth>(endpoints.assistantHealth())
   const quotaNotice = health.data?.ai && !health.data.ai.available ? health.data.ai.message : null
 
-  // An answer still streaming isn't saved yet: a reload would lose it, so while one streams a
-  // stale chart file shows a Reload button instead of reloading by itself (chunkRecovery.ts).
-  useEffect(() => (busy ? chunkRecovery.holdReload() : undefined), [busy])
+  // Unsaved work on screen (an answer still streaming, a question typed but not sent) would be
+  // lost by a reload, so meanwhile a stale chart file shows a Reload button instead of
+  // reloading by itself (chunkRecovery.ts).
+  const unsaved = busy || input.trim() !== ''
+  useEffect(() => (unsaved ? chunkRecovery.holdReload() : undefined), [unsaved])
 
   // Persist the transcript between answers (not on every streamed token).
   useEffect(() => {
