@@ -541,11 +541,18 @@ numeric x. Charts reuse the dashboard's palette and dark theme.
   |---|---|---|---|
   | `answered` (validated, regenerated or data-only answer) | the turn's slots | the turn's plan, entities, query (data / forecast / visit) | + this turn |
   | `clarify` (incl. a pending forecast request), `unavailable`, `off_topic` | the turn's slots (a pending request is typed state; a non-forecast question clears them) | unchanged | + this turn |
-  | `query_error`, `no_valid_query` (a typed message was shown) | unchanged | unchanged | + this turn |
-  | planner/schema failure, query exception, answer-model error, validator crash, rate limit, cancellation, any exception | unchanged | unchanged | unchanged |
+  | `query_error`, `no_valid_query` (a typed message was shown) | unchanged | unchanged | unchanged |
+  | planning error, query exception, answer-model error, validator crash, rate limit, cancellation, any exception | unchanged | unchanged | unchanged |
 
-  LangGraph still checkpoints the per-run keys a failed run wrote, but the next run starts at
-  `plan`, which reads only the committed fields and resets every per-run field. A data-only
+  **A turn that does not commit is not stored at all** (since 2026-12-19). LangGraph writes
+  checkpoint rows as the run goes (the message, the plan, places, slots, and for a failed step
+  an `__error__` write that can carry an exception's text). The API records the thread's
+  checkpoint keys before the run and, unless the outcome is one of the committing outcomes
+  above, deletes in one transaction exactly the rows the run added (shielded, so a cancelled
+  turn is discarded too). `chat_threads.last_seen` is touched only by a committed turn. The
+  error event is still sent to the page. `tests/test_turn_state_postgres.py` compares every
+  row of `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `chat_threads` and
+  `chat_cache` as text before and after each failure on the real saver. A data-only
   answer commits because what the user sees is the code-built, checked rows of the new plan.
   Privacy refusals never reach the graph and store nothing.
 - **Caches** (`answer_cache.py`, table `chat_cache`): query results by (SQL, parameters,

@@ -110,6 +110,56 @@ async def _touch_thread(thread_id: str) -> None:
             "ON CONFLICT (thread_id) DO UPDATE SET last_seen = now()", (thread_id,))
 
 
+# LangGraph's checkpoint tables and the key of a row within one thread. The saver only ever
+# inserts rows under new keys while a turn runs (a new checkpoint id, a new channel version, a
+# new task id), so the rows a turn wrote are exactly the keys that were not there before it.
+_CHECKPOINT_TABLES = (
+    ("checkpoints", ("checkpoint_ns", "checkpoint_id")),
+    ("checkpoint_blobs", ("checkpoint_ns", "channel", "version")),
+    ("checkpoint_writes", ("checkpoint_ns", "checkpoint_id", "task_id", "idx")),
+)
+
+
+async def _checkpoint_keys(conn, thread_id: str) -> dict[str, set[tuple]]:
+    keys: dict[str, set[tuple]] = {}
+    for table, cols in _CHECKPOINT_TABLES:
+        cur = await conn.execute(
+            f"SELECT {', '.join(cols)} FROM {table} WHERE thread_id = %s", (thread_id,))
+        keys[table] = {tuple(r.values()) if isinstance(r, dict) else tuple(r)
+                       for r in await cur.fetchall()}
+    return keys
+
+
+async def _turn_start(thread_id: str) -> dict[str, set[tuple]] | None:
+    """The thread's checkpoint rows before a turn runs (keys only). None only without the
+    PostgreSQL checkpointer (unit tests on an in-memory graph): the service always has it."""
+    if app_state.get("cp_pool") is None:
+        return None
+    async with app_state["cp_pool"].connection() as conn:
+        return await _checkpoint_keys(conn, thread_id)
+
+
+async def _forget_turn(thread_id: str, before: dict[str, set[tuple]]) -> None:
+    """Delete every checkpoint row a turn wrote, in one transaction, so a turn that did not
+    commit leaves the conversation exactly as it was: its message, plan, slots, places and the
+    error LangGraph records for a failed step (which can carry an exception's text) are not
+    kept. Rows that existed before the turn are not touched."""
+    try:
+        async with app_state["cp_pool"].connection() as conn, conn.transaction():
+            for table, cols in _CHECKPOINT_TABLES:
+                now = (await _checkpoint_keys(conn, thread_id))[table]
+                added = sorted(now - before[table])
+                if not added:
+                    continue
+                match = " AND ".join(f"{c} = %s" for c in cols)
+                async with conn.cursor() as cur:
+                    await cur.executemany(
+                        f"DELETE FROM {table} WHERE thread_id = %s AND {match}",
+                        [(thread_id, *key) for key in added])
+    except Exception as exc:  # noqa: BLE001 - the turn has already failed; say so, no values
+        log.error("failed turn could not be discarded: %s", type(exc).__name__)
+
+
 async def _sweep_threads() -> None:
     """Delete conversations idle longer than the TTL (the server can't see tabs closing)."""
     s = settings()
@@ -243,8 +293,9 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
         "parts": (final.get("parts") or {}) if outcome not in ("error", "rate_limited") else {},
         "llm_calls": tm.llm_calls}})
     await channel.finish()
-    with contextlib.suppress(Exception):
-        await _touch_thread(req.thread_id)
+    if outcome in agent.COMMIT_OUTCOMES:  # a turn that did not commit leaves no trace
+        with contextlib.suppress(Exception):
+            await _touch_thread(req.thread_id)
 
 
 async def _answer(req: ChatRequest, message: str, channel: Channel,
@@ -254,12 +305,18 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
     graph = app_state["graph"]
     final: dict = {}
     recorded: list[dict] = []
+    # Transactional turns: the rows this turn writes to the checkpointer are deleted again
+    # unless it ends in a committing outcome (agent.COMMIT_OUTCOMES): on an exception, a rate
+    # limit, a planning error, a query error or a cancellation.
+    before: dict[str, set[tuple]] | None = None
+    committed = False
     try:
         ctx = await agent.data_context()
         first = not (await graph.aget_state(config)).values.get("turns")
         if first and await _replay_cached(message, config, channel, models, ctx):
             observability.metrics().set(answer_cache="hit")
             return {"outcome": "answered", "route": "cache", "context": ctx}, "answered"
+        before = await _turn_start(req.thread_id)
         async for mode, chunk in graph.astream(
                 {"message": message}, config, stream_mode=["custom", "values"]):
             if mode == "custom":
@@ -268,6 +325,7 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             else:
                 final = chunk
         outcome = final.get("outcome") or "answered"
+        committed = outcome in agent.COMMIT_OUTCOMES
         turn = (final.get("turns") or [None])[-1]
         if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn,
                                             final.get("parts")):
@@ -300,6 +358,10 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             "message": "Something went wrong answering that. Please try again.",
             "outcome": "error"}})
         return final, "error"
+    finally:
+        if before is not None and not committed:
+            # shielded: a cancelled turn is still discarded before the task ends
+            await asyncio.shield(_forget_turn(req.thread_id, before))
 
 
 PLANNING_ERROR_MESSAGE = (
