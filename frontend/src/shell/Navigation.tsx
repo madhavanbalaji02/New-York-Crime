@@ -102,7 +102,13 @@ export function Navigation() {
   const inMore = current === null && MORE.some((m) => location.pathname === pathOf(m.to))
   const [scrolled, setScrolled] = useState(false)
   const [sheet, setSheet] = useState(false)
-  const closeSheet = useCallback(() => setSheet(false), [])
+  // Closing the sheet (Escape, backdrop, swipe, Close or a link) hands focus back to the More
+  // tab that opened it, so keyboard and screen-reader users are not left on the page body.
+  const moreTab = useRef<HTMLButtonElement | null>(null)
+  const closeSheet = useCallback(() => {
+    setSheet(false)
+    moreTab.current?.focus()
+  }, [])
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 8)
@@ -188,7 +194,10 @@ export function Navigation() {
           ))}
           <button
             type="button"
-            ref={tabLens.itemRef('more')}
+            ref={(el) => {
+              tabLens.itemRef('more')(el)
+              moreTab.current = el
+            }}
             className={tabActive === 'more' ? 'active' : undefined}
             aria-haspopup="dialog"
             aria-expanded={sheet}
