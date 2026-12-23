@@ -421,7 +421,7 @@ DAG again on the same release does nothing. Each run records:
 | Model | LightGBM Poisson (mean) and quantile 0.1/0.9 (interval), direct multi-horizon up to 150 days past the data |
 | Features | area, series, horizon, weekday, month, weekend, holiday, recent and same-weekday means, same days a year earlier (`studio.FEATURES`) |
 | Training data | `gold.daily_area_counts` (NYPD complaints, NYC Open Data), weekly origins over two years |
-| Validation | Time-ordered holdout of the last 56 days, all after the training cutoff (`model_evaluation`); rolling-origin backtests (manual); forward evaluation of issued forecasts (this ledger) |
+| Validation | Time-ordered holdout of the last 56 days, all after the training cutoff (`model_evaluation`); its weekly origins reach horizons 1–49, so longer horizons are not validated there; the 2026-12-23 backtest found precinct and council-district crime-type ranges held 84–86% at 85–91 days, neighborhood ones 92%, wider than intended; rolling-origin backtests (manual); forward evaluation of issued forecasts (this ledger) |
 | Promotion | Every nightly run becomes `@champion`. The ledger records this as `promoted_without_gate`, and a report-only gate report says `unavailable` until finalized production outcomes exist |
 | Intended use | Aggregate planning-style context ("how many robbery complaints are typical next week in this precinct") |
 | Not for | Predicting when or where an individual crime occurs; judging whether a place or time is safe; anything about individuals; enforcement decisions about people |
@@ -436,7 +436,8 @@ DAG again on the same release does nothing. Each run records:
 | Model | LightGBM Poisson, one step ahead, applied recursively (each predicted day feeds the next day's lags) |
 | Features | weekday, weekend, month, year, holiday, lags 1/7/14/364, rolling means 7/28/364 (`backend/ml/features.py`) |
 | Training data | `nyc_crime.crime_incidents` by `INCIDENT_DATE`, the last 60 days held out |
-| Intervals | Split-conformal: errors of the recursive forecast replayed over the held-out days (`backend/ml/intervals.py`) |
+| Intervals | Split-conformal: errors of the recursive forecast replayed over the 60 held-out days (`backend/ml/intervals.py`). The recorded coverage is measured on the same days that set the range, so it is about 80% by construction; longer horizons reuse the same spread |
+| Horizon check | A one-time backtest on 2026-12-23 (16 quarter-end cutoffs, inputs as reported by each) found area ranges held 78–79% of days at 85–91 days past the cutoff, and the citywide range 68% (95% interval 57–79%), short at every distance tested. The website no longer shows the citywide range; the API and stored intervals are unchanged |
 | Ledger | crime target `all_complaints`, scored against the same actuals as the studio's `total_count` |
 | Promotion | `train.py` moves `@champion` on every retrain. Recorded as `promoted_without_gate` |
 | Not for | As for the studio model above |

@@ -36,7 +36,7 @@ export const ROUTES = [
     path: '/',
     title: 'NYC Crime Intelligence: Trends, Forecasts and Data',
     description:
-      'Explore NYPD reported-complaint trends since 2006, current weekly CompStat statistics and transparent forecasts with likely ranges, with the data behind every result.',
+      'Explore NYPD reported-complaint trends since 2006, current weekly CompStat statistics and experimental citywide forecasts, with the data behind every result.',
     eyebrow: 'NYC Crime Intelligence',
     h1: 'Understand reported crime across New York City.',
     intro:
@@ -48,11 +48,11 @@ export const ROUTES = [
     path: '/forecasts',
     title: 'NYC Crime Forecasts with Uncertainty | NYC Crime',
     description:
-      'Daily forecasts of reported-complaint volume for every NYC neighborhood, precinct and council district, with 80% likely ranges, the data cutoff and evaluation against baselines.',
+      'Daily forecasts of reported-complaint volume for every NYC neighborhood, precinct and council district, with ranges by area, the data cutoff and evaluation against baselines.',
     eyebrow: 'Forecasts',
     h1: 'Forecasts of reported complaint counts, area by area.',
     intro:
-      'Forecasts of reported complaint counts for the coming days in every neighborhood, precinct and council district, with the range that contained held-out outcomes about four days in five.',
+      'Forecasts of reported complaint counts for the coming days in every neighborhood, precinct and council district. Citywide values are experimental point forecasts without a range.',
     crumb: 'Forecasts',
     dataset: true,
   },

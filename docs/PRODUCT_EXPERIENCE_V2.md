@@ -120,9 +120,10 @@ The responsible-use limitations on `/case-study` and in the footer are clear and
    crime-type selector, a count/rate toggle and a selected-area inspector. The API has no
    per-type historical map, so choosing a crime type switches the map to a forecast day (the
    page says so). Other area levels stay on `/forecasts` ("Open full explorer").
-4. **The next seven days.** Observed values as a solid line, the forecast dashed, the 80%
-   likely range shaded, and a divider labelled "Last observed data". It shows the data cutoff
-   and the forecast window, with a table alternative. The API does not expose a forecast
+4. **The next seven days.** Observed values as a solid line, the forecast dashed, and
+   a divider labelled "Last observed data". No range is drawn: the citywide one missed its 80%
+   target in testing, so the values are labelled experimental point forecasts. It shows the
+   data cutoff, forecast window and horizon, with a table alternative. The API does not expose a forecast
    issue date yet (the forecast ledger is not served), so none is shown rather than one
    being guessed.
 5. **Find your place.** Address search, through the existing `/area` lookup (NYC GeoSearch).

@@ -29,9 +29,10 @@ Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 ## What it does
 
 - **Forecasts**: forecasts of reported complaint counts per day for the week ahead, per
-  neighborhood, precinct and council district, in total and for 12 crime types. Forecasts by
-  crime type have an 80% daily likely range; the page's daily totals show a range measured by
-  replaying past forecasts.
+  neighborhood, precinct and council district, in total and for 12 crime types. Forecasts
+  for single areas have a daily range that targets 80% coverage (by crime type for neighborhoods,
+  comparatively wide and experimental). Citywide totals are experimental point forecasts without
+  a range.
 - **Your area**: an address's neighborhood and precinct, its crime per resident against the
   city, history and forecast.
 - **Analytics, Shootings, Subway**: when crime happens, arrests against complaints,
@@ -188,7 +189,16 @@ Four different things, not to be confused:
 The held-out evaluation compares the model with two baselines on the same data: forecasts made
 each week over those eight weeks, for every later day, none of it seen in training. WAPE is
 total absolute error as a share of actual complaints (lower is better); coverage is how often
-the actual count fell inside the 80% range.
+the actual count fell inside the 80% range. The farthest day scored is 49 days ahead, while the
+site shows days further out. It covers the direct crime-type model, including its own area totals.
+The daily totals on the overview and forecast pages come from a separate recursive model (each
+forecast day feeds the next).
+
+A one-time backtest on December 23, 2026 covered both models at longer distances, from 16
+quarter-end cutoffs. At 85–91 days past the cutoff, the citywide 80% range held only 68% of days
+(95% interval 57–79%), and it fell short at shorter distances too, so the site no longer shows it.
+Ranges for area totals held 76–81%, and crime-type ranges 84–86% (92% for neighborhoods, wider
+than intended). Method and results: [case study](https://nyccrime.fyi/case-study#horizon-evaluation).
 
 | Every crime type | Seasonal naïve | Poisson regression | **LightGBM (live)** | LightGBM 80% coverage |
 |---|---|---|---|---|
@@ -196,7 +206,7 @@ the actual count fell inside the 80% range.
 | Council districts | 39.5% | 39.6% | **37.4%** | 84% |
 | Neighborhoods | 68.5% | 79.7% | **64.9%** | 92% |
 
-LightGBM has the lowest error in every area type, series and horizon (1–7, 8–28, 29+ days),
+LightGBM has the lowest error in every area type, series and horizon (1–7, 8–28, 29–49 days),
 but by modest margins over the seasonal naïve baseline: 4–6% across crime types, 1–7% on
 daily totals (about 1% for council districts). For daily totals its range covers 77–83%,
 close to the 80% target. Run of data through Sep 30, 2026; the

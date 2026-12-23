@@ -11,6 +11,8 @@ import type { SelectedArea } from '../components/CrimeMap'
 import { CrimeTypeTable } from '../components/CrimeTypeTable'
 import { ForecastStrip } from '../components/ForecastStrip'
 import { forecastDays, nyToday } from '../forecast'
+import { isCitywide, withoutCityRange } from '../cityForecast'
+import { horizonText } from '../horizon'
 import { formatFullDate, formatShortDate, formatWeekday } from '../format'
 import { useApi } from '../useApi'
 
@@ -51,8 +53,9 @@ export function ForecastPage() {
   const [chosenDate, setChosenDate] = useState<string | null | undefined>(undefined)
 
   const trend = useApi<Trend>(endpoints.trend(granularity, trendDays, area?.id ?? null))
+  const shownTrend = useMemo(() => withoutCityRange(trend.data), [trend.data])
   const today = nyToday()
-  const forecast = useMemo(() => forecastDays(trend.data, today), [trend.data, today])
+  const forecast = useMemo(() => forecastDays(shownTrend, today), [shownTrend, today])
   const mapDate = chosenDate === undefined ? (forecast[0]?.date ?? null) : chosenDate
 
   // Hold the map's first request until the trend has answered, so it already
@@ -160,9 +163,16 @@ export function ForecastPage() {
         )}
       </div>
       <p className="card-note forecast-help">
-        Forecasts by crime type include an 80% daily likely range. Daily totals show one only where
-        it has been measured by replaying past forecasts. Daily ranges cannot be added to create a
-        weekly range.
+        {lastUpdated && forecast.length > 0 && (
+          <>
+            The days shown are {horizonText(lastUpdated, forecast)} ({formatFullDate(lastUpdated)}
+            ).{' '}
+          </>
+        )}
+        Daily ranges for single areas target 80% coverage; those by crime type for neighborhoods are
+        comparatively wide and experimental. Citywide totals are experimental point forecasts
+        without a range. Daily ranges cannot be added to create a weekly range.{' '}
+        <Link to="/case-study#horizon-evaluation">How this was tested</Link>
       </p>
 
       <div className="grid-2">
@@ -193,6 +203,7 @@ export function ForecastPage() {
         loading={trend.loading}
         error={trend.error}
         scopeLabel={areaLabel ?? 'the whole city'}
+        citywide={isCitywide(shownTrend)}
         selectedDate={mapDate}
         onSelect={setChosenDate}
       />
@@ -204,7 +215,7 @@ export function ForecastPage() {
       <div id="trend" className="anchor">
         <Suspense fallback={<Loading what="the trend chart" />}>
           <TrendChart
-            data={trend.data}
+            data={shownTrend}
             loading={trend.loading}
             error={trend.error}
             scopeLabel={areaLabel ?? 'Whole city'}

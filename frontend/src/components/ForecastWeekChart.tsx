@@ -1,6 +1,5 @@
 import type { TooltipContentProps } from 'recharts'
 import {
-  Area,
   CartesianGrid,
   ComposedChart,
   Line,
@@ -15,10 +14,10 @@ import type { ForecastDay } from '../forecast'
 import { formatCount, formatLongDate, formatShortDate } from '../format'
 
 // The overview's "next seven days": the last four weeks of observed complaints as a solid
-// line, then the seven forecast days dashed with their 80% range shaded. NYPD data arrives
-// quarterly, so weeks separate the two; the x axis is a sequence of days rather than a
-// calendar, and the divider says where the observed data stops. The table below gives the
-// exact values.
+// line, then the seven forecast days dashed. Citywide forecasts have no range (cityForecast.ts).
+// NYPD data arrives quarterly, so weeks separate the two; the x axis is a sequence of days
+// rather than a calendar, and the divider says where the observed data stops. The table below
+// gives the exact values.
 
 const OBSERVED_DAYS = 28
 const AXIS_TICK = { fill: 'var(--text-muted)', fontSize: 12 }
@@ -27,7 +26,6 @@ interface Row {
   date: string
   observed?: number
   forecast?: number
-  range?: [number, number]
 }
 
 function weekRows(trend: Trend, days: ForecastDay[]): Row[] {
@@ -37,7 +35,6 @@ function weekRows(trend: Trend, days: ForecastDay[]): Row[] {
   const forecast = days.map((d) => ({
     date: d.date,
     forecast: d.count,
-    range: d.low !== null && d.high !== null ? ([d.low, d.high] as [number, number]) : undefined,
   }))
   return [...observed, ...forecast]
 }
@@ -60,14 +57,6 @@ function WeekTooltip({ active, payload, label }: TooltipContentProps) {
           <span>forecast</span>
         </div>
       )}
-      {row.range && (
-        <div className="chart-tooltip-row">
-          <strong>
-            {formatCount(row.range[0])}–{formatCount(row.range[1])}
-          </strong>
-          <span>likely range (80%)</span>
-        </div>
-      )}
     </div>
   )
 }
@@ -84,11 +73,7 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
         </span>
         <span className="legend-item">
           <span className="line-key line-key-dashed" />
-          Forecast
-        </span>
-        <span className="legend-item">
-          <span className="band-key" />
-          Likely range (80%)
+          Forecast (experimental)
         </span>
       </div>
       <div className="chart-box" role="img" aria-label={chartSummary(rows, lastObserved)}>
@@ -129,14 +114,6 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
                 }}
               />
             )}
-            <Area
-              dataKey="range"
-              stroke="none"
-              fill="var(--series-predicted)"
-              fillOpacity={0.18}
-              activeDot={false}
-              isAnimationActive={false}
-            />
             <Line
               dataKey="observed"
               stroke="var(--series-actual)"
@@ -160,7 +137,7 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
         <div className="table-scroll">
           <table>
             <caption className="visually-hidden">
-              Daily reported complaints, observed and forecast, citywide
+              Daily reported complaints citywide, observed and experimental point forecasts
             </caption>
             <thead>
               <tr>
@@ -168,9 +145,6 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
                 <th scope="col">Kind</th>
                 <th scope="col" className="num">
                   Complaints
-                </th>
-                <th scope="col" className="num">
-                  Likely range (80%)
                 </th>
               </tr>
             </thead>
@@ -180,9 +154,6 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
                   <th scope="row">{formatLongDate(r.date)}</th>
                   <td>{r.observed !== undefined ? 'Observed' : 'Forecast'}</td>
                   <td className="num">{formatCount((r.observed ?? r.forecast) as number)}</td>
-                  <td className="num">
-                    {r.range ? `${formatCount(r.range[0])}–${formatCount(r.range[1])}` : '—'}
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -202,6 +173,6 @@ function chartSummary(rows: Row[], lastObserved: string | null): string {
     `Daily reported complaints citywide. Observed data averages ${formatCount(avg(obs.map((r) => r.observed!)))} a day` +
     `${lastObserved ? ` through ${formatLongDate(lastObserved)}` : ''}; the forecast for ` +
     `${formatLongDate(fc[0].date)} to ${formatLongDate(fc[fc.length - 1].date)} averages ` +
-    `${formatCount(avg(fc.map((r) => r.forecast!)))} a day. Exact values are in the table below.`
+    `${formatCount(avg(fc.map((r) => r.forecast!)))} a day. These are experimental point forecasts without an uncertainty range. Exact values are in the table below.`
   )
 }

@@ -59,7 +59,7 @@ export function structuredData(route) {
       '@type': 'Dataset',
       name: 'New York City reported crime complaints, aggregated',
       description:
-        'Aggregate NYPD complaint counts since 2006 by area and day, weekly CompStat figures and model forecasts of reported-complaint volume with likely ranges. Derived from NYC Open Data; independent and not affiliated with the NYPD or the City of New York.',
+        'Aggregate NYPD complaint counts since 2006 by area and day, weekly CompStat figures and model forecasts of reported-complaint volume, with likely ranges for single areas (citywide values are experimental point forecasts). Derived from NYC Open Data; independent and not affiliated with the NYPD or the City of New York.',
       url,
       isAccessibleForFree: true,
       creator: { '@type': 'Person', name: SITE.author },

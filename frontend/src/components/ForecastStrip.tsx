@@ -1,6 +1,7 @@
 import { FORECAST_DAYS_SHOWN } from '../forecast'
 import type { ForecastDay } from '../forecast'
 import { formatCount, formatShortDate, formatWeekday } from '../format'
+import { CityForecastNote } from './CityForecastNote'
 import { StatusMessage } from './StatusMessage'
 
 // Red ▲ = more crime than the comparison day, green ▼ = less.
@@ -36,6 +37,8 @@ interface Props {
   loading: boolean
   error?: string
   scopeLabel: string
+  // The whole city: point forecasts only, with the note that says so.
+  citywide: boolean
   selectedDate: string | null
   onSelect: (date: string) => void
 }
@@ -47,6 +50,7 @@ export function ForecastStrip({
   loading,
   error,
   scopeLabel,
+  citywide,
   selectedDate,
   onSelect,
 }: Props) {
@@ -56,8 +60,10 @@ export function ForecastStrip({
         <h2>Next {FORECAST_DAYS_SHOWN} days</h2>
         <p className="card-sub">
           Forecast of reported complaint counts per day for {scopeLabel}, each compared with the
-          latest real day on the same weekday. “Likely” is the range 4 days in 5 landed in when this
-          forecast was replayed over days the model never saw. Pick a day to show it on the map.
+          latest real day on the same weekday.{' '}
+          {days.some((d) => d.low !== null) &&
+            '“Likely” is a daily range that targets 80% coverage. '}
+          Pick a day to show it on the map.
         </p>
       </div>
       {!ready ? (
@@ -90,6 +96,7 @@ export function ForecastStrip({
           ))}
         </div>
       )}
+      {ready && citywide && days.length > 0 && <CityForecastNote days={days} />}
     </section>
   )
 }

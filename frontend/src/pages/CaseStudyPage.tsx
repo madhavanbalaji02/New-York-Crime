@@ -45,13 +45,13 @@ const MODELS: EvaluationModel[] = ['seasonal_naive', 'poisson_glm', 'lightgbm']
 const HORIZONS: { key: Exclude<EvaluationHorizon, 'all'>; label: string }[] = [
   { key: '1-7', label: '1–7 days' },
   { key: '8-28', label: '8–28 days' },
-  { key: '29+', label: '29+ days' },
+  { key: '29+', label: '29–49 days' },
 ]
 
 const DECISIONS: [string, string][] = [
   [
-    'Forecast directly at every distance, not one day at a time',
-    'NYPD publishes quarterly, so the newest real day is one to four months behind today. Predicting tomorrow, then the day after from that, compounds errors over a hundred steps for 17 crime series in 390 areas. One model per area type instead predicts any day up to 150 days out, with the distance as a feature, so it learns how much recent history still matters.',
+    'Forecast crime types directly at every distance',
+    'NYPD publishes quarterly, so the newest real day is one to four months behind today. Predicting tomorrow, then the day after from that, compounds errors over a hundred steps for 17 crime series in 390 areas. The crime-type forecasts instead use one direct model per area type, which predicts any day up to 150 days out with the distance as a feature. The daily totals on the overview and forecast pages, citywide included, come from a separate, recursive model that does go one day at a time, feeding each forecast into the next. Borough and citywide totals add up its area forecasts. Borough totals, in the chat, are point forecasts without a range; citywide totals are too, since their earlier range failed the test below.',
   ],
   [
     'Measure against baselines, and publish the result',
@@ -233,6 +233,10 @@ export function CaseStudyPage() {
         <Evaluation report={report.data} loading={report.loading} error={report.error} />
       </section>
 
+      <section className="card" id="horizon-evaluation">
+        <HorizonEvaluation />
+      </section>
+
       <section className="card" id="lift">
         <Lift />
       </section>
@@ -301,8 +305,10 @@ function Evaluation({
     <div className="card-head">
       <h2>Model evaluation</h2>
       <p className="card-sub">
-        The live forecast against two simpler models, all scored on the same eight weeks of held-out
-        data that no model trained on.
+        The live crime-type model against two simpler models, all scored on the same eight weeks of
+        held-out data that no model trained on, up to 49 days ahead. The pages show forecasts
+        further out than that, and their daily totals come from a different model not scored here:
+        see <a href="#horizon-evaluation">how far ahead the forecasts hold up</a>.
       </p>
     </div>
   )
@@ -345,7 +351,7 @@ function Evaluation({
           onChange={setScope}
           options={[
             { value: 'all', label: 'Every crime type' },
-            { value: 'total', label: 'Daily total' },
+            { value: 'total', label: 'Daily total (this model)' },
           ]}
         />
       </div>
@@ -432,6 +438,86 @@ function Evaluation({
         not higher: per crime type the Poisson regression’s ranges cover about 90% because they are
         too wide on sparse series, and on daily totals they cover 64–80% because real counts vary
         more than a Poisson distribution allows. Recomputed with every nightly forecast.
+      </p>
+    </>
+  )
+}
+
+// One-time backtest of December 23, 2026, with the served models' own code: 16 quarter-end
+// cutoffs, June 2022 to March 2026, each using only complaints reported by then. Days 85-91.
+const HORIZON_COVERAGE: { series: string; model: string; held: string; shown: string }[] = [
+  {
+    series: 'Citywide daily total',
+    model: 'Recursive',
+    held: '68%',
+    shown: 'Point forecast only, experimental',
+  },
+  { series: 'Daily total for one area', model: 'Recursive', held: '78–79%', shown: 'With a range' },
+  {
+    series: 'Crime types, precincts and council districts',
+    model: 'Direct',
+    held: '84–86%',
+    shown: 'With a range',
+  },
+  {
+    series: 'Crime types, neighborhoods',
+    model: 'Direct',
+    held: '92%',
+    shown: 'With a range, comparatively wide and experimental',
+  },
+]
+
+function HorizonEvaluation() {
+  return (
+    <>
+      <div className="card-head">
+        <h2>How far ahead the forecasts hold up</h2>
+        <p className="card-sub">
+          A one-time backtest on December 23, 2026. NYPD data arrives quarterly, so the days shown
+          can be months past the data cutoff. The forecasts were made again from 16 quarter-end
+          cutoffs, June 2022 to March 2026, each using only complaints reported by that date.
+        </p>
+      </div>
+      <p className="case-headline">
+        The citywide range was meant to hold 80% of days. At 85–91 days past the cutoff it held{' '}
+        <strong>68%</strong> (95% interval 57–79%), so it is no longer shown.
+      </p>
+      <div className="table-scroll table-full">
+        <table className="case-table">
+          <caption className="visually-hidden">
+            Share of days inside the 80% range, 85 to 91 days past the data cutoff
+          </caption>
+          <thead>
+            <tr>
+              <th>Forecast</th>
+              <th className="num">Inside range</th>
+              <th>How it is shown</th>
+              <th>Model</th>
+            </tr>
+          </thead>
+          <tbody>
+            {HORIZON_COVERAGE.map((r) => (
+              <tr key={r.series}>
+                <td>{r.series}</td>
+                <td className="num">{r.held}</td>
+                <td>{r.shown}</td>
+                <td>{r.model}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="case-prose case-after-table">
+        Showing fewer days ahead would not fix the citywide range: it held 18% of days in the first
+        week and 53% at 29–56 days. It was set by comparing forecasts with the newest counts, which
+        are still incomplete because some complaints are reported late. Citywide values are
+        therefore an experimental expected baseline, not a calibrated interval. Direct alternatives
+        had larger errors, so the model itself did not change.
+      </p>
+      <p className="card-note">
+        In historical backtests, forecasts for the December 24–30 period tended to run high: that
+        rests on four past years. These are results on past data, not measured accuracy of forecasts
+        as issued.
       </p>
     </>
   )

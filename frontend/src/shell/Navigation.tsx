@@ -40,7 +40,7 @@ const PRIMARY: Item[] = [
     label: 'Forecasts',
     short: 'Forecast',
     icon: <ForecastIcon />,
-    blurb: 'Next seven days, with likely ranges',
+    blurb: 'Next seven days, by area and crime type',
   },
   { to: '/area', label: 'Places', icon: <AreaIcon />, blurb: 'Look up a neighborhood or address' },
   { to: '/chat', label: 'Ask', icon: <ChatIcon />, blurb: 'Questions answered from the data' },

@@ -48,7 +48,7 @@ those changes, with what is still open, is in `docs/PRODUCTION_READINESS.md`.
 | No privacy pre-check | Questions about named people, victims' identities or exact addresses are refused by code in `api.chat`, before capacity, cache, memory, data or any model (zero model calls, no quota) |
 | One combined backend image | `api` (serving, no ML stack, non-root) and `training` targets; Airflow runs the training image |
 | Capacity checked at admission, claimed later | Capacity **reserved** at admission, so a burst gets 503 + Retry-After instead of an accepted stream that fails |
-| Tests only | Plus a 196-case offline eval in CI ([EVALS.md](EVALS.md)) and load/failure tests ([loadtest/README.md](loadtest/README.md)) |
+| Tests only | Plus a 243-case offline eval in CI ([EVALS.md](EVALS.md)) and load/failure tests ([loadtest/README.md](loadtest/README.md)) |
 
 ### What changed on 2026-12-18: quantitative forecast follow-ups
 
@@ -679,7 +679,7 @@ forecast day, days ahead, model data date), which is reported but never fails re
   truncated rankings, comparisons, periods, forecast bounds, unsupported claim types, extra keys.
   Resolution (`tests/test_resolve.py`): relative periods in New York time, aliases,
   misspellings, ambiguity, privacy, Spanish.
-- **Offline eval** (196 deterministic cases, CI): see [EVALS.md](EVALS.md).
+- **Offline eval** (243 deterministic cases, CI): see [EVALS.md](EVALS.md).
 - **Load and failure tests** (`loadtest/`, the real API with a fake model): overload,
   isolation, disconnects, model 429/timeouts, readiness, graceful shutdown. A short invariant
   check runs in CI. See [loadtest/README.md](loadtest/README.md).

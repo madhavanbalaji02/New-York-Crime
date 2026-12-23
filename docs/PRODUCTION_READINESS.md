@@ -55,7 +55,7 @@ hardened, how to verify it, how to operate it, and what remains open.
 | Backend image | One image with the ML stack (1.27 GB; old images ship pyarrow 18.1.0, PYSEC-2026-113) | `api` target 436 MB, no ML packages, uid 10001; `training` target 1.27 GB for Airflow; smoke tests for both in CI | `backend/Dockerfile`, `backend/scripts/image_smoke.py`, compose, predict DAG |
 | Dev dependencies | Vite ≤ 6.4.5 / esbuild advisories (dev server); `virtualenv` PYSEC-2026-4379 (backend dev) | Vite 8.4.4 + plugin-react 6.3.1: `npm audit` 0 for production and full. virtualenv 21.18.1 | `frontend/package*.json`, `backend/uv.lock` |
 | Static caching | `/assets/` sent two `Cache-Control` headers | One: `public, max-age=31536000, immutable` | `frontend/nginx-site.conf` |
-| Evaluation | Live suite only | 196-case offline suite in CI (no model, no quota) | `evals/offline.py`, `evals/offline_cases.yaml`, `rag/EVALS.md` |
+| Evaluation | Live suite only | 243-case offline suite in CI (no model, no quota) | `evals/offline.py`, `evals/offline_cases.yaml`, `rag/EVALS.md` |
 | Load | Untested | Load/failure harness and driver; invariant check in CI | `rag/loadtest/` |
 | DB role check | Manual | `rag/scripts/verify_readonly.py` (no credentials printed; exit 1 if anything is writable) | `rag/scripts/` |
 
@@ -64,7 +64,7 @@ hardened, how to verify it, how to operate it, and what remains open.
 ```bash
 # Chat service: lint + unit tests (the compiled-SQL tests are skipped without a database)
 cd rag && uv run ruff check src tests loadtest && uv run pytest -q
-# Offline eval (196 cases, no model) and the load invariants (fake model; see rag/loadtest)
+# Offline eval (243 cases, no model) and the load invariants (fake model; see rag/loadtest)
 uv run python -m nyc_crime_rag.evals.offline
 uv run uvicorn loadtest.harness:app --port 8765 &  uv run python -m loadtest.run --check
 # Compiled SQL against a scratch PostgreSQL (synthetic data; never the real database)
@@ -177,7 +177,7 @@ three batches over three days. No database migration.
 
 * **Live evals not run.** Neither the 72-case live suite nor any real-model latency
   measurement has been run on this version; nothing here claims live accuracy. The offline
-  suite (196/196) shows the deterministic code meets its specification on cases written with
+  suite (243/243) shows the deterministic code meets its specification on cases written with
   it. It does not show that the real planner reads questions correctly, or that the real
   writer's answers pass validation at a useful rate. The fallback (data-only) rate is
   unmeasured.

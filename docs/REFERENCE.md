@@ -6,7 +6,8 @@ setting up and loading the stack, tests, the API and the data sources.
 ## What it does
 
 - **Forecast** (`/`): predicted daily crime counts per neighborhood, precinct or council
-  district, in total and by crime type, with an 80% likely range, on a map (counts or crimes
+  district, in total and by crime type, with a daily range for single areas (citywide totals are
+  experimental point forecasts without one), on a map (counts or crimes
   per 100,000 residents) and in trend charts. An *Unusual increases* card lists precinct and
   crime pairs far above their usual level for the season (Poisson test against the same 90
   days in the three years before). A *Latest NYPD weekly numbers* card shows the newest
@@ -137,7 +138,7 @@ cd airflow  && uv run ruff check . && uv run pytest -q    # Spark tests need NYC
             # the forecast ledger tests LEDGER_TEST_PG_DSN (a scratch PostgreSQL)
 cd backend  && uv run ruff check . && uv run black --check . && uv run pytest -q
 cd rag      && uv run ruff check src tests loadtest && uv run pytest -q
-cd rag      && uv run python -m nyc_crime_rag.evals.offline    # 196 deterministic cases, no model
+cd rag      && uv run python -m nyc_crime_rag.evals.offline    # 243 deterministic cases, no model
 cd frontend && npm run lint && npm test && npm run build
 ```
 
