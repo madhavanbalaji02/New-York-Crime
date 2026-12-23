@@ -194,7 +194,7 @@ export function AreaPage() {
               </ResponsiveContainer>
               {p.forecast.length > 0 && (
                 <>
-                  <h3 className="card-subhead">Forecast, next days</h3>
+                  <h3 className="card-subhead">Forecast of reported complaints, next days</h3>
                   <ul className="forecast-chips">
                     {p.forecast.map((d) => (
                       <li key={d.date}>

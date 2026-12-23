@@ -106,13 +106,22 @@ const FLOW: Stage[] = [
 ]
 
 const CHAT_STEPS = [
-  { title: 'Understand', text: 'Works out the crime type, place and time period, using the chat so far.' },
-  { title: 'Look up', text: 'Finds the places you named, even misspelled, and any notes about the data.' },
+  {
+    title: 'Understand',
+    text: 'Works out the crime type, place and time period, using the chat so far.',
+  },
+  {
+    title: 'Look up',
+    text: 'Finds the places you named, even misspelled, and any notes about the data.',
+  },
   {
     title: 'Choose a source',
     text: 'The crime graph for the last five years, the full records for older dates, or the forecasts.',
   },
-  { title: 'Query safely', text: 'Writes a database query, checks that it can only read data, and runs it.' },
+  {
+    title: 'Query safely',
+    text: 'Writes a database query, checks that it can only read data, and runs it.',
+  },
   {
     title: 'Answer',
     text: 'Writes a short answer from the exact results, adds a chart when it helps, and shows the data and query.',
@@ -125,8 +134,14 @@ const STACK: { group: string; items: [string, string][] }[] = [
     items: [
       ['Socrata API', 'The city’s data feed that the records come from.'],
       ['Apache Airflow', 'Runs every job in the right order on a daily schedule.'],
-      ['Data quality checks', 'Ten checks on each release (rows lost, duplicates, late reports, unnamed areas, weekly numbers arriving) before anything is forecast.'],
-      ['Shapely', 'Works out which neighborhood and council district each crime’s location falls in.'],
+      [
+        'Data quality checks',
+        'Ten checks on each release (rows lost, duplicates, late reports, unnamed areas, weekly numbers arriving) before anything is forecast.',
+      ],
+      [
+        'Shapely',
+        'Works out which neighborhood and council district each crime’s location falls in.',
+      ],
       ['SciPy', 'Matches each subway crime to its nearest station.'],
       ['2020 Census blocks', 'Residents of every area, for complaints per 100,000 residents.'],
       ['Apache Spark', 'Processes millions of rows at once, split across several workers.'],
@@ -144,7 +159,10 @@ const STACK: { group: string; items: [string, string][] }[] = [
   {
     group: 'Forecasting',
     items: [
-      ['LightGBM', 'Forecasts the daily number of reported complaints in each area, in total and by crime type, with a likely range.'],
+      [
+        'LightGBM',
+        'Forecasts the daily number of reported complaints in each area, in total and by crime type, with a likely range.',
+      ],
       ['MLflow', 'Keeps every trained model version with its accuracy, so the best one is used.'],
       ['pandas', 'Prepares the data the models learn from.'],
     ],
@@ -155,7 +173,10 @@ const STACK: { group: string; items: [string, string][] }[] = [
       ['Groq (gpt-oss-120b)', 'The language model that reads questions and writes answers.'],
       ['LangGraph', 'Coordinates the assistant’s steps, from understanding to answering.'],
       ['Neo4j MCP server', 'A read-only gateway between the assistant and the crime graph.'],
-      ['BGE embeddings (TEI)', 'Turns text into numbers so notes can be found by meaning. Runs on our own server.'],
+      [
+        'BGE embeddings (TEI)',
+        'Turns text into numbers so notes can be found by meaning. Runs on our own server.',
+      ],
       ['Langfuse', 'Records each chat anonymously so answers can be reviewed and improved.'],
     ],
   },
@@ -197,10 +218,14 @@ export function ArchitecturePage() {
   const warnings = checks.filter((c) => c.status !== 'pass').length
 
   const records = summary.data ? formatCompactCount(summary.data.total_crimes) : null
-  const dataThrough = summary.data?.date_range_end ? formatFullDate(summary.data.date_range_end.slice(0, 10)) : null
+  const dataThrough = summary.data?.date_range_end
+    ? formatFullDate(summary.data.date_range_end.slice(0, 10))
+    : null
   const firstYear = summary.data?.date_range_start?.slice(0, 4) ?? '2006'
   const predicted = trend.data?.predicted
-  const forecastThrough = predicted?.length ? formatFullDate(predicted[predicted.length - 1].date) : null
+  const forecastThrough = predicted?.length
+    ? formatFullDate(predicted[predicted.length - 1].date)
+    : null
   const assistant = health.data
     ? { label: ASSISTANT_STATUS[health.data.status], tone: health.data.status }
     : health.error
@@ -225,7 +250,10 @@ export function ArchitecturePage() {
   return (
     <main className="page" id="main">
       <PageHeader eyebrow={META.eyebrow} title={META.h1}>
-        <p>How crime records travel from the city’s data portal to this website, and the tools used along the way.</p>
+        <p>
+          How crime records travel from the city’s data portal to this website, and the tools used
+          along the way.
+        </p>
       </PageHeader>
 
       <div className="stat-tiles arch-facts">
@@ -302,8 +330,10 @@ export function ArchitecturePage() {
           <p className="card-sub">
             {quality.data?.run_at
               ? `Checked ${formatFullDate(quality.data.run_at.slice(0, 10))}, before the forecasts were made. ${
-                  warnings ? `${warnings} of ${checks.length} need a note` : `All ${checks.length} checks pass`
-                }. A failed check stops that night’s forecast, so nothing is predicted from a broken load.`
+                  warnings
+                    ? `${warnings} of ${checks.length} need a note`
+                    : `All ${checks.length} checks pass`
+                }. A failed check stops that night’s forecast, so nothing is forecast from a broken load.`
               : 'The pipeline checks each release before forecasting from it.'}
           </p>
         </div>

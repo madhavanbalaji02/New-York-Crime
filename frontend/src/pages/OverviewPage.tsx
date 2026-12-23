@@ -12,6 +12,7 @@ import { endpoints } from '../api'
 import type { SelectedArea } from '../components/CrimeMap'
 import { PlaceSearch } from '../components/PlaceSearch'
 import { StatusMessage } from '../components/StatusMessage'
+import { suggestedQuestions } from '../chat/examples'
 import { forecastDays, nyToday } from '../forecast'
 import {
   formatCount,
@@ -32,13 +33,6 @@ const ForecastWeekChart = lazy(() =>
 )
 
 const META = pageMeta('/')
-
-const SUGGESTED_QUESTIONS = [
-  'How did robbery change in Brooklyn from 2023 to 2024?',
-  'Compare Astoria with Queens.',
-  'What is forecast for the 75th precinct next week?',
-  'Which precincts neighboring the 75th saw robbery increase?',
-]
 
 const TOTAL = 'Total major felonies'
 
@@ -564,7 +558,7 @@ function AskSection() {
       intro="Answers are checked against the returned data and include their supporting figures and query."
     >
       <ul className="question-list">
-        {SUGGESTED_QUESTIONS.map((q) => (
+        {suggestedQuestions(nyToday()).map((q) => (
           <li key={q}>
             <button type="button" className="question-chip" onClick={() => ask(q)}>
               {q}

@@ -3259,6 +3259,12 @@ tr.is-selected:hover td {
   line-height: 1.5;
 }
 
+/* What the forecast ranges mean: secondary, not muted, as it can sit over the skyline. */
+.page-header > p.forecast-help,
+.forecast-help {
+  color: var(--text-secondary);
+}
+
 .case-study [id] {
   scroll-margin-top: 96px;
 }

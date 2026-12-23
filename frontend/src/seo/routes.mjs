@@ -50,9 +50,9 @@ export const ROUTES = [
     description:
       'Daily forecasts of reported-complaint volume for every NYC neighborhood, precinct and council district, with 80% likely ranges, the data cutoff and evaluation against baselines.',
     eyebrow: 'Forecasts',
-    h1: 'Forecast reported complaints, area by area.',
+    h1: 'Forecasts of reported complaint counts, area by area.',
     intro:
-      'Forecast complaint volume for the coming days in every neighborhood, precinct and council district, with the range that contained held-out outcomes about four days in five.',
+      'Forecasts of reported complaint counts for the coming days in every neighborhood, precinct and council district, with the range that contained held-out outcomes about four days in five.',
     crumb: 'Forecasts',
     dataset: true,
   },
