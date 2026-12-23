@@ -101,7 +101,8 @@
   --seg-fill: rgba(255, 255, 255, 0.38);
   --seg-hover: rgba(255, 255, 255, 0.55);
   --seg-track: rgba(118, 118, 128, 0.12);
-  --seg-thumb: #ffffff;
+  --seg-rim: rgba(0, 0, 0, 0.05);
+  --seg-edge: none;
   --lens-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.52));
   --lens-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.95), inset 0 0 0 0.5px rgba(255, 255, 255, 0.7),
@@ -186,8 +187,9 @@
   --control-shadow: 0 3px 12px -6px rgba(0, 0, 0, 0.5);
   --seg-fill: rgba(255, 255, 255, 0.04);
   --seg-hover: rgba(255, 255, 255, 0.07);
-  --seg-track: rgba(255, 255, 255, 0.07);
-  --seg-thumb: rgba(255, 255, 255, 0.16);
+  --seg-track: rgba(255, 255, 255, 0.04);
+  --seg-rim: rgba(255, 255, 255, 0.12);
+  --seg-edge: var(--glass-edge);
   --lens-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.09));
   --lens-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.28), inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
@@ -1113,13 +1115,15 @@ button:not(:disabled):active,
   gap: 10px 14px;
 }
 
-/* An iOS segmented control: a soft track and a white thumb */
+/* The same glass pill as the top bar's navigation (.nav-seg); the lens marks the selection */
 .segmented {
   display: inline-flex;
   max-width: 100%;
-  padding: 3px;
-  border-radius: 12px;
+  padding: 4px;
+  border: 1px solid var(--seg-rim);
+  border-radius: 999px;
   background: var(--seg-track);
+  box-shadow: var(--seg-edge);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1132,7 +1136,7 @@ button:not(:disabled):active,
   flex: none;
   padding: 7px 14px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 999px;
   background: none;
   color: var(--text-secondary);
   font: inherit;
@@ -1145,15 +1149,6 @@ button:not(:disabled):active,
 
 .segmented button:hover {
   color: var(--text-strong);
-}
-
-.segmented button[aria-pressed='true'] {
-  background: var(--seg-thumb);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.08),
-    0 3px 8px rgba(0, 0, 0, 0.08);
-  color: var(--text-strong);
-  font-weight: 600;
 }
 
 .segmented-small button {
@@ -1173,10 +1168,10 @@ button:not(:disabled):active,
 select {
   appearance: none;
   -webkit-appearance: none;
-  padding: 7px 30px 7px 12px;
+  padding: 8px 34px 8px 16px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--input) var(--chevron) no-repeat right 10px center / 12px 12px;
+  border-radius: 999px;
+  background: var(--input) var(--chevron) no-repeat right 14px center / 12px 12px;
   box-shadow: var(--tile-shadow);
   color: var(--text-strong);
   font: inherit;
@@ -2653,37 +2648,6 @@ tr.is-selected:hover td {
   max-height: none;
 }
 
-.chat-tabs {
-  display: inline-flex;
-  align-self: flex-start;
-  gap: 2px;
-  margin-bottom: 14px;
-  padding: 3px;
-  border-radius: 12px;
-  background: var(--seg-track);
-}
-
-.chat-tabs button {
-  padding: 6px 14px;
-  border: none;
-  border-radius: 9px;
-  background: none;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.chat-tabs button.active {
-  background: var(--seg-thumb);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.08),
-    0 3px 8px rgba(0, 0, 0, 0.08);
-  color: var(--text-strong);
-  font-weight: 600;
-}
-
 /* Drawer: the sidebar slides in from the left like an iPad sidebar */
 @media (max-width: 1399px) {
   .chat-page.with-panel {
@@ -3581,6 +3545,7 @@ td:has(> .count-change),
 
   .filters > .segmented button {
     flex: 1 0 auto;
+    padding-inline: 12px;
   }
 
   .forecast-days {
@@ -3789,16 +3754,8 @@ td:has(> .count-change),
 
 /* The lens marks the selection. The label keeps its weight (as in the top bar), because a
    bolder, wider label would resize the bar and make the lens jump instead of slide. */
-.segmented.glass-bar button[aria-pressed='true'],
-.segmented.glass-bar button[aria-selected='true'] {
-  background: none;
-  box-shadow: none;
+.segmented.glass-bar button.active {
   color: var(--text-strong);
-  font-weight: 500;
-}
-
-.segmented.glass-bar .glass-lens {
-  border-radius: 9px;
 }
 
 .segmented .segmented-ghost {
