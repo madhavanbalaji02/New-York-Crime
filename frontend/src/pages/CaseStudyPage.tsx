@@ -519,6 +519,13 @@ function HorizonEvaluation() {
         rests on four past years. These are results on past data, not measured accuracy of forecasts
         as issued.
       </p>
+      <p className="card-note">
+        <a href={LINKS.horizonBacktest} target="_blank" rel="noreferrer">
+          Specification, original code and frozen results
+        </a>{' '}
+        are on GitHub, with a check that recalculates the figures above. The archived results have
+        been verified; the experiment has not been rerun independently.
+      </p>
     </>
   )
 }

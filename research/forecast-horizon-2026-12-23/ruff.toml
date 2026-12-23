@@ -1,0 +1,3 @@
+# The project's Python rules for tools/ and tests/. original/ is archived byte for byte.
+extend = "../../airflow/pyproject.toml"
+extend-exclude = ["original"]
