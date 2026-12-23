@@ -322,11 +322,11 @@ def lineage_summary(rows: list[dict], exact: list[dict], ledger: list[dict] | No
     shown; otherwise that date's lineage is not recorded. Nothing is inferred from dates."""
     out: dict = {"status": "not_recorded", "matched": 0, "rows": len(rows),
                  "period_source": period_source or NOT_RECORDED, "source": source_kind}
+    if source_kind != "per_area":  # the ledger is not read for these: not a failed read
+        out["reason"] = "not_recorded_for_summed_forecasts"
+        return out
     if ledger is None:
         out["reason"] = "ledger_unavailable"
-        return out
-    if source_kind != "per_area":
-        out["reason"] = "not_recorded_for_summed_forecasts"
         return out
     by_key = {(str(r.get("target_date")), str(r.get("training_data_cutoff"))): r for r in ledger}
     matched = []
@@ -369,10 +369,12 @@ def _val(v) -> str:
 def lineage_lines(lin: dict) -> list[str]:
     lines = ["Model lineage (from the forecast ledger):"]
     if lin.get("status") == "not_recorded":
-        why = {"ledger_unavailable": "the forecast ledger could not be read",
-               "not_recorded_for_summed_forecasts": "borough, citywide and daily-total "
+        if lin.get("reason") == "ledger_unavailable":  # a failed read, not a missing record
+            lines.append("- Model lineage is temporarily unavailable.")
+            return lines
+        why = {"not_recorded_for_summed_forecasts": "borough, citywide and daily-total "
                "forecasts are not recorded per row in the ledger",
-               "no_matching_ledger_rows": "no ledger row matches the forecasts shown"}
+               "no_matching_ledger_rows": "no exact ledger record matches the forecasts shown"}
         lines.append(f"- Model name, version, issue time, training-data cutoff, horizon and code "
                      f"commit: {NOT_RECORDED} ({why.get(lin.get('reason'), 'no ledger record')}).")
     else:

@@ -24,6 +24,7 @@ import datetime as dt
 import json
 import logging
 import math
+import re
 
 import pytest
 from test_forecast_conversation import Chat
@@ -462,8 +463,8 @@ async def test_16b_closest_slice_is_named_not_substituted():
 
 @pytest.mark.parametrize("ledger,expect", [
     ("missing_fields", "Code commit: not recorded"),
-    ("empty", "no ledger row matches the forecasts shown"),
-    ("error", "the forecast ledger could not be read"),
+    ("empty", "no exact ledger record matches the forecasts shown"),
+    ("error", "Model lineage is temporarily unavailable."),
 ])
 async def test_17_missing_lineage_is_not_recorded(chat, ledger, expect):
     chat.ledger = ledger
@@ -472,6 +473,49 @@ async def test_17_missing_lineage_is_not_recorded(chat, ledger, expect):
     if ledger != "missing_fields":
         assert "Model name: studio" not in out["answer"]
         assert out["parts"]["lineage"] == "not_recorded"
+
+
+UNAVAILABLE, NO_MATCH = "temporarily unavailable", "no exact ledger record matches"
+
+
+async def test_17c_exact_lineage_is_shown_in_full(chat):
+    out = await chat.say(COMPOUND, ROBBERY_75)
+    text = out["answer"]
+    assert out["parts"]["lineage"] == "recorded"
+    for shown in ("Model name: studio_precinct_lightgbm", "Model version: 7",
+                  "Forecast issued at: 2026-12-17T23:05:00+00:00",
+                  "Training-data cutoff: 2026-09-30", f"Code commit: {COMMIT}"):
+        assert shown in text, shown
+    assert re.search(r"horizon: \d+", text, re.IGNORECASE)
+    assert UNAVAILABLE not in text and NO_MATCH not in text
+
+
+async def test_17d_no_match_and_a_failed_read_are_told_apart(chat):
+    chat.ledger = "empty"
+    text = (await chat.say(COMPOUND, ROBBERY_75))["answer"]
+    assert NO_MATCH in text and UNAVAILABLE not in text and "could not be read" not in text
+    chat.ledger = "error"
+    text = (await chat.say(COMPOUND, ROBBERY_75, thread="t-2"))["answer"]
+    assert UNAVAILABLE in text and NO_MATCH not in text and "Model name" not in text
+
+
+async def test_17e_a_failed_read_shows_nothing_internal(chat, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("SELECT secret_col FROM forecast_issued; "
+                           "connection to 10.1.2.3 port 5432 failed: password=hunter2")
+    monkeypatch.setattr(agent.forecast, "lineage", broken)
+    out = await chat.say(COMPOUND, ROBBERY_75)
+    seen = json.dumps([out["answer"], out["parts"], out["lineage"], chat.events], default=str)
+    assert UNAVAILABLE in out["answer"]
+    for leak in ("secret_col", "forecast_issued", "10.1.2.3", "5432", "hunter2", "RuntimeError"):
+        assert leak not in seen, leak
+
+
+def test_17f_a_summed_forecast_is_not_a_failed_read():
+    """Borough, citywide and total forecasts: the ledger is not read, so nothing failed."""
+    lin = quant.lineage_summary([{"date": "2026-12-19"}], [{}], None, None, "summed")
+    text = "\n".join(quant.lineage_lines(lin))
+    assert "not recorded per row" in text and UNAVAILABLE not in text
 
 
 async def test_17b_lineage_never_matches_a_different_issued_value():
