@@ -204,8 +204,8 @@ export function CaseStudyPage() {
           <li>
             <strong>An immutable forecast ledger.</strong> Every forecast is recorded with its model
             lineage and code version, ready to be scored against simple baselines once NYPD
-            publishes the outcomes. That production scoring is built but paused (December 2026); the
-            results on this page are from held-out history.
+            publishes the outcomes. That production scoring is built, but was paused when last
+            checked on December 19, 2026; the results on this page are from held-out history.
           </li>
           <li>
             <strong>Uncertainty and privacy guardrails.</strong> Forecasts by crime type carry

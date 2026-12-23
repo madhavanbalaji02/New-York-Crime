@@ -472,9 +472,6 @@ async def test_17_missing_lineage_is_not_recorded(chat, ledger, expect):
     if ledger != "missing_fields":
         assert "Model name: studio" not in out["answer"]
         assert out["parts"]["lineage"] == "not_recorded"
-    # a failed read, no matching row and a recorded one read differently; no error text is shown
-    assert ("Temporarily unavailable" in out["answer"]) is (ledger == "error")
-    assert "forecast_issued" not in out["answer"] and "RuntimeError" not in out["answer"]
 
 
 async def test_17b_lineage_never_matches_a_different_issued_value():

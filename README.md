@@ -178,16 +178,17 @@ runs.
 
 Four different things, not to be confused:
 
-| | What it is | Status (December 2026) |
+| | What it is | Status |
 |---|---|---|
 | Historical held-out evaluation | The model against baselines on the last eight weeks of published data, held out of training | Recomputed with each nightly training run; the results below |
 | Forecast generation | Training, then writing and recording the coming days' forecasts | Scheduled nightly |
-| Production outcome evaluation | Forecasts as issued, scored once NYPD publishes the real counts | Built, but its DAG is **paused**; no production accuracy is claimed |
-| Backtesting | Replaying many past forecast dates | Manual only, and paused; not scheduled |
+| Production outcome evaluation | Forecasts as issued, scored once NYPD publishes the real counts | Built, but its DAG was **paused** when last verified, on December 19, 2026; no production accuracy is claimed |
+| Backtesting | Replaying many past forecast dates | Manual only, never scheduled; its DAG was paused when last verified, on December 19, 2026 |
 
 The held-out evaluation compares the model with two baselines on the same data: forecasts made
-each week over those eight weeks, for every later day, none of it seen in training. WAPE is total absolute error as a share of actual complaints (lower is better);
-coverage is how often the actual count fell inside the 80% range.
+each week over those eight weeks, for every later day, none of it seen in training. WAPE is
+total absolute error as a share of actual complaints (lower is better); coverage is how often
+the actual count fell inside the 80% range.
 
 | Every crime type | Seasonal naïve | Poisson regression | **LightGBM (live)** | LightGBM 80% coverage |
 |---|---|---|---|---|
