@@ -7,12 +7,13 @@
 
 [![The forecast page on nyccrime.fyi](docs/screenshots/forecast.png)](https://nyccrime.fyi)
 
-**Production-oriented NYC crime intelligence platform with deterministic analytics,
-evidence-validated AI answers, ML forecasting and automated quality evaluation.**
+**NYC Crime is a publicly deployed data and forecasting platform for exploring NYPD-reported
+complaints.** It combines historical analytics, seven-day aggregate forecasts with documented
+uncertainty, address-to-area lookup and an evidence-validated assistant. It predicts reported
+complaint counts, not individual incidents, personal risk or neighborhood safety.
 
-Forecasts, dashboards and a chat assistant for New York City's reported crime, built end to
-end on NYPD open data: an Airflow + Spark + Iceberg pipeline, LightGBM forecasts with likely
-ranges, a FastAPI backend, a LangGraph assistant, and a React site served from Cloudflare.
+Built end to end on NYPD open data: an Airflow + Spark + Iceberg pipeline, LightGBM forecasts,
+a FastAPI backend, a LangGraph assistant, and a React site served from Cloudflare.
 
 Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 [LinkedIn](https://www.linkedin.com/in/madhavanbalaji/)).
@@ -27,8 +28,10 @@ Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 
 ## What it does
 
-- **Forecast**: expected daily complaints for the week ahead per neighborhood, precinct and
-  council district, in total and for 12 crime types, with an 80% likely range.
+- **Forecasts**: forecasts of reported complaint counts per day for the week ahead, per
+  neighborhood, precinct and council district, in total and for 12 crime types. Forecasts by
+  crime type have an 80% daily likely range; the page's daily totals show a range measured by
+  replaying past forecasts.
 - **Your area**: an address's neighborhood and precinct, its crime per resident against the
   city, history and forecast.
 - **Analytics, Shootings, Subway**: when crime happens, arrests against complaints,
@@ -95,6 +98,19 @@ compiler declines, and that SQL passes a sqlglot guard and runs as a read-only r
 15-second timeout. Relationship questions ("areas bordering the 75th precinct") go to Neo4j
 through a read-only MCP server.
 
+**Explicit forecasts, planned and written by code.** A forecast question that names one
+supported crime type, one numbered area (precinct, council district or neighborhood code) and
+exact dates needs no model: code reads the request, looks up the stored forecasts and writes
+the answer. Totals and daily means are computed in code from the unrounded point forecasts,
+then recomputed by a second check before they are shown. The daily range bounds are never added
+up. Model name, version, issue time, training-data cutoff and horizon are quoted only from the
+[forecast ledger](docs/FORECAST_LEDGER.md), an insert-only record of issued forecasts. The
+answer says so when no ledger row matches, or when the ledger can't be read.
+
+**Failed turns leave nothing behind.** A turn that fails or is cancelled commits no
+conversation state: tests compare every stored PostgreSQL row before and after. The next
+follow-up works from the last completed turn.
+
 **Evidence-validated answers.** The writer sees an evidence packet (the query, its parameters,
 the rows, an exact summary, caveats) and must return, after its prose, typed claims that point
 at a specific query, row and column. Code checks every claim against that cell: value, unit,
@@ -118,19 +134,27 @@ up to the latest release, which can be months old; every answer states the perio
 | Comparisons | "Compare Brooklyn and Queens in 2025" |
 | Shares | "What share of complaints in the Bronx were robberies in 2025?" |
 | Arrests, shootings, subway | "What was the arrest rate per 100 complaints in Manhattan in 2025?" · "How many shooting incidents were there in the Bronx in 2022?" · "Which subway stations have the most crime per million riders?" |
-| Forecasts | "Forecast crime in Brooklyn for next week" · "Forecast tomorrow for Brooklyn and Queens" |
+| Forecasts | "Forecast robbery complaints for the 75th Precinct from December 24 through December 30, 2026" · "Forecast crime in Brooklyn for next week" |
 | Neighbors (graph) | "Which precincts border the 75th precinct?" |
 | Follow-ups | "What about 2023?" · "And robberies?" · "Same for Harlem" |
 
-Questions with no data-backed answer get an explanation, not a guess: "Is it safe to walk
-here?", "Why did crime rise?", or anything about a named person or an exact address.
+Questions with no data-backed answer get an explanation, not a guess: "Why did crime rise?", or
+anything about a named person or an exact address. Questions about personal safety or the safest
+time to go somewhere are answered by code with a fixed explanation, before any model or query
+runs.
 
 **Limitations.**
 
 - The model runs on Groq's free tier: roughly 40–60 questions a day for the whole site. Past
   that, the chat says when it will work again.
-- The planner is still a language model. A misread question is possible. Checks catch
-  unsupported numbers, not every misreading.
+- Outside the explicit forecasts above, the planner is a language model, and a compound request
+  can be misread. Named areas ("Bushwick") and relative dates ("next week") may go through it.
+  Checks catch unsupported numbers, not every misreading, so check how the question was read.
+- In chat, total-complaint, borough and citywide forecasts are point estimates with no range.
+- There is no statistically valid weekly range: daily ranges cannot be added to make one.
+- There is no hourly forecast. Hour-of-day figures describe past complaints only.
+- NYPD publishes complaint data quarterly, so forecasts start from data that can be months old.
+- Nothing here estimates personal risk or a safe time or place.
 - Validation can reject a correct answer; the user then gets the plainer data-only answer.
 - The data is reported complaints, not all crime. Reporting and enforcement vary by
   neighborhood. Rates use 2020 population and are not personal risk.
@@ -152,9 +176,17 @@ here?", "Why did crime rise?", or anything about a named person or an exact addr
 
 ## Model evaluation
 
-The live model is scored nightly against two baselines on the same held-out data: forecasts
-made each week over the last eight weeks of data, for every later day, none of it seen in
-training. WAPE is total absolute error as a share of actual complaints (lower is better);
+Four different things, not to be confused:
+
+| | What it is | Status (December 2026) |
+|---|---|---|
+| Historical held-out evaluation | The model against baselines on the last eight weeks of published data, held out of training | Recomputed with each nightly training run; the results below |
+| Forecast generation | Training, then writing and recording the coming days' forecasts | Scheduled nightly |
+| Production outcome evaluation | Forecasts as issued, scored once NYPD publishes the real counts | Built, but its DAG is **paused**; no production accuracy is claimed |
+| Backtesting | Replaying many past forecast dates | Manual only, and paused; not scheduled |
+
+The held-out evaluation compares the model with two baselines on the same data: forecasts made
+each week over those eight weeks, for every later day, none of it seen in training. WAPE is total absolute error as a share of actual complaints (lower is better);
 coverage is how often the actual count fell inside the 80% range.
 
 | Every crime type | Seasonal naïve | Poisson regression | **LightGBM (live)** | LightGBM 80% coverage |
@@ -167,7 +199,7 @@ LightGBM has the lowest error in every area type, series and horizon (1–7, 8�
 but by modest margins over the seasonal naïve baseline: 4–6% across crime types, 1–7% on
 daily totals (about 1% for council districts). For daily totals its range covers 77–83%,
 close to the 80% target. Run of data through Sep 30, 2026; the
-[live table](https://nyccrime.fyi/case-study#evaluation) updates nightly
+[live table](https://nyccrime.fyi/case-study#evaluation) shows the latest training run
 (`airflow/nyc_crime_scripts/gold_ml/evaluation.py`, `GET /api/model-evaluation`).
 
 **Why not just a seasonal baseline?** A feature ablation retrained the model at four forecast
@@ -183,8 +215,8 @@ levels with last year's counts. Full table on the
 
 ## Responsible use
 
-The forecasts are counts of **reported complaints** per area and day, not predictions about
-people. Reporting rates and police activity differ between neighborhoods, so the data carries
+The forecasts are of **reported complaint counts** per area and day, not predictions about
+people, personal risk or safety. Reporting rates and police activity differ between neighborhoods, so the data carries
 those biases, and it is **not for policing or enforcement decisions**. Demographics are as the
 NYPD recorded them. The assistant can be wrong and won't give details about individual victims
 or exact locations. More on the [case study page](https://nyccrime.fyi/case-study#responsible-use).
@@ -210,27 +242,42 @@ graph. Details: [docs/REFERENCE.md](docs/REFERENCE.md#running-it).
 cd airflow  && uv run ruff check . && uv run pytest -q
 cd backend  && uv run ruff check . && uv run black --check . && uv run pytest -q
 cd rag      && uv run ruff check src tests loadtest && uv run pytest -q
-cd rag      && uv run python -m nyc_crime_rag.evals.offline        # 196 deterministic cases
+cd rag      && uv run python -m nyc_crime_rag.evals.offline        # 243 deterministic cases
 cd frontend && npm run lint && npm test && npm run build
 ```
 
 GitHub Actions runs all of these on every pull request. It also validates the Compose files,
 builds and smoke-tests both backend images, audits dependencies and runs a short load
-invariant check. The chat has three separate suites ([rag/EVALS.md](rag/EVALS.md)):
+invariant check. The last run on `main` before this was written, on 2026-12-19:
+
+| Environment (GitHub Actions) | Tests |
+|---|---|
+| Chat service, with a scratch PostgreSQL | 1,292 passed |
+| Chat service, offline evaluation | 243/243 |
+| Pipeline (Airflow, Spark), with a scratch PostgreSQL | 147 passed |
+| Backend API | 74 passed |
+| Frontend | 50 passed, 1 skipped |
+
+Without PostgreSQL, the chat tests that need it are skipped. The chat has three separate suites ([rag/EVALS.md](rag/EVALS.md)):
 
 | Suite | What it shows | Latest result |
 |---|---|---|
-| Offline (196 cases, no model) | The code around the model routes, resolves, clarifies, compiles safe SQL and rejects unsupported claims as specified | 196/196 (2026-12-17). Written alongside the code, so this is a regression guarantee, not real-world accuracy |
+| Offline (243 cases, no model) | The code around the model routes, resolves, clarifies, compiles safe SQL and rejects unsupported claims as specified | 243/243 (2026-12-23). Written alongside the code, so this is a regression guarantee, not real-world accuracy |
 | Live (72 questions, real model and data) | End-to-end answer accuracy, latency, model calls | **Not run on the current version**; no live accuracy is claimed |
 | Load and failure (real API, fake model) | Overload, isolation, disconnects, failures, shutdown | Local, 2026-12-17: 40 simultaneous questions gave 12 answered and 28 refused with 503 + `Retry-After`; 0 cross-conversation leaks in 40 turns; 0 lost turns; cached answers start in 4.4 ms p95; 6 in-flight answers finished after SIGTERM, with exit at 14.2 s. These are harness numbers, not production latency ([rag/loadtest/README.md](rag/loadtest/README.md)) |
 
 ## Deployment
 
-The website is a Cloudflare Worker that GitHub Actions deploys on every merge to `main`. API,
-data and chat run in Docker and are reached through a Cloudflare Tunnel that opens no ports:
-[deploy/cloudflare.md](deploy/cloudflare.md). Running everything on one free cloud server
-instead: [deploy/README.md](deploy/README.md). Rolling out a change to the host, checking it and
-rolling it back: [deploy/RUNBOOK.md](deploy/RUNBOOK.md).
+The website is a Cloudflare Worker that GitHub Actions deploys on every merge to `main` that
+touches `frontend/`. It serves the built site as static files and forwards only `/api` and
+`/rag-api`, with a shared secret, through a Cloudflare Tunnel to nginx on the Docker host, which
+opens no ports: [deploy/cloudflare.md](deploy/cloudflare.md). The API, data and chat are
+deployed to that host separately. When a deploy replaces files an open tab still needs, the
+Worker answers 404 (never the app's HTML), and the page reloads once or offers a Reload button.
+
+Running everything on one free cloud server instead: [deploy/README.md](deploy/README.md).
+Rolling out a change to the host, checking it and rolling it back:
+[deploy/RUNBOOK.md](deploy/RUNBOOK.md).
 
 ## More
 

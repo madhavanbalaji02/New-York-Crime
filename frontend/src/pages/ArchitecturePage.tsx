@@ -303,7 +303,7 @@ export function ArchitecturePage() {
             {quality.data?.run_at
               ? `Checked ${formatFullDate(quality.data.run_at.slice(0, 10))}, before the forecasts were made. ${
                   warnings ? `${warnings} of ${checks.length} need a note` : `All ${checks.length} checks pass`
-                }. A failed check stops that night’s forecast, so nothing is predicted from a broken load.`
+                }. A failed check stops that night’s forecast, so nothing is forecast from a broken load.`
               : 'The pipeline checks each release before forecasting from it.'}
           </p>
         </div>

@@ -203,13 +203,14 @@ export function CaseStudyPage() {
           </li>
           <li>
             <strong>An immutable forecast ledger.</strong> Every forecast is recorded with its model
-            lineage and code version, and evaluated against simple baselines once the outcomes are
-            known.
+            lineage and code version, ready to be scored against simple baselines once NYPD
+            publishes the outcomes. That production scoring is built but paused (December 2026); the
+            results on this page are from held-out history.
           </li>
           <li>
-            <strong>Uncertainty and privacy guardrails.</strong> Forecasts carry likely ranges;
-            questions about individuals and addresses are refused; nothing predicts who will commit
-            a crime.
+            <strong>Uncertainty and privacy guardrails.</strong> Forecasts by crime type carry
+            likely ranges; questions about individuals and addresses are refused; nothing predicts
+            who will commit a crime.
           </li>
           <li>
             <strong>Production deployment and observability.</strong> Airflow, Spark and Iceberg

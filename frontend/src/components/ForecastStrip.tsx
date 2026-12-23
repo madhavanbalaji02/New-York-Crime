@@ -55,9 +55,9 @@ export function ForecastStrip({
       <div className="card-head">
         <h2>Next {FORECAST_DAYS_SHOWN} days</h2>
         <p className="card-sub">
-          Forecast reported complaints per day for {scopeLabel}, each compared with the latest real
-          day on the same weekday. “Likely” is the range 4 days in 5 landed in when this forecast
-          was replayed over days the model never saw. Pick a day to show it on the map.
+          Forecast of reported complaint counts per day for {scopeLabel}, each compared with the
+          latest real day on the same weekday. “Likely” is the range 4 days in 5 landed in when this
+          forecast was replayed over days the model never saw. Pick a day to show it on the map.
         </p>
       </div>
       {!ready ? (

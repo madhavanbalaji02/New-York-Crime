@@ -8,6 +8,7 @@ import { useApi } from '../useApi'
 import { AssistantMessage } from '../components/chat/AssistantMessage'
 import { ChartPanel } from '../components/chat/ChartPanel'
 import { ChatSidebar } from '../components/chat/ChatSidebar'
+import { suggestedQuestions } from '../chat/examples'
 import type { ChatSummary } from '../chat/storage'
 import {
   deleteChat,
@@ -23,6 +24,7 @@ import {
 } from '../chat/storage'
 import { ChatHttpError, streamChat } from '../chat/stream'
 import { busyMessage } from '../chat/retry'
+import { nyToday } from '../forecast'
 import { chunkRecovery } from '../shell/chunkRecovery'
 import type {
   ChartSpec,
@@ -41,12 +43,6 @@ const META = pageMeta('/chat')
 // transcripts in the browser for 24 h after their last message (see chat/storage.ts).
 
 const MAX_CHARS = 1000
-const EXAMPLES = [
-  'How did robbery change in Brooklyn from 2023 to 2024?',
-  'Compare Astoria with Queens.',
-  'What is forecast for the 75th precinct next week?',
-  'Which precincts neighboring the 75th saw robbery increase?',
-]
 const EXPIRY_CHECK_MS = 60_000
 
 export function ChatPage() {
@@ -281,16 +277,22 @@ export function ChatPage() {
         {empty && (
           <PageHeader eyebrow={META.eyebrow} title={META.h1}>
             <p>
-              Ask about reported crime in New York City since <strong>2006</strong>, or about the forecasts. Each
-              answer shows the data and query behind it.
+              Ask about reported crime in New York City since <strong>2006</strong>, or about the forecasts of
+              reported complaint counts. Each answer shows the data and query behind it.
             </p>
             <div className="chat-examples">
-              {EXAMPLES.map((q) => (
+              {suggestedQuestions(nyToday()).map((q) => (
                 <button key={q} type="button" className="chip chip-quiet" onClick={() => void send(q)}>
                   {q}
                 </button>
               ))}
             </div>
+            <p className="page-header-note forecast-help">
+              For the most precise forecast answer, specify one area, one crime type and exact dates. Here,
+              per-crime forecasts for a precinct, council district or neighborhood include an 80% daily likely
+              range; total-complaint, borough and citywide forecasts are point estimates only. Daily ranges
+              cannot be added to create a weekly range.
+            </p>
           </PageHeader>
         )}
 

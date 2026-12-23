@@ -103,9 +103,9 @@ export function ForecastPage() {
           .
         </p>
         <p className="page-header-note">
-          These are counts of reported complaints per area, not predictions about people, and they
-          carry the biases of what gets reported. Not for policing decisions.{' '}
-          <Link to="/case-study#responsible-use">Responsible use</Link> ·{' '}
+          These are forecasts of reported complaint counts per area, not of individual incidents,
+          personal risk or safety, and they carry the biases of what gets reported. Not for policing
+          decisions. <Link to="/case-study#responsible-use">Responsible use</Link> ·{' '}
           <Link to="/case-study#evaluation">How accurate</Link>
         </p>
       </PageHeader>
@@ -159,6 +159,11 @@ export function ForecastPage() {
           </button>
         )}
       </div>
+      <p className="card-note forecast-help">
+        Forecasts by crime type include an 80% daily likely range. Daily totals show one only where
+        it has been measured by replaying past forecasts. Daily ranges cannot be added to create a
+        weekly range.
+      </p>
 
       <div className="grid-2">
         <Suspense fallback={<Loading what="the map" />}>

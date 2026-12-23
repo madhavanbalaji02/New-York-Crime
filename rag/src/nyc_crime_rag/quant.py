@@ -350,8 +350,11 @@ def _val(v) -> str:
 def lineage_lines(lin: dict) -> list[str]:
     lines = ["Model lineage (from the forecast ledger):"]
     if lin.get("status") == "not_recorded":
-        why = {"ledger_unavailable": "the forecast ledger could not be read",
-               "not_recorded_for_summed_forecasts": "borough, citywide and daily-total "
+        if lin.get("reason") == "ledger_unavailable":  # a failed read, not a missing record
+            lines.append("- Temporarily unavailable: the forecast ledger could not be read, so this "
+                         "does not say whether the forecasts shown are recorded in it.")
+            return lines
+        why = {"not_recorded_for_summed_forecasts": "borough, citywide and daily-total "
                "forecasts are not recorded per row in the ledger",
                "no_matching_ledger_rows": "no ledger row matches the forecasts shown"}
         lines.append(f"- Model name, version, issue time, training-data cutoff, horizon and code "
