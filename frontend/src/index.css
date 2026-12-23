@@ -28,6 +28,9 @@
   /* Drives both the map's height and the crime-type table's scroll cap, so those two
      side-by-side cards stay the same height. */
   --map-height: 480px;
+  /* Selected text, both themes: amber, so it never matches the brick chat bubble or the sky. */
+  --selection: #ffd76a;
+  --on-selection: #1d1d1f;
 
   font-family: var(--font-body);
   font-size: 16px;
@@ -247,8 +250,8 @@ p {
 }
 
 ::selection {
-  background: var(--red);
-  color: var(--on-red);
+  background: var(--selection);
+  color: var(--on-selection);
 }
 
 a {
