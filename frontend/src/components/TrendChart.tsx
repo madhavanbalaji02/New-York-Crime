@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { Trend } from '../api'
+import { CITY_NOTE, isCitywide } from '../cityForecast'
 import {
   formatCount,
   formatLongDate,
@@ -82,7 +83,7 @@ function makeTooltip(lastActual: string | null) {
             <strong>
               {formatCount(range[0])}–{formatCount(range[1])}
             </strong>
-            <span>Likely range (80%)</span>
+            <span>Likely range (80% target)</span>
           </div>
         )}
       </div>
@@ -111,6 +112,8 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
   const lastActual = data?.last_actual_date ?? null
   const miss = averageMiss(rows)
   const range = data?.forecast_range ?? null
+  // Citywide totals carry no range (cityForecast.ts): then no band, legend entry or column.
+  const hasRange = rows.some((r) => r.range)
   // Long ranges need the year on the axis; short ones read better as day + month.
   const tickFormat = rows.length > 180 ? formatMonthYear : formatShortDate
 
@@ -143,9 +146,10 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
           {scopeLabel}, observed vs. modelled. Past model values are one-day-ahead backtests of the
           current model; dots are forecasts past the last day of real data, through the next 7 days.
           {miss &&
-            ` Average daily miss over this range: ${formatPredicted(miss.crimes)} complaints (${miss.percent.toFixed(1)}%).`}
+            ` Average daily miss over this period: ${formatPredicted(miss.crimes)} complaints (${miss.percent.toFixed(1)}%).`}
+          {isCitywide(data) && ` ${CITY_NOTE}`}
           {range &&
-            ` The shaded band is the likely range: replaying this forecast from ${formatShortDate(range.origin_date)} over ${range.horizon_days} days the model never saw, ${Math.round(range.coverage * 100)}% of real days landed inside it.`}
+            ` The shaded band is the likely range. It targets 80% coverage: its width was set from one ${range.horizon_days}-day replay of this forecast from ${formatShortDate(range.origin_date)}.`}
         </p>
       </div>
 
@@ -166,10 +170,10 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
               <span className="dot-key" style={{ background: 'var(--series-predicted)' }} />
               Forecast
             </span>
-            {range && (
+            {hasRange && (
               <span className="legend-item">
                 <span className="band-key" />
-                Likely range (80%)
+                Likely range (80% target)
               </span>
             )}
           </div>
@@ -218,15 +222,17 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                   }}
                 />
               )}
-              <Area
-                dataKey="range"
-                name="Likely range"
-                stroke="none"
-                fill="var(--series-predicted)"
-                fillOpacity={0.18}
-                activeDot={false}
-                isAnimationActive={false}
-              />
+              {hasRange && (
+                <Area
+                  dataKey="range"
+                  name="Likely range"
+                  stroke="none"
+                  fill="var(--series-predicted)"
+                  fillOpacity={0.18}
+                  activeDot={false}
+                  isAnimationActive={false}
+                />
+              )}
               <Line
                 dataKey="actual"
                 name="Actual"
@@ -261,7 +267,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                     <th>Date</th>
                     <th className="num">Actual</th>
                     <th className="num">Model</th>
-                    <th className="num">Likely range</th>
+                    {hasRange && <th className="num">Likely range</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -274,9 +280,11 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
                       <td className="num">
                         {r.predicted === undefined ? '—' : formatPredicted(r.predicted)}
                       </td>
-                      <td className="num">
-                        {r.range ? `${formatCount(r.range[0])}–${formatCount(r.range[1])}` : '—'}
-                      </td>
+                      {hasRange && (
+                        <td className="num">
+                          {r.range ? `${formatCount(r.range[0])}–${formatCount(r.range[1])}` : '—'}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

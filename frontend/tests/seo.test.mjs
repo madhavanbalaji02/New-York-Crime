@@ -243,7 +243,7 @@ test('forecasts are described as reported complaints', () => {
   }
   assert.match(
     read('src/pages/OverviewPage.tsx'),
-    /Forecast reported complaint volume, with the range that contained held-out outcomes about four days in five\./,
+    /An experimental expected baseline of citywide reported complaint volume: point forecasts, not a calibrated interval\./,
   )
 })
 

@@ -14,6 +14,9 @@ import { PlaceSearch } from '../components/PlaceSearch'
 import { StatusMessage } from '../components/StatusMessage'
 import { suggestedQuestions } from '../chat/examples'
 import { forecastDays, nyToday } from '../forecast'
+import { CityForecastNote } from '../components/CityForecastNote'
+import { withoutCityRange } from '../cityForecast'
+import { horizonText } from '../horizon'
 import {
   formatCount,
   formatFullDate,
@@ -45,7 +48,8 @@ export function OverviewPage() {
   const trend = useApi<Trend>(endpoints.trend('neighborhood', 28, null))
   const compstat = useApi<Compstat>(endpoints.compstat(null))
   const health = useApi<AssistantHealth>(endpoints.assistantHealth())
-  const days = useMemo(() => forecastDays(trend.data, today), [trend.data, today])
+  const city = useMemo(() => withoutCityRange(trend.data), [trend.data])
+  const days = useMemo(() => forecastDays(city, today), [city, today])
 
   return (
     <main className="page overview" id="main">
@@ -73,7 +77,7 @@ export function OverviewPage() {
         days={days}
         trendSettled={trend.data !== undefined || trend.error !== undefined}
       />
-      <NextSevenDays trend={trend} days={days} />
+      <NextSevenDays trend={{ ...trend, data: city }} days={days} />
       <FindYourPlace />
       <AskSection />
       <TrustStrip />
@@ -478,7 +482,7 @@ function NextSevenDays({
       id="next-seven-days"
       eyebrow="Forecast"
       title="The next seven days."
-      intro="Forecast reported complaint volume, with the range that contained held-out outcomes about four days in five."
+      intro="An experimental expected baseline of citywide reported complaint volume: point forecasts, not a calibrated interval."
     >
       <div className="card">
         {!t ? (
@@ -502,10 +506,17 @@ function NextSevenDays({
                   {formatShortDate(days[0].date)} to {formatFullDate(days[days.length - 1].date)}
                 </dd>
               </div>
+              {t.last_actual_date && (
+                <div>
+                  <dt>Forecast horizon</dt>
+                  <dd>{horizonText(t.last_actual_date, days)}</dd>
+                </div>
+              )}
             </dl>
             <Suspense fallback={<div className="skeleton skeleton-chart" aria-hidden="true" />}>
               <ForecastWeekChart trend={t} days={days} />
             </Suspense>
+            <CityForecastNote days={days} />
             <p className="card-note">
               Citywide reported complaints per day, not individual crimes or people. NYPD publishes
               complaint data quarterly, so weeks separate the last observed day from the forecast.

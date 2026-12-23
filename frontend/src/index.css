@@ -3256,6 +3256,25 @@ tr.is-selected:hover td {
   line-height: 1.5;
 }
 
+/* Why citywide forecasts have no range (CityForecastNote). */
+.city-forecast-note {
+  margin: 14px 0;
+  padding-left: 14px;
+  border-left: 2px solid var(--warn);
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.city-forecast-note p {
+  max-width: 80ch;
+  margin: 0;
+}
+
+.city-forecast-note p + p {
+  margin-top: 6px;
+}
+
 /* What the forecast ranges mean: secondary, not muted, as it can sit over the skyline. */
 .page-header > p.forecast-help,
 .forecast-help {

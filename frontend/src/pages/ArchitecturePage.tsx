@@ -61,7 +61,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'Forecast models',
-        text: 'Machine-learning models learn from past patterns to forecast how many complaints will be reported in each area in the coming days, in total and by crime type, with a likely range measured on days the models never saw.',
+        text: 'Machine-learning models learn from past patterns to forecast how many complaints will be reported in each area in the coming days, in total and by crime type, with a daily likely range for single areas. Citywide totals are experimental point forecasts without a range.',
         tags: ['LightGBM', 'MLflow'],
         live: 'forecast',
       },
@@ -144,7 +144,7 @@ const STACK: { group: string; items: [string, string][] }[] = [
   {
     group: 'Forecasting',
     items: [
-      ['LightGBM', 'Forecasts the daily number of reported complaints in each area, in total and by crime type, with a likely range.'],
+      ['LightGBM', 'Forecasts the daily number of reported complaints in each area, in total and by crime type, with a likely range for single areas.'],
       ['MLflow', 'Keeps every trained model version with its accuracy, so the best one is used.'],
       ['pandas', 'Prepares the data the models learn from.'],
     ],

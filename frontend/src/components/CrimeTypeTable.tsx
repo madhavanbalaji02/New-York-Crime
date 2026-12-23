@@ -69,6 +69,9 @@ export function CrimeTypeTable({
             ? `${area.name ?? `${singular} ${area.id}`}, broken down by crime type.`
             : `Forecast of reported complaint counts per ${singular.toLowerCase()}. Select an area for its breakdown by crime type.`}
           {data?.target_date && ` For ${formatLongDate(data.target_date)}.`}
+          {area &&
+            granularity === 'neighborhood' &&
+            ' Crime-type ranges for neighborhoods are comparatively wide and experimental.'}
         </p>
       </div>
 
