@@ -29,9 +29,9 @@ Built by **Madhavan Balaji** ([portfolio](https://madhavanbalaji.com) ·
 ## What it does
 
 - **Forecasts**: forecasts of reported complaint counts per day for the week ahead, per
-  neighborhood, precinct and council district, in total and for 12 crime types. Forecasts by
-  crime type have an 80% daily likely range; the page's daily totals show a range measured by
-  replaying past forecasts.
+  neighborhood, precinct and council district, in total and for 12 crime types. Daily
+  ranges target 80% coverage in historical evaluation. Coverage has not yet been established for
+  every longer horizon displayed: forecasts can reach 150 days past the data.
 - **Your area**: an address's neighborhood and precinct, its crime per resident against the
   city, history and forecast.
 - **Analytics, Shootings, Subway**: when crime happens, arrests against complaints,
@@ -188,7 +188,11 @@ Four different things, not to be confused:
 The held-out evaluation compares the model with two baselines on the same data: forecasts made
 each week over those eight weeks, for every later day, none of it seen in training. WAPE is
 total absolute error as a share of actual complaints (lower is better); coverage is how often
-the actual count fell inside the 80% range.
+the actual count fell inside the 80% range. The farthest day scored is 49 days ahead, while the
+site shows days further out. It covers the direct crime-type model, including its own area totals.
+The daily totals on the overview and forecast pages come from a separate recursive model (each
+forecast day feeds the next). Their ranges are set from one 60-day replay, and their coverage has
+not been measured on separate data.
 
 | Every crime type | Seasonal naïve | Poisson regression | **LightGBM (live)** | LightGBM 80% coverage |
 |---|---|---|---|---|
@@ -196,7 +200,7 @@ the actual count fell inside the 80% range.
 | Council districts | 39.5% | 39.6% | **37.4%** | 84% |
 | Neighborhoods | 68.5% | 79.7% | **64.9%** | 92% |
 
-LightGBM has the lowest error in every area type, series and horizon (1–7, 8–28, 29+ days),
+LightGBM has the lowest error in every area type, series and horizon (1–7, 8–28, 29–49 days),
 but by modest margins over the seasonal naïve baseline: 4–6% across crime types, 1–7% on
 daily totals (about 1% for council districts). For daily totals its range covers 77–83%,
 close to the 80% target. Run of data through Sep 30, 2026; the

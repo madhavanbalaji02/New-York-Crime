@@ -11,6 +11,7 @@ import type { SelectedArea } from '../components/CrimeMap'
 import { CrimeTypeTable } from '../components/CrimeTypeTable'
 import { ForecastStrip } from '../components/ForecastStrip'
 import { forecastDays, nyToday } from '../forecast'
+import { horizonText } from '../horizon'
 import { formatFullDate, formatShortDate, formatWeekday } from '../format'
 import { useApi } from '../useApi'
 
@@ -160,9 +161,15 @@ export function ForecastPage() {
         )}
       </div>
       <p className="card-note forecast-help">
-        Forecasts by crime type include an 80% daily likely range. Daily totals show one only where
-        it has been measured by replaying past forecasts. Daily ranges cannot be added to create a
-        weekly range.
+        {lastUpdated && forecast.length > 0 && (
+          <>
+            The days shown are {horizonText(lastUpdated, forecast)} ({formatFullDate(lastUpdated)}
+            ).{' '}
+          </>
+        )}
+        Daily ranges target 80% coverage in historical evaluation. Coverage has not yet been
+        established for every longer horizon currently displayed. Daily ranges cannot be added to
+        create a weekly range.
       </p>
 
       <div className="grid-2">

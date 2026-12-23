@@ -14,6 +14,7 @@ import { PlaceSearch } from '../components/PlaceSearch'
 import { StatusMessage } from '../components/StatusMessage'
 import { suggestedQuestions } from '../chat/examples'
 import { forecastDays, nyToday } from '../forecast'
+import { horizonText } from '../horizon'
 import {
   formatCount,
   formatFullDate,
@@ -478,7 +479,7 @@ function NextSevenDays({
       id="next-seven-days"
       eyebrow="Forecast"
       title="The next seven days."
-      intro="Forecast reported complaint volume, with the range that contained held-out outcomes about four days in five."
+      intro="Forecast reported complaint volume. Daily ranges target 80% coverage in historical evaluation. Coverage has not yet been established for every longer horizon currently displayed."
     >
       <div className="card">
         {!t ? (
@@ -502,6 +503,12 @@ function NextSevenDays({
                   {formatShortDate(days[0].date)} to {formatFullDate(days[days.length - 1].date)}
                 </dd>
               </div>
+              {t.last_actual_date && (
+                <div>
+                  <dt>Forecast horizon</dt>
+                  <dd>{horizonText(t.last_actual_date, days)}</dd>
+                </div>
+              )}
             </dl>
             <Suspense fallback={<div className="skeleton skeleton-chart" aria-hidden="true" />}>
               <ForecastWeekChart trend={t} days={days} />

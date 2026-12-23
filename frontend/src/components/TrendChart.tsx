@@ -82,7 +82,7 @@ function makeTooltip(lastActual: string | null) {
             <strong>
               {formatCount(range[0])}–{formatCount(range[1])}
             </strong>
-            <span>Likely range (80%)</span>
+            <span>Likely range (80% target)</span>
           </div>
         )}
       </div>
@@ -145,7 +145,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
           {miss &&
             ` Average daily miss over this range: ${formatPredicted(miss.crimes)} complaints (${miss.percent.toFixed(1)}%).`}
           {range &&
-            ` The shaded band is the likely range: replaying this forecast from ${formatShortDate(range.origin_date)} over ${range.horizon_days} days the model never saw, ${Math.round(range.coverage * 100)}% of real days landed inside it.`}
+            ` The shaded band is the likely range. It targets 80% coverage: its width was set from one ${range.horizon_days}-day replay of this forecast from ${formatShortDate(range.origin_date)}, and it has not been checked on separate days or longer horizons.`}
         </p>
       </div>
 
@@ -169,7 +169,7 @@ export function TrendChart({ data, loading, error, scopeLabel, today }: Props) {
             {range && (
               <span className="legend-item">
                 <span className="band-key" />
-                Likely range (80%)
+                Likely range (80% target)
               </span>
             )}
           </div>

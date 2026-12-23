@@ -12,7 +12,7 @@ export const FORECAST_DAYS_SHOWN = 7
 export interface ForecastDay {
   date: string
   count: number
-  // 80% likely range, when the pipeline has measured one.
+  // Likely range (80% target), when the pipeline has measured one.
   low: number | null
   high: number | null
   // The latest real day on the same weekday, for comparison. NYPD data is

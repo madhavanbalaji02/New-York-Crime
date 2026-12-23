@@ -61,7 +61,7 @@ const FLOW: Stage[] = [
     nodes: [
       {
         title: 'Forecast models',
-        text: 'Machine-learning models learn from past patterns to forecast how many complaints will be reported in each area in the coming days, in total and by crime type, with a likely range measured on days the models never saw.',
+        text: 'Machine-learning models learn from past patterns to forecast how many complaints will be reported in each area in the coming days, in total and by crime type, with a daily likely range that targets 80% coverage.',
         tags: ['LightGBM', 'MLflow'],
         live: 'forecast',
       },

@@ -243,7 +243,7 @@ test('forecasts are described as reported complaints', () => {
   }
   assert.match(
     read('src/pages/OverviewPage.tsx'),
-    /Forecast reported complaint volume, with the range that contained held-out outcomes about four days in five\./,
+    /Daily ranges target 80% coverage in historical evaluation\. Coverage has not yet been established for every longer horizon currently displayed\./,
   )
 })
 

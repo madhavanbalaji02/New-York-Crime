@@ -48,11 +48,11 @@ export const ROUTES = [
     path: '/forecasts',
     title: 'NYC Crime Forecasts with Uncertainty | NYC Crime',
     description:
-      'Daily forecasts of reported-complaint volume for every NYC neighborhood, precinct and council district, with 80% likely ranges, the data cutoff and evaluation against baselines.',
+      'Daily forecasts of reported-complaint volume for every NYC neighborhood, precinct and council district, with daily ranges that target 80% coverage, the data cutoff and evaluation against baselines.',
     eyebrow: 'Forecasts',
     h1: 'Forecasts of reported complaint counts, area by area.',
     intro:
-      'Forecasts of reported complaint counts for the coming days in every neighborhood, precinct and council district, with the range that contained held-out outcomes about four days in five.',
+      'Forecasts of reported complaint counts for the coming days in every neighborhood, precinct and council district. Daily ranges target 80% coverage in historical evaluation. Coverage has not yet been established for every longer horizon currently displayed.',
     crumb: 'Forecasts',
     dataset: true,
   },

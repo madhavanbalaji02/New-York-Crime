@@ -6,7 +6,7 @@ setting up and loading the stack, tests, the API and the data sources.
 ## What it does
 
 - **Forecast** (`/`): predicted daily crime counts per neighborhood, precinct or council
-  district, in total and by crime type, with an 80% likely range, on a map (counts or crimes
+  district, in total and by crime type, with a daily range that targets 80% coverage, on a map (counts or crimes
   per 100,000 residents) and in trend charts. An *Unusual increases* card lists precinct and
   crime pairs far above their usual level for the season (Poisson test against the same 90
   days in the three years before). A *Latest NYPD weekly numbers* card shows the newest

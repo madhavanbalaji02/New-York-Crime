@@ -45,13 +45,13 @@ const MODELS: EvaluationModel[] = ['seasonal_naive', 'poisson_glm', 'lightgbm']
 const HORIZONS: { key: Exclude<EvaluationHorizon, 'all'>; label: string }[] = [
   { key: '1-7', label: '1–7 days' },
   { key: '8-28', label: '8–28 days' },
-  { key: '29+', label: '29+ days' },
+  { key: '29+', label: '29–49 days' },
 ]
 
 const DECISIONS: [string, string][] = [
   [
-    'Forecast directly at every distance, not one day at a time',
-    'NYPD publishes quarterly, so the newest real day is one to four months behind today. Predicting tomorrow, then the day after from that, compounds errors over a hundred steps for 17 crime series in 390 areas. One model per area type instead predicts any day up to 150 days out, with the distance as a feature, so it learns how much recent history still matters.',
+    'Forecast crime types directly at every distance',
+    'NYPD publishes quarterly, so the newest real day is one to four months behind today. Predicting tomorrow, then the day after from that, compounds errors over a hundred steps for 17 crime series in 390 areas. The crime-type forecasts instead use one direct model per area type, which predicts any day up to 150 days out with the distance as a feature. The daily totals on the overview and forecast pages, citywide included, still come from a separate model that does go one day at a time, feeding each forecast into the next; citywide is the sum of its area forecasts.',
   ],
   [
     'Measure against baselines, and publish the result',
@@ -301,8 +301,9 @@ function Evaluation({
     <div className="card-head">
       <h2>Model evaluation</h2>
       <p className="card-sub">
-        The live forecast against two simpler models, all scored on the same eight weeks of held-out
-        data that no model trained on.
+        The live crime-type model against two simpler models, all scored on the same eight weeks of
+        held-out data that no model trained on, up to 49 days ahead. The pages show forecasts
+        further out than that, and their daily totals come from a different model not scored here.
       </p>
     </div>
   )
@@ -345,7 +346,7 @@ function Evaluation({
           onChange={setScope}
           options={[
             { value: 'all', label: 'Every crime type' },
-            { value: 'total', label: 'Daily total' },
+            { value: 'total', label: 'Daily total (this model)' },
           ]}
         />
       </div>

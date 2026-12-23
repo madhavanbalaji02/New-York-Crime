@@ -65,7 +65,7 @@ function WeekTooltip({ active, payload, label }: TooltipContentProps) {
           <strong>
             {formatCount(row.range[0])}–{formatCount(row.range[1])}
           </strong>
-          <span>likely range (80%)</span>
+          <span>likely range (80% target)</span>
         </div>
       )}
     </div>
@@ -88,7 +88,7 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
         </span>
         <span className="legend-item">
           <span className="band-key" />
-          Likely range (80%)
+          Likely range (80% target)
         </span>
       </div>
       <div className="chart-box" role="img" aria-label={chartSummary(rows, lastObserved)}>
@@ -170,7 +170,7 @@ export function ForecastWeekChart({ trend, days }: { trend: Trend; days: Forecas
                   Complaints
                 </th>
                 <th scope="col" className="num">
-                  Likely range (80%)
+                  Likely range (80% target)
                 </th>
               </tr>
             </thead>

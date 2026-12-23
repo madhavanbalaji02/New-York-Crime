@@ -289,9 +289,10 @@ export function ChatPage() {
             </div>
             <p className="page-header-note forecast-help">
               For the most precise forecast answer, specify one area, one crime type and exact dates. Here,
-              per-crime forecasts for a precinct, council district or neighborhood include an 80% daily likely
-              range; total-complaint, borough and citywide forecasts are point estimates only. Daily ranges
-              cannot be added to create a weekly range.
+              per-crime forecasts for a precinct, council district or neighborhood include a daily likely
+              range that targets 80% coverage, not yet established for every longer horizon;
+              total-complaint, borough and citywide forecasts are point estimates only. Daily ranges cannot
+              be added to create a weekly range.
             </p>
           </PageHeader>
         )}
