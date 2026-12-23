@@ -34,6 +34,10 @@ report: [original/REPORT.md](original/REPORT.md).
 | **Scoring rerun** | The original `analyze.py`, run again on the original raw forecasts | Done on December 23, 2026: all eight result files came out byte-identical |
 | **Independent rerun** | New downloads, newly fitted models, the same conclusions | **Not done.** The commands are below |
 
+**This is not a fully reproducible experiment.** The method can be repeated from this repository, but
+the exact numbers cannot: the complaint table the models were fitted on is not published here, and
+we know of no public archive of past NYPD releases to rebuild it from. See [What is not here](#what-is-not-here).
+
 ## Verify the archive (seconds, no data or model)
 
 ```bash
@@ -104,15 +108,33 @@ job and was replaced by `run_all_v2.sh`.
 | `original/` | The original files, byte for byte |
 | `data/citywide_daily.csv` | Citywide forecast, range and actual count for each cutoff and day |
 | `data/sums_by_cutoff.csv` | What the original scoring added up per forecast, horizon range and cutoff |
-| `tools/` | `verify.py`; `extract.py`, which made `data/` from the raw forecasts; the original download script |
+| `tools/` | `verify.py`; `extract.py`, which made `data/` from the raw forecasts; the original download script; `exploratory/`, portable copies of three helper scripts |
 | `environment/` | Package versions installed when it ran |
 
 ### What is not here
 
-`RESULTS.sha256` also lists six files left out of the repository: `per_origin_vintage.csv` and
-`per_origin_final.csv` (2.8 MB, replaced by `sums_by_cutoff.csv`), three exploratory scripts with
-personal folder paths (`diag.py`, `lag.py`, `sens.py`), and a compiled Python file. The raw forecasts
-(260 MB) and the complaint table (45 MB) are not here either; a rerun recreates them.
+| Left out | Why | Does it prevent a rerun? |
+|---|---|---|
+| Complaint table, `counts.parquet` (45 MB) | Size | **It prevents an exact one.** A new download gives a similar table, not the same one. Its hash is in `original/evidence/input.sha256` |
+| Raw forecasts (260 MB) | Size | No, a rerun writes new ones. Without the originals, `extract.py` and `analyze.py` cannot be repeated on the archived run |
+| `per_origin_vintage.csv`, `per_origin_final.csv` (2.8 MB) | Size; `sums_by_cutoff.csv` covers the published figures | No, `analyze.py` writes new ones |
+| `diag.py`, `lag.py`, `sens.py` | Contained folder paths from the author's computer | No. No other script uses them, and portable copies are in `tools/exploratory/` |
+| `common.cpython-312.pyc` | Compiled copy of `common.py` | No |
+
+`RESULTS.sha256` still lists the files in the last three rows; `verify.py` expects them to be missing.
+
+### Exploratory scripts
+
+`tools/exploratory/` holds copies of `diag.py`, `lag.py` and `sens.py` in which only the folder paths
+were changed. They are **not** the hashed originals. On December 23, 2026 each copy printed exactly
+what its original printed, on the original data. They print breakdowns used while writing the report
+and decide no result. After a rerun, from `original/code`:
+
+```bash
+$AP ../../tools/exploratory/diag.py $WORK/results
+$AP ../../tools/exploratory/sens.py $WORK/results
+$AP ../../tools/exploratory/lag.py                   # reads $WORK/counts.parquet
+```
 
 ## Rerun the whole experiment
 
@@ -139,7 +161,7 @@ bash run_all_v2.sh                                   # fits the models at every 
 $AP analyze.py vintage $WORK/results && $AP analyze.py final $WORK/results
 ```
 
-**Expect small differences.** NYPD revises past records, so a later download will not match the
+**Expect different numbers.** NYPD revises past records, so a later download will not match the
 input hash, and the numbers will move. The original run used the releases of April 28, 2026 (through
 2025) and November 5, 2026 (2026 to date). After the next release, the 2026 file is a different one.
 
@@ -149,6 +171,8 @@ input hash, and the numbers will move. The original run used the releases of Apr
   approximate.
 - **The specification was fixed privately**, not with a public registry. The timestamps and hashes
   support the order of events but cannot prove it to an outsider.
+- **The exact input is not public**, so nobody outside the project can recompute the forecasts
+  bit for bit.
 - **Past cutoffs are close to what was published, not exact.** Later corrections to a record
   cannot be undone.
 - **Part of the small long-range bias is two errors cancelling:** late reporting pulls forecasts

@@ -1,3 +1,4 @@
-# The project's Python rules for tools/ and tests/. original/ is archived byte for byte.
+# The project's Python rules for tools/ and tests/. original/ is archived byte for byte and
+# tools/exploratory/ differs from its originals only in paths, so neither is reformatted.
 extend = "../../airflow/pyproject.toml"
-extend-exclude = ["original"]
+extend-exclude = ["original", "tools/exploratory"]
