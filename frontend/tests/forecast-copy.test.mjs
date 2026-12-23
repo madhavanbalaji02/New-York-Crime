@@ -59,6 +59,8 @@ test('the case study says which forecasts are direct and which are recursive', (
   )
   assert.match(page('CaseStudyPage.tsx'), /id="horizon-evaluation"/)
   assert.match(page('CaseStudyPage.tsx'), /backtest on December 23, 2026/)
+  assert.match(page('CaseStudyPage.tsx'), /LINKS\.horizonBacktest/)
+  assert.match(page('CaseStudyPage.tsx'), /has not been rerun independently/)
   assert.match(page('CaseStudyPage.tsx'), /feeding each forecast into the next/)
 })
 

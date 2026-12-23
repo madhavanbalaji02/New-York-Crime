@@ -110,6 +110,13 @@ jobs:
       - run: uv run pytest -q
         env:
           NYC_TEST_SPARK_JARS: /tmp/jars/iceberg.jar,/tmp/jars/sqlite.jar
+      # The published forecast backtest: archived files, hashes and figures, and its original
+      # scripts on synthetic data with a stand-in model (nothing is trained or downloaded).
+      - name: Forecast backtest is verifiable
+        run: |
+          uv run ruff check ../research/forecast-horizon-2026-12-23
+          uv run python ../research/forecast-horizon-2026-12-23/tools/verify.py
+          uv run pytest -q -W ignore::DeprecationWarning ../research/forecast-horizon-2026-12-23/tests
       - name: Audit dependencies
         run: |
           uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/req.txt

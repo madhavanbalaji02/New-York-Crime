@@ -1,0 +1,213 @@
+{
+  "title": "Extended-horizon evaluation of the daily forecasts",
+  "run_date": "2026-12-23",
+  "code_commit": "ad1b2dd4f4b37107086a9b552c2dc103436d6f63",
+  "sha256": {
+    "SPEC.md": "6b0c23120f1635d07c7ab1fa15eee55dc003d3d53f71288b5ca05ed035c4a20f",
+    "LOCK.sha256": "f0ecdd305c1a1573b35af43ce08063c94f1076e26844c811a23d421b81398af7"
+  },
+  "cutoffs": [
+    "2022-06-30",
+    "2022-09-30",
+    "2022-12-31",
+    "2023-03-31",
+    "2023-06-30",
+    "2023-09-30",
+    "2023-12-31",
+    "2024-03-31",
+    "2024-06-30",
+    "2024-09-30",
+    "2024-12-31",
+    "2025-03-31",
+    "2025-06-30",
+    "2025-09-30",
+    "2025-12-31",
+    "2026-03-31"
+  ],
+  "max_horizon_days": 150,
+  "horizon_ranges_days": {
+    "1-7": [
+      1,
+      7
+    ],
+    "8-28": [
+      8,
+      28
+    ],
+    "29-56": [
+      29,
+      56
+    ],
+    "57-70": [
+      57,
+      70
+    ],
+    "71-84": [
+      71,
+      84
+    ],
+    "85-91": [
+      85,
+      91
+    ],
+    "85-100": [
+      85,
+      100
+    ],
+    "101-120": [
+      101,
+      120
+    ],
+    "121-150": [
+      121,
+      150
+    ]
+  },
+  "areas": {
+    "precinct": 78,
+    "council_district": 51,
+    "neighborhood": 262,
+    "borough": 5,
+    "citywide": 1
+  },
+  "series": {
+    "crime_types_and_groups": [
+      "Petit Larceny",
+      "Harassment",
+      "Misdemeanor Assault",
+      "Grand Larceny",
+      "Criminal Mischief",
+      "Felony Assault",
+      "Dangerous Drugs",
+      "Robbery",
+      "Burglary",
+      "Motor Vehicle Theft",
+      "Public Order Offenses",
+      "Dangerous Weapons",
+      "violent_count",
+      "property_count",
+      "drug_count",
+      "weapon_count"
+    ],
+    "daily_total": "total_count"
+  },
+  "publication_lag": {
+    "primary": "vintage: a complaint exists at a cutoff only if its report date is on or before the cutoff",
+    "outcomes": "the release of September 30, 2026; every target is at least 30 days older",
+    "sensitivity_S1": "final data instead of the vintage",
+    "sensitivity_S2": "without the first four cutoffs"
+  },
+  "models": {
+    "direct": {
+      "used_for": [
+        "crime types by area",
+        "area totals in the crime-type table"
+      ],
+      "objectives": [
+        "poisson",
+        "quantile 0.1",
+        "quantile 0.9"
+      ],
+      "history_days": 1215,
+      "training_targets_end_days_before_cutoff": 56,
+      "seed": 42,
+      "lightgbm": {
+        "n_estimators": 400,
+        "learning_rate": 0.05,
+        "num_leaves": 63,
+        "min_child_samples": 50,
+        "subsample": 0.8,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.9,
+        "random_state": 42
+      },
+      "features": [
+        "area",
+        "series",
+        "horizon",
+        "dow",
+        "month",
+        "is_weekend",
+        "is_holiday",
+        "mean_7",
+        "mean_28",
+        "mean_91",
+        "mean_364",
+        "same_dow_mean_4w",
+        "yoy_count",
+        "yoy_mean_7"
+      ]
+    },
+    "recursive": {
+      "used_for": [
+        "area daily totals",
+        "citywide and borough totals (summed neighborhoods)"
+      ],
+      "objectives": [
+        "poisson"
+      ],
+      "history_from": "2006-01-01",
+      "training_targets_end_days_before_cutoff": 60,
+      "seed": 42,
+      "lightgbm": {
+        "n_estimators": 300,
+        "learning_rate": 0.05,
+        "num_leaves": 31,
+        "random_state": 42
+      },
+      "features": [
+        "day_of_week",
+        "is_weekend",
+        "month",
+        "year",
+        "is_holiday",
+        "lag_1",
+        "lag_7",
+        "lag_14",
+        "lag_364",
+        "rolling_mean_7",
+        "rolling_mean_28",
+        "rolling_mean_364",
+        "geography_id"
+      ],
+      "range": "10th and 90th percentiles of the errors of one 60-day replay before the cutoff: ratios for the city, (actual - forecast) / sqrt(forecast) pooled over areas"
+    }
+  },
+  "baselines": {
+    "naive": "mean of the same weekday in the last 4 weeks",
+    "hist": "364-day average",
+    "glm": "Poisson regression (gold_ml/evaluation.py, fit_glm)"
+  },
+  "intended_coverage": 0.8,
+  "bootstrap": {
+    "unit": "cutoff",
+    "resamples": 2000,
+    "seed": 20261223,
+    "method": "percentile",
+    "level": 0.95
+  },
+  "input": {
+    "complaints": {
+      "2006-2025": "NYC Open Data qgea-i56i, updated 2026-04-28",
+      "2026": "NYC Open Data 5uac-w243, updated 2026-11-05"
+    },
+    "rows": 10498545,
+    "duplicates_dropped": 1106,
+    "rows_kept": 10476214,
+    "boundaries": {
+      "precinct": {
+        "dataset": "y76i-bdw7",
+        "sha256": "9fb0a9355e05b6274552f7f985971a60b93ecb8714ec2302a24ce155d15460ff"
+      },
+      "council_district": {
+        "dataset": "872g-cjhh",
+        "sha256": "76566ca86c4b669b92bbeb9e11a79688e7c9a0b6cb36a9b9f51666596d2154e5"
+      },
+      "neighborhood": {
+        "dataset": "9nt8-h7nd",
+        "sha256": "6d8f5ee8654ad1ffd6ea3975d50287102b2e98375c641bcd9dc23705a82edfc8"
+      }
+    },
+    "counts_parquet_sha256": "0f5b25de66c865f7730eb060a3f6b754ad7476c6ea4c4b8e3ac0886c5c7e27a6"
+  }
+}
