@@ -199,6 +199,8 @@ quarter-end cutoffs. At 85–91 days past the cutoff, the citywide 80% range hel
 (95% interval 57–79%), and it fell short at shorter distances too, so the site no longer shows it.
 Ranges for area totals held 76–81%, and crime-type ranges 84–86% (92% for neighborhoods, wider
 than intended). Method and results: [case study](https://nyccrime.fyi/case-study#horizon-evaluation).
+Original specification, code, frozen results and a check that recalculates these figures:
+[research/forecast-horizon-2026-12-23](research/forecast-horizon-2026-12-23/README.md).
 
 | Every crime type | Seasonal naïve | Poisson regression | **LightGBM (live)** | LightGBM 80% coverage |
 |---|---|---|---|---|
@@ -255,6 +257,7 @@ cd backend  && uv run ruff check . && uv run black --check . && uv run pytest -q
 cd rag      && uv run ruff check src tests loadtest && uv run pytest -q
 cd rag      && uv run python -m nyc_crime_rag.evals.offline        # 243 deterministic cases
 cd frontend && npm run lint && npm test && npm run build
+cd airflow  && uv run python ../research/forecast-horizon-2026-12-23/tools/verify.py   # published backtest figures
 ```
 
 GitHub Actions runs all of these on every pull request. It also validates the Compose files,
