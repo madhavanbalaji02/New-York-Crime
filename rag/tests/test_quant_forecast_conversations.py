@@ -24,6 +24,7 @@ import datetime as dt
 import json
 import logging
 import math
+import re
 
 import pytest
 from test_forecast_conversation import Chat
@@ -108,10 +109,12 @@ class QuantChat(Chat):
         self.evals = "full"    # full | empty | small | error
         self.ledger_reads = 0
         self.gate: asyncio.Event | None = None  # set: the forecast query waits on it
+        self.query_waiting = asyncio.Event()    # the forecast query began and waits on the gate
 
         async def by_type(area_, types, start, end):
             self.queries.append(("by_type", area_ and area_["name"], tuple(types), start, end))
             if self.gate is not None:
+                self.query_waiting.set()
                 await self.gate.wait()
             cols = ["date", "crime_type", "predicted", "low", "high", "predicted_exact",
                     "issued_cutoff"]
@@ -462,8 +465,8 @@ async def test_16b_closest_slice_is_named_not_substituted():
 
 @pytest.mark.parametrize("ledger,expect", [
     ("missing_fields", "Code commit: not recorded"),
-    ("empty", "no ledger row matches the forecasts shown"),
-    ("error", "the forecast ledger could not be read"),
+    ("empty", "no exact ledger record matches the forecasts shown"),
+    ("error", "Model lineage is temporarily unavailable."),
 ])
 async def test_17_missing_lineage_is_not_recorded(chat, ledger, expect):
     chat.ledger = ledger
@@ -472,6 +475,49 @@ async def test_17_missing_lineage_is_not_recorded(chat, ledger, expect):
     if ledger != "missing_fields":
         assert "Model name: studio" not in out["answer"]
         assert out["parts"]["lineage"] == "not_recorded"
+
+
+UNAVAILABLE, NO_MATCH = "temporarily unavailable", "no exact ledger record matches"
+
+
+async def test_17c_exact_lineage_is_shown_in_full(chat):
+    out = await chat.say(COMPOUND, ROBBERY_75)
+    text = out["answer"]
+    assert out["parts"]["lineage"] == "recorded"
+    for shown in ("Model name: studio_precinct_lightgbm", "Model version: 7",
+                  "Forecast issued at: 2026-12-17T23:05:00+00:00",
+                  "Training-data cutoff: 2026-09-30", f"Code commit: {COMMIT}"):
+        assert shown in text, shown
+    assert re.search(r"horizon: \d+", text, re.IGNORECASE)
+    assert UNAVAILABLE not in text and NO_MATCH not in text
+
+
+async def test_17d_no_match_and_a_failed_read_are_told_apart(chat):
+    chat.ledger = "empty"
+    text = (await chat.say(COMPOUND, ROBBERY_75))["answer"]
+    assert NO_MATCH in text and UNAVAILABLE not in text and "could not be read" not in text
+    chat.ledger = "error"
+    text = (await chat.say(COMPOUND, ROBBERY_75, thread="t-2"))["answer"]
+    assert UNAVAILABLE in text and NO_MATCH not in text and "Model name" not in text
+
+
+async def test_17e_a_failed_read_shows_nothing_internal(chat, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("SELECT secret_col FROM forecast_issued; "
+                           "connection to 10.1.2.3 port 5432 failed: password=hunter2")
+    monkeypatch.setattr(agent.forecast, "lineage", broken)
+    out = await chat.say(COMPOUND, ROBBERY_75)
+    seen = json.dumps([out["answer"], out["parts"], out["lineage"], chat.events], default=str)
+    assert UNAVAILABLE in out["answer"]
+    for leak in ("secret_col", "forecast_issued", "10.1.2.3", "5432", "hunter2", "RuntimeError"):
+        assert leak not in seen, leak
+
+
+def test_17f_a_summed_forecast_is_not_a_failed_read():
+    """Borough, citywide and total forecasts: the ledger is not read, so nothing failed."""
+    lin = quant.lineage_summary([{"date": "2026-12-19"}], [{}], None, None, "summed")
+    text = "\n".join(quant.lineage_lines(lin))
+    assert "not recorded per row" in text and UNAVAILABLE not in text
 
 
 async def test_17b_lineage_never_matches_a_different_issued_value():
@@ -586,14 +632,20 @@ async def test_23_cancellation_commits_nothing(chat):
     chat.plans.append({"standalone_question": COMPOUND, **ROBBERY_75})
     task = asyncio.create_task(chat.graph.ainvoke(
         {"message": COMPOUND}, {"configurable": {"thread_id": "t-1"}}))
-    for _ in range(200):
-        await asyncio.sleep(0)
-        if len(chat.queries) > 1:
-            break
-    assert len(chat.queries) == 2  # the turn is inside the forecast query
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        # A graph step runs on a worker thread, so the wait is on the clock, not on a number of
+        # event-loop steps.
+        try:
+            await asyncio.wait_for(chat.query_waiting.wait(), 5)
+        except TimeoutError:
+            pytest.fail("the turn did not start its forecast query within 5 seconds")
+        assert len(chat.queries) == 2  # the turn is inside the forecast query
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     chat.gate = None
     assert await chat.committed() == prior
 

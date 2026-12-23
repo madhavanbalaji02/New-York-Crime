@@ -28,6 +28,7 @@ from test_explicit_forecast import (
     COMPOUND,
     FALLBACK,
     MAIN,
+    SIMPLE,
     TODAY,
     provider_error,
     real_models,
@@ -302,3 +303,40 @@ async def test_a_committed_turn_is_stored(chat, monkeypatch):
         assert after["chat_threads"] != before["chat_threads"]
         state = (await chat.graph.aget_state({"configurable": {"thread_id": ANSWERED}})).values
         assert len(state["turns"]) == 2
+
+
+TOTAL_TURNS = [
+    (f"{SIMPLE} Calculate the seven-day total and daily mean.", None),
+    ("What is the total?", None),
+    # the planner drops the crime type; it is restored, then the turn fails
+    ("Forecast robbery for the 75th Precinct next week with the seven-day total",
+     {"standalone_question": "q", "intent": "forecast", "places": ["75th Precinct"]}),
+]
+
+
+@pytest.mark.parametrize("ending", ["query_fails", "cancelled"])
+@pytest.mark.parametrize("message,plan", TOTAL_TURNS)
+@pytest.mark.asyncio
+async def test_a_failed_or_cancelled_total_turn_changes_no_persisted_row(
+        chat, monkeypatch, message, plan, ending):
+    async with live_service(chat, monkeypatch) as pool:
+        before = await committed_baseline(chat, monkeypatch, pool)
+        real_models(monkeypatch, {}, plan=plan)
+        started = asyncio.Event()
+
+        async def query(_area, types, *_a):
+            assert tuple(types) == ("Robbery",)
+            started.set()
+            if ending == "query_fails":
+                raise RuntimeError("the forecast table is unavailable")
+            await asyncio.Event().wait()
+        monkeypatch.setattr(agent.forecast, "crime_type_forecast", query)
+        task = asyncio.create_task(run(message, ANSWERED))
+        await asyncio.wait_for(started.wait(), 10)
+        if ending == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert (await task)[-1]["data"]["outcome"] not in COMMITTED
+        assert await snapshot(pool) == before
