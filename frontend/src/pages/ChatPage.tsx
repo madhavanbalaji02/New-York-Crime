@@ -55,7 +55,9 @@ export function ChatPage() {
   const location = useLocation()
   const navigate = useNavigate()
   const draft = (location.state as { draft?: unknown } | null)?.draft
-  const [input, setInput] = useState(() => (typeof draft === 'string' ? draft.slice(0, MAX_CHARS) : ''))
+  const [input, setInput] = useState(() =>
+    typeof draft === 'string' ? draft.slice(0, MAX_CHARS) : '',
+  )
   useEffect(() => {
     if (draft !== undefined) navigate('.', { replace: true, state: null })
   }, [draft, navigate])
@@ -196,7 +198,10 @@ export function ChatPage() {
   const openChat = (id: string, next: ChatMessage[]) => {
     if (abortRef.current) {
       abortRef.current.abort()
-      saveChat(chatId, messages.map((m) => (m.pending ? { ...m, pending: false, stopped: true } : m)))
+      saveChat(
+        chatId,
+        messages.map((m) => (m.pending ? { ...m, pending: false, stopped: true } : m)),
+      )
     }
     setCurrentChatId(id)
     setChatId(id)
@@ -266,8 +271,16 @@ export function ChatPage() {
             aria-expanded={drawerOpen}
             onClick={() => setDrawerOpen(true)}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" aria-hidden="true">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
               <path d="M4 6h16M4 12h16M4 18h16" />
             </svg>
             Chats
@@ -277,30 +290,36 @@ export function ChatPage() {
         {empty && (
           <PageHeader eyebrow={META.eyebrow} title={META.h1}>
             <p>
-              Ask about reported crime in New York City since <strong>2006</strong>, or about the forecasts of
-              reported complaint counts. Each answer shows the data and query behind it.
+              Ask about reported crime in New York City since <strong>2006</strong>, or about the
+              forecasts of reported complaint counts. Each answer shows the data and query behind
+              it.
             </p>
             <div className="chat-examples">
               {suggestedQuestions(nyToday()).map((q) => (
-                <button key={q} type="button" className="chip chip-quiet" onClick={() => void send(q)}>
+                <button
+                  key={q}
+                  type="button"
+                  className="chip chip-quiet"
+                  onClick={() => void send(q)}
+                >
                   {q}
                 </button>
               ))}
             </div>
             <p className="page-header-note forecast-help">
-              For the most precise forecast answer, specify one area, one crime type and exact dates. Here,
-              per-crime forecasts for a precinct, council district or neighborhood include a daily likely
-              range that targets 80% coverage (comparatively wide and experimental for neighborhoods);
-              total-complaint, borough and citywide forecasts are point estimates only. Daily ranges cannot
-              be added to create a weekly range.
+              For the most precise forecast answer, specify one area, one crime type and exact
+              dates. Here, per-crime forecasts for a precinct, council district or neighborhood
+              include a daily likely range that targets 80% coverage (comparatively wide and
+              experimental for neighborhoods); total-complaint, borough and citywide forecasts are
+              point estimates only. Daily ranges cannot be added to create a weekly range.
             </p>
           </PageHeader>
         )}
 
         {quotaNotice && (
           <p className="chat-notice" role="status">
-            {quotaNotice} Questions already answered today, like the examples, still answer instantly, and
-            every dashboard works as usual.
+            {quotaNotice} Questions already answered today, like the examples, still answer
+            instantly, and every dashboard works as usual.
           </p>
         )}
 
@@ -356,7 +375,8 @@ export function ChatPage() {
               {input.length}/{MAX_CHARS} ·{' '}
             </span>
           )}
-          AI can be wrong, please check the data and query. Questions are logged, so skip personal info.
+          AI can be wrong, please check the data and query. Questions are logged, so skip personal
+          info.
         </p>
       </div>
 
