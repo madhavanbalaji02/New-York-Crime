@@ -69,9 +69,16 @@ _CITYWIDE = re.compile(
     r"city|(the\s+)?whole\s+of\s+nyc|new\s+york\s+city|nyc|toda\s+la\s+ciudad|"
     r"toda\s+nueva\s+york|(la\s+)?ciudad\s+de\s+nueva\s+york|nueva\s+york)\b", re.IGNORECASE)
 _ALL_CRIMES = re.compile(
-    r"\b(all\s+(crimes?|complaints?|reported\s+crimes?)|total(\s+(crimes?|complaints?))?|"
+    r"\b(all\s+(reported\s+)?(crimes?|complaints?)|total(\s+(crimes?|complaints?))?|"
     r"overall|every\s+crime|any\s+crime|todos\s+los\s+delitos|total\s+de\s+delitos)\b",
     re.IGNORECASE)
+_NOT_ALL_CRIMES = re.compile(r"\b(?:not|instead\s+of|rather\s+than)\s+(?:for\s+)?"
+                             r"(?=(?:all|every|any)\b)[^,.;]*", re.IGNORECASE)
+# "excluding robbery", "not only the robberies": the words an exclusion covers.
+_EXCLUDES = re.compile(r"\b(?:except|excluding|exclude|excludes|other\s+than|besides|without|"
+                       r"not|excepto|salvo|sin)\b((?:\s+[\w-]+){1,4})", re.IGNORECASE)
+_COMPARES = re.compile(r"\b(compar\w*|versus|vs|than|against|relative\s+to|difference)\b",
+                       re.IGNORECASE)
 # Category words ("drugs" and "weapons" stay the crime types, as everywhere else).
 # Spanish crime type words the shared vocabulary lacks.
 _ES_TYPE_WORDS = {"drogas": "Dangerous Drugs", "armas": "Dangerous Weapons"}
@@ -351,6 +358,78 @@ def types_in(message: str) -> list[str]:
     return category_override(message, found)
 
 
+def names_all_crimes(message: str) -> bool:
+    """The words ask for all reported complaints: "all crimes" always; "total complaints"
+    unless a crime type is named ("total complaints of robbery" is robbery)."""
+    found = [m.group(0).lower() for m in _ALL_CRIMES.finditer(_NOT_ALL_CRIMES.sub(" ", message))]
+    if any(not f.startswith(("total", "overall")) for f in found):
+        return True
+    return any(f not in ("total", "overall") for f in found) and not types_in(message)
+
+
+def asks_all_crimes(message: str) -> bool:
+    """As names_all_crimes, or a bare "total"/"overall" with no crime type named. A bare word
+    never replaces a crime type the request already has (see `apply`): there it is a sum."""
+    return names_all_crimes(message) or (
+        bool(_ALL_CRIMES.search(_NOT_ALL_CRIMES.sub(" ", message))) and not types_in(message))
+
+
+def _lists_type_and_total(message: str) -> bool:
+    """"robbery and total", "total vs burglary": two series, not a sum of one."""
+    for m in _ALL_CRIMES.finditer(message):
+        before = re.search(r"([\w-]+)\s*(?:,|&|\+|/|\b(?:and|or|plus|vs\.?|versus|y|o)\b)\s*"
+                           r"(?:the\s+)?$", message[:m.start()], re.IGNORECASE)
+        after = re.match(r"\s*(?:,|&|\+|/|\b(?:and|or|plus|vs\.?|versus|y|o)\b)\s*(?:the\s+)?"
+                         r"([\w-]+)", message[m.end():], re.IGNORECASE)
+        if any(x and types_in(x.group(1)) for x in (before, after)):
+            return True
+    return False
+
+
+def named_types(message: str, places: list[str]) -> list[str]:
+    """Crime types and categories the message names, outside its place names."""
+    text = message
+    for place in places:
+        text = re.sub(re.escape(place), " ", text, flags=re.IGNORECASE)
+    found = list(resolve.crime_types_in_text(text))
+    # "violent crime", not any "property" ("near a property I own").
+    for m in re.finditer(r"\b(violent|property)\s+(?:crimes?|offen[sc]es?|complaints?)\b", text,
+                         re.IGNORECASE):
+        if m.group(1).capitalize() not in found:
+            found.append(m.group(1).capitalize())
+    return category_override(message, found)
+
+
+# A crime type and the rollup the same word can mean: either reading is the planner's choice.
+_SAME_WORD = ({"Dangerous Drugs", "Drug"}, {"Dangerous Weapons", "Weapons"})
+
+
+def keep_named_type(plan: dict, message: str, today: dt.date) -> tuple[dict, str | None]:
+    """A planned forecast with the crime type the user named: (plan, question to ask).
+
+    When the message names exactly one crime type and the planner left it out or changed it,
+    the user's type is restored. Several named types with none planned are asked about, never
+    guessed. Nothing is touched in a message that isn't a forecast request, or that names a
+    past period, compares, excludes a type, asks for all crimes or is a privacy request."""
+    if plan.get("intent") != "forecast" or plan.get("other_dataset") or \
+            not is_forecast_request(message) or names_past_period(message, today) or \
+            _COMPARES.search(message) or names_all_crimes(message) or \
+            _lists_type_and_total(message) or resolve.privacy_request(message) or \
+            any(types_in(m.group(1)) for m in _EXCLUDES.finditer(message)):
+        return plan, None
+    named = named_types(message, [p for p in plan.get("places") or [] if isinstance(p, str) and p])
+    planned = {t for name in plan.get("crime_types") or []
+               for t in resolve.crime_type(str(name)) or []}
+    if len(named) == 1:
+        if planned == set(named) or any(planned | set(named) == same for same in _SAME_WORD):
+            return plan, None
+        return {**plan, "crime_types": named}, None
+    if named and not planned:
+        return plan, (f"Which crime type should I forecast: {', '.join(named[:-1])} or "
+                      f"{named[-1]}? Each one is a separate forecast.")
+    return plan, None
+
+
 # "the drug category", "weapons rollup", "categoría de drogas": the rollup, not the crime type
 # ("drugs" alone and "dangerous drugs" stay the Dangerous Drugs crime type).
 _NAMED_CATEGORY = [
@@ -382,6 +461,7 @@ class Reply:
     """The slots a short reply names; None fields are left as they were."""
     crime_types: list[str] | None = None
     all_crimes: bool = False
+    bare_total: bool = False  # only the word "total": a sum when a crime type is already set
     places: list[dict] | None = None
     citywide: bool = False
     window: Window | None = None
@@ -411,15 +491,18 @@ async def read_reply(message: str, today: dt.date, lookup: Lookup) -> Reply | No
     reply = Reply(forecast_word=is_forecast_request(text), asks_method=bool(ML_WORDS.search(text)))
     if window:
         reply.window, reply.fields = window, ["period"]
-    if _ALL_CRIMES.search(text):
+    if _lists_type_and_total(text):
+        return None
+    if asks_all_crimes(text):
         reply.all_crimes, reply.crime_types = True, []
+        reply.bare_total = not names_all_crimes(text) and "overall" not in text.lower()
         reply.fields.append("crime_types")
-        text = _ALL_CRIMES.sub(" ", text)
     else:
         types = types_in(text)
         if types:
             reply.crime_types = types
             reply.fields.append("crime_types")
+    text = _ALL_CRIMES.sub(" ", text)
     if _CITYWIDE.search(text):
         reply.citywide, reply.places = True, []
         reply.fields.append("places")
@@ -493,8 +576,9 @@ async def explicit_request(message: str, today: dt.date, lookup: Lookup) -> Expl
     historical, comparative, Spanish and privacy requests are never read here."""
     if resolve.privacy_request(message) or spanish(message) or not is_forecast_request(message):
         return None
-    if _NOT_EXPLICIT.search(message) or _ALL_CRIMES.search(message) or \
-            _CITYWIDE.search(message) or re.search(r"\bshoot|\bshot\b|\bgun", message, re.IGNORECASE):
+    if _NOT_EXPLICIT.search(message) or asks_all_crimes(message) or \
+            _lists_type_and_total(message) or _CITYWIDE.search(message) or \
+            re.search(r"\bshoot|\bshot\b|\bgun", message, re.IGNORECASE):
         return None
     window = named_window(message, today)
     if window is None or window.end < today or names_past_period(message, today):
@@ -578,7 +662,7 @@ def apply(slots: dict, reply: Reply, today: dt.date) -> tuple[dict, list[str]]:
     plan = dict(slots.get("plan") or {})
     out = {**slots, "plan": plan}
     changed: list[str] = []
-    if reply.crime_types is not None:
+    if reply.crime_types is not None and not (reply.bare_total and plan.get("crime_types")):
         plan["crime_types"] = list(reply.crime_types)
         out["all_crimes"] = reply.all_crimes
         out["rejected_types"] = []

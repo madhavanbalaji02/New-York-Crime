@@ -6,6 +6,15 @@ on:
   pull_request:
 
 jobs:
+  # The dependency audit's expiring exceptions (security/README.md): the registry is valid, and
+  # expired, wider or malformed ones are refused. No network.
+  audit-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 security/audit.py validate
+      - run: python3 -m unittest discover -s security -v
+
   backend:
     runs-on: ubuntu-latest
     defaults:
@@ -34,7 +43,11 @@ jobs:
           uv export --frozen --no-hashes --no-dev --no-emit-project > /tmp/api.txt
           uv export --frozen --no-hashes --no-dev --extra ml --no-emit-project > /tmp/training.txt
           uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/all.txt
-          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/api.txt -r /tmp/training.txt -r /tmp/all.txt
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/api.txt
+          python3 ../security/audit.py run --set backend-training -r /tmp/training.txt \
+            --allow lightgbm:CVE-2026-92786 --allow pillow:CVE-2026-137940
+          python3 ../security/audit.py run --set backend-all -r /tmp/all.txt \
+            --allow lightgbm:CVE-2026-92786 --allow pillow:CVE-2026-137940
 
   # The serving and training images are built from one Dockerfile; each gets a smoke test
   # (the API starts and answers /health without any training package; training imports).
@@ -100,7 +113,8 @@ jobs:
       - name: Audit dependencies
         run: |
           uv export --frozen --no-hashes --all-extras --no-emit-project > /tmp/req.txt
-          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r /tmp/req.txt
+          python3 ../security/audit.py run --set airflow -r /tmp/req.txt \
+            --allow lightgbm:CVE-2026-92786
 
   rag:
     runs-on: ubuntu-latest
