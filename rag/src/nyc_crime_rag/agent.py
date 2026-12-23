@@ -343,7 +343,11 @@ def _forecast_request(planned: dict, message: str, today: dt.date, pending: dict
     if window:
         note = f"'{window.phrase}' was read as {window.start} to {window.end}."
     citywide = bool(forecast_slots._CITYWIDE.search(message)) and not plan.get("places")
-    all_crimes = bool(forecast_slots._ALL_CRIMES.search(message))
+    pending_types = pending.get("status") == "pending" and (pending.get("plan") or {}).get(
+        "crime_types")
+    # With a crime type already asked for, a bare "total" is a sum, not all crimes.
+    all_crimes = (forecast_slots.names_all_crimes if pending_types
+                  else forecast_slots.asks_all_crimes)(message)
     preset = None
     rejected: list[str] = []
     if pending.get("status") == "pending":
@@ -408,6 +412,9 @@ async def plan_node(state: State) -> dict:
             # Arithmetic on the forecast shown, or (no forecast yet) a clarification. Anything
             # else ("the average of these neighborhoods") is an ordinary question.
             return _arithmetic_turn(ctx, prior, req, state.get("forecast_slots"))
+    if (slots or {}).get("status") == "complete" and quant.is_bare_arithmetic(
+            state["message"], req):
+        return _arithmetic_turn(ctx, slots, req, state.get("forecast_slots"))
     if slots:
         # A reply to a forecast ("murder", "Brooklyn", "next week"): read without the planner.
         reply = await forecast_slots.read_reply(state["message"], today, _lookup_area)
@@ -444,10 +451,13 @@ async def plan_node(state: State) -> dict:
             not forecast_slots.names_past_period(message, today):
         # "murder prediction", "forecast robberies": a forecast whatever the planner said
         planned = semantic.normalize({**planned, "intent": "forecast"}, message)
+    # The crime type the user named, whatever the planner made of it.
+    planned, ask_type = forecast_slots.keep_named_type(planned, message, today)
     # Deterministic resolution and validation: relative periods in New York time, catalog
     # crime types, borough aliases, ranking direction, allowlists (see resolve.py).
     checked = resolve.check_plan(planned, message, ctx, today)
     planned, period_note, clarification = checked.plan, checked.period_note, checked.clarification
+    clarification = clarification or ask_type
     previous = (state.get("last") or {}).get("semantic")
     changed: list[str] = []
     reuse_places = False

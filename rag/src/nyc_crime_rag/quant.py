@@ -132,6 +132,25 @@ def is_arithmetic_follow_up(message: str, req: Request, names_new_request: bool,
         and not names_past and not _YEAR.search(message) and len(message.split()) <= 40
 
 
+# What may surround the operation in "What is the total?" / "Calculate their total and mean".
+_ARITHMETIC_FILLER = re.compile(
+    r"\b(what['’]?s|what|is|are|and|calculate|compute|give|show|tell|me|us|the|their|its|of|for|a|"
+    r"also|now|please|can|could|you|daily|weekly|(?:seven|7)[\s-]day|point|forecasts?|values?|"
+    r"complaints?\s+per\s+day)\b|[\s?.!,]", re.IGNORECASE)
+
+
+def is_bare_arithmetic(message: str, req: Request) -> bool:
+    """"What is the total?": only operations, naming no area, crime type or period, so right
+    after a forecast it can only mean the rows shown. The single word "total" is left to the
+    slot reader."""
+    if not req.aggregations or req.weekly_interval or len(message.split()) < 2:
+        return False
+    text = _BOUND_NEGATION.sub(" ", message)
+    for _name, rx in _OPS:
+        text = rx.sub(" ", text)
+    return not _ARITHMETIC_FILLER.sub("", text)
+
+
 _BARE_REFERENCE = re.compile(
     r"\b(those|these|them|esos|esas|estos|estas)\b\s*(?:[?.!,;]|$|\b(?:(?:seven|7|daily)\s+)?"
     r"(?:days?|values?|numbers?|figures?|rows?|points?)\b)", re.IGNORECASE)
