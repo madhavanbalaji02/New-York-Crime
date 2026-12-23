@@ -109,10 +109,12 @@ class QuantChat(Chat):
         self.evals = "full"    # full | empty | small | error
         self.ledger_reads = 0
         self.gate: asyncio.Event | None = None  # set: the forecast query waits on it
+        self.query_waiting = asyncio.Event()    # the forecast query began and waits on the gate
 
         async def by_type(area_, types, start, end):
             self.queries.append(("by_type", area_ and area_["name"], tuple(types), start, end))
             if self.gate is not None:
+                self.query_waiting.set()
                 await self.gate.wait()
             cols = ["date", "crime_type", "predicted", "low", "high", "predicted_exact",
                     "issued_cutoff"]
@@ -630,14 +632,20 @@ async def test_23_cancellation_commits_nothing(chat):
     chat.plans.append({"standalone_question": COMPOUND, **ROBBERY_75})
     task = asyncio.create_task(chat.graph.ainvoke(
         {"message": COMPOUND}, {"configurable": {"thread_id": "t-1"}}))
-    for _ in range(200):
-        await asyncio.sleep(0)
-        if len(chat.queries) > 1:
-            break
-    assert len(chat.queries) == 2  # the turn is inside the forecast query
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        # A graph step runs on a worker thread, so the wait is on the clock, not on a number of
+        # event-loop steps.
+        try:
+            await asyncio.wait_for(chat.query_waiting.wait(), 5)
+        except TimeoutError:
+            pytest.fail("the turn did not start its forecast query within 5 seconds")
+        assert len(chat.queries) == 2  # the turn is inside the forecast query
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     chat.gate = None
     assert await chat.committed() == prior
 
