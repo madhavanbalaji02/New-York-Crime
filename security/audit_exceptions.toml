@@ -1,0 +1,60 @@
+# Known advisories accepted for a limited time, read by security/audit.py. See security/README.md.
+#
+# `expires` is the last day an exception works; the audit fails from the next day (UTC). To
+# extend one, repeat the analysis in a reviewed pull request: do not just move the date.
+
+schema = 1
+
+[[exception]]
+cve = "CVE-2026-92786"
+advisory = "GHSA-fhjh-xqqj-cjf5"
+advisory_url = "https://github.com/advisories/GHSA-fhjh-xqqj-cjf5"
+upstream_url = "https://github.com/lightgbm-org/LightGBM/issues/7357"
+package = "lightgbm"
+version = "4.7.0"
+dependency_sets = ["backend-training", "backend-all", "airflow"]
+owner = "madhavanbalaji02"
+created = 2026-12-23
+next_review = 2027-01-08
+expires = 2027-01-31
+justification = """
+An out-of-bounds write when SHAP (feature-contribution) prediction runs on a crafted text model.
+4.7.0 is the newest release and is affected; no fixed release exists. The fix, pull request
+#7366, is open with changes requested."""
+reachability = """
+Nothing in this repository asks for feature contributions (no pred_contrib, SHAP or pred_leaf),
+and no model can be uploaded by a user. Stored models are loaded in the backend training image
+only (load_champion: predict_daily, intervals, backtest) and used for ordinary predict calls. The
+Airflow models are trained and used in memory. The upstream issue also reports out-of-bounds
+reads when predicting with an untrusted model, so a model written by an attacker would still be
+unsafe to load."""
+compensating_controls = """
+Models come from this project's own training on NYPD data. MLflow and MinIO publish ports on
+127.0.0.1 only, and nginx has no route to them. Not in place: MLflow has no authentication, and
+a model's integrity is not checked before it is loaded."""
+removal_condition = "An official LightGBM release that fixes the advisory and passes this project's tests."
+
+[[exception]]
+cve = "CVE-2026-137940"
+advisory = "GHSA-rr9w-vmjp-9cg9"
+advisory_url = "https://github.com/advisories/GHSA-rr9w-vmjp-9cg9"
+upstream_url = "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9"
+package = "pillow"
+version = "13.0.0"
+dependency_sets = ["backend-training", "backend-all"]
+owner = "madhavanbalaji02"
+created = 2026-12-23
+next_review = 2027-01-03
+expires = 2027-01-09
+justification = """
+A crash when ImageMath divides (or takes the modulo of) INT32_MIN by -1, for example on pixels
+from a crafted TIFF. 13.0.0 is the newest release and is affected. The fix is merged upstream
+(f1d7ae1750) for 13.1.0, which is not released yet; its milestone is due 2027-01-02."""
+reachability = """
+Pillow is installed only through mlflow -> matplotlib -> pillow. No code in this repository
+imports it, opens an image, accepts an upload or uses ImageMath, and neither mlflow nor
+matplotlib calls ImageMath."""
+compensating_controls = """
+The training image serves no requests: Airflow starts it as a batch job. The API and chat
+dependency sets do not contain Pillow."""
+removal_condition = "Pillow 13.1.0 or later is released, fixes the advisory and resolves with mlflow and matplotlib."
