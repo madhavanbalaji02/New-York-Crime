@@ -9,10 +9,12 @@ import type {
   Trend,
 } from '../api'
 import { endpoints } from '../api'
+import { CardChange } from '../components/CountChange'
 import type { SelectedArea } from '../components/CrimeMap'
 import { PlaceSearch } from '../components/PlaceSearch'
 import { StatusMessage } from '../components/StatusMessage'
 import { suggestedQuestions } from '../chat/examples'
+import { countChange } from '../countChange'
 import { forecastDays, nyToday } from '../forecast'
 import { CityForecastNote } from '../components/CityForecastNote'
 import { withoutCityRange } from '../cityForecast'
@@ -152,21 +154,13 @@ function Freshness({
 
 // ---- This week in NYC (preliminary CompStat only) ----------------------------------------
 
-function pctChange(now: number | null, before: number | null): number | null {
-  if (now === null || before === null || before === 0) return null
-  return (100 * (now - before)) / before
-}
-
-function ChangeText({ now, before }: { now: number | null; before: number | null }) {
-  const pct = pctChange(now, before)
-  if (pct === null) return <span className="delta">no comparison</span>
-  if (Math.abs(pct) < 0.05) return <span className="delta">no change</span>
-  const up = pct > 0
+function WeekChange({ row }: { row: CompstatRow }) {
   return (
-    <span className={`delta ${up ? 'delta-up' : 'delta-down'}`}>
-      <span aria-hidden="true">{up ? '▲ ' : '▼ '}</span>
-      {up ? 'up' : 'down'} {Math.abs(pct).toFixed(Math.abs(pct) < 10 ? 1 : 0)}%
-    </span>
+    <CardChange
+      change={countChange(row.week_prev, row.week)}
+      noun="complaints"
+      earlier="a year earlier"
+    />
   )
 }
 
@@ -215,24 +209,16 @@ function ThisWeek({ res }: { res: { data?: Compstat; error?: string; loading: bo
         <>
           <div className="stat-grid">
             <StatCard label="Major felonies this week" value={total?.week ?? null}>
-              {total && <ChangeText now={total.week} before={total.week_prev} />}
+              {total && <WeekChange row={total} />}
             </StatCard>
             <StatCard label="Same week last year" value={total?.week_prev ?? null}>
               <span className="delta">{report.year - 1}</span>
             </StatCard>
             <StatCard label="Largest increase" value={rise?.week ?? null} category={rise?.category}>
-              {rise ? (
-                <ChangeText now={rise.week} before={rise.week_prev} />
-              ) : (
-                <span className="delta">no category rose</span>
-              )}
+              {rise ? <WeekChange row={rise} /> : <span className="delta">no category rose</span>}
             </StatCard>
             <StatCard label="Largest decrease" value={fall?.week ?? null} category={fall?.category}>
-              {fall ? (
-                <ChangeText now={fall.week} before={fall.week_prev} />
-              ) : (
-                <span className="delta">no category fell</span>
-              )}
+              {fall ? <WeekChange row={fall} /> : <span className="delta">no category fell</span>}
             </StatCard>
           </div>
           <p className="ov-link">

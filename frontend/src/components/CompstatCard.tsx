@@ -1,30 +1,11 @@
 import type { Compstat, CompstatRow, Granularity } from '../api'
 import { endpoints } from '../api'
+import { TABLE_NOTE, countChange } from '../countChange'
+import { CellChange } from './CountChange'
 import type { SelectedArea } from './CrimeMap'
 import { formatCount, formatFullDate, formatShortDate } from '../format'
 import { useApi } from '../useApi'
 import { StatusMessage } from './StatusMessage'
-
-// Change against the same period a year earlier. The arrow and the sign carry the direction,
-// so it never depends on color alone (red = more crime, green = less, as elsewhere).
-function Change({ now, before }: { now: number | null; before: number | null }) {
-  if (now === null || before === null) return null
-  if (before === 0) {
-    return <span className="compstat-change">{now === 0 ? 'no change' : 'none a year ago'}</span>
-  }
-  const pct = (100 * (now - before)) / before
-  if (Math.abs(pct) < 0.05) return <span className="compstat-change">no change</span>
-  const up = pct > 0
-  return (
-    <span className="compstat-change">
-      <span className={up ? 'delta-up' : 'delta-down'} aria-hidden="true">
-        {up ? '▲' : '▼'}
-      </span>{' '}
-      {up ? '+' : '−'}
-      {Math.abs(pct).toFixed(pct > -10 && pct < 10 ? 1 : 0)}%
-    </span>
-  )
-}
 
 function Cell({ now, before }: { now: number | null; before: number | null }) {
   return (
@@ -32,8 +13,7 @@ function Cell({ now, before }: { now: number | null; before: number | null }) {
       className="num"
       title={before === null ? undefined : `A year earlier: ${formatCount(before)}`}
     >
-      <span className="compstat-value">{now === null ? '—' : formatCount(now)}</span>
-      <Change now={now} before={before} />
+      <CellChange change={countChange(before, now)} current={now} earlier="a year earlier" />
     </td>
   )
 }
@@ -120,7 +100,7 @@ export function CompstatCard({ granularity, area, dataThrough }: Props) {
             </table>
           </div>
           <p className="card-note">
-            “Total major felonies” is the seven crimes above it. Source:{' '}
+            {TABLE_NOTE} “Total major felonies” is the seven crimes above it. Source:{' '}
             <a href={report.source_url} target="_blank" rel="noreferrer">
               NYPD CompStat report (PDF)
             </a>
