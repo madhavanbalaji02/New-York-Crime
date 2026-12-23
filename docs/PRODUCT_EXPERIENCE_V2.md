@@ -115,6 +115,19 @@ The responsible-use limitations on `/case-study` and in the footer are clear and
 2. **This week in NYC.** CompStat cards: total major felonies, change from the same week last
    year, largest category increase and largest category decrease. Preliminary CompStat is
    never combined with quarterly complaint totals.
+
+   Changes between counts follow one rule everywhere (`frontend/src/countChange.ts`: the cards, the
+   weekly table and the Area page):
+
+   | Earlier count | Shown |
+   |---|---|
+   | Missing | "no comparison"; a missing value is never read as zero |
+   | 0–19 | Both counts and the difference ("1 → 5", "+4"), with no percentage |
+   | 20–49 | The same, then the percentage, labelled as having a small base |
+   | 50 or more | The percentage |
+
+   The thresholds are a presentation policy, not a test of statistical significance. The API and
+   its percentages are unchanged.
 3. **Explore the city.** One choropleth of neighborhoods, defaulting to complaints per
    100,000 residents, with a period selector (latest 12 months, or one forecast day), a
    crime-type selector, a count/rate toggle and a selected-area inspector. The API has no

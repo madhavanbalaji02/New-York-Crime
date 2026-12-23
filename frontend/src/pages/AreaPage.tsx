@@ -4,6 +4,8 @@ import type { TooltipContentProps } from 'recharts'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { PlaceCandidate, PlaceProfile } from '../api'
 import { endpoints } from '../api'
+import { TABLE_NOTE, countChange } from '../countChange'
+import { CellChange } from '../components/CountChange'
 import { PlaceSearch } from '../components/PlaceSearch'
 import { StatusMessage } from '../components/StatusMessage'
 import { pageMeta } from '../seo/routes.mjs'
@@ -119,7 +121,7 @@ export function AreaPage() {
                 <h2>Most common crimes</h2>
                 <p className="card-sub">Last 12 months, against the 12 before.</p>
               </div>
-              <div className="table-scroll">
+              <div className="table-scroll table-full">
                 <table>
                   <thead>
                     <tr>
@@ -134,15 +136,19 @@ export function AreaPage() {
                         <td>{t.crime_type}</td>
                         <td className="num">{formatCount(t.complaints)}</td>
                         <td className="num">
-                          {t.change_pct === null
-                            ? 'new'
-                            : `${t.change_pct > 0 ? '+' : ''}${t.change_pct.toFixed(1)}%`}
+                          <CellChange
+                            change={countChange(t.previous, t.complaints)}
+                            current={t.complaints}
+                            earlier="in the 12 months before"
+                            showCurrent={false}
+                          />
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              <p className="card-note">{TABLE_NOTE}</p>
               <dl className="fact-list">
                 <div>
                   <dt>Shootings, last 12 months</dt>

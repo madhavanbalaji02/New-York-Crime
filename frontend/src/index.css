@@ -3043,6 +3043,33 @@ tr.is-selected:hover td {
   font-size: 12px;
 }
 
+/* A change between two counts (countChange.ts). The spoken sentence is positioned, so its
+   container is too: otherwise it can widen the page from inside a scrolling table. */
+td:has(> .count-change),
+.stat-card {
+  position: relative;
+}
+
+.count-change {
+  display: block;
+}
+
+.count-change-counts {
+  display: block;
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.count-change-note {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal; /* so a label never widens a table on a phone */
+}
+
 .compstat-total th[scope='row'],
 .compstat-total .compstat-value {
   color: var(--text-strong);
