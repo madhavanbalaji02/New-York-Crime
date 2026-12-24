@@ -41,7 +41,7 @@ export function TemporalHeatmap({ cells }: { cells: HeatmapCell[] }) {
                 key={`${day}-${hour}`}
                 className="heatmap-cell"
                 style={{ background: colorFor(count) }}
-                title={`${label} ${formatHour(hour)} — ${formatCount(count)} incidents`}
+                title={`${label} ${formatHour(hour)}: ${formatCount(count)} incidents`}
               />
             )
           }),

@@ -19,7 +19,7 @@ export function TemporalPatternsCard({ data, loading, error }: Props) {
       <div className="card-head">
         <h2>Temporal patterns</h2>
         <p className="card-sub">
-          Incidents by hour of day and day of week — darker means more. {scope},{' '}
+          Incidents by hour of day and day of week. Darker means more. {scope},{' '}
           {data ? `${data.start_year}–${data.end_year}` : 'loading'}.
         </p>
       </div>
@@ -32,7 +32,7 @@ export function TemporalPatternsCard({ data, loading, error }: Props) {
           <TemporalHeatmap cells={data.heatmap} />
           <p className="card-note">
             Midnight runs high partly because incidents with an unknown time are recorded at 00:00
-            in the source data — about half of the 12 AM total.
+            in the source data, about half of the 12 AM total.
           </p>
         </>
       )}

@@ -20,10 +20,11 @@ export function ArrestAnalyticsCard({ data, loading, error }: Props) {
         <h2>Key performance indicators</h2>
         <p className="card-sub">
           Arrests compared with complaints across all crime types,{' '}
-          {data ? `${data.start_year}–${data.end_year}` : 'loading'}. NYPD complaints carry no arrest
-          flag, so this is arrests per 100 complaints from two separate datasets, not the share of
-          crimes solved; it can exceed 100 for offenses mostly found through arrests (drugs,
-          weapons). Not affected by the crime-type filter — these compare types against each other.
+          {data ? `${data.start_year}–${data.end_year}` : 'loading'}. NYPD complaints carry no
+          arrest flag, so this is arrests per 100 complaints from two separate datasets, not the
+          share of crimes solved; it can exceed 100 for offenses mostly found through arrests
+          (drugs, weapons). Not affected by the crime-type filter; these compare types against each
+          other.
         </p>
       </div>
 
