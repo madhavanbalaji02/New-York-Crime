@@ -240,7 +240,8 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-[data-theme='light'] body {
+/* The sky (.sky) shows through */
+[data-theme] body {
   background: transparent;
 }
 
@@ -299,15 +300,11 @@ button:not(:disabled):active,
   animation-timing-function: var(--ease);
 }
 
-/* ---------- The sky (shell/Sky.tsx): light mode only ----------
-   A fixed backdrop that moves from a pale afternoon to a soft sunset as you scroll.
+/* ---------- The sky (shell/Sky.tsx) ----------
+   A fixed backdrop that moves as you scroll: from a pale afternoon to a soft sunset in light
+   mode, and from dusk to a starry midnight in dark mode (the overrides after the skyline).
    --p is scroll progress, 0 at the top to 1 at the bottom. */
 .sky {
-  display: none;
-}
-
-[data-theme='light'] .sky {
-  display: block;
   position: fixed;
   top: 0;
   left: 0;
@@ -460,6 +457,63 @@ button:not(:disabled):active,
   50% {
     fill-opacity: 0.45;
   }
+}
+
+/* The same city at night. Every color stays dark enough for the text that can sit on
+   it (4.5:1); the skyline's windows start to light up from the top of the page. */
+[data-theme='dark'] .sky-afternoon {
+  background: linear-gradient(180deg, #060d13 0%, #0a151d 50%, #0f1f2a 100%);
+}
+
+[data-theme='dark'] .sky-dawn {
+  background: linear-gradient(180deg, #0c1a24 0%, #13242f 45%, #2a2530 76%, #3a2428 100%);
+  opacity: clamp(0, calc(1 - var(--p, 0) * 1.8), 1);
+}
+
+[data-theme='dark'] .sky-golden {
+  background: linear-gradient(to top, #1e2f45 0%, #17273a 26%, transparent 62%);
+  opacity: clamp(0, calc((var(--p, 0) - 0.2) * 2), 1);
+}
+
+[data-theme='dark'] .sky-sunset {
+  display: none;
+}
+
+.sky-stars {
+  display: none;
+}
+
+[data-theme='dark'] .sky-stars {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: #dfe9f5;
+  opacity: clamp(0, calc((var(--p, 0) - 0.15) * 1.6), 0.85);
+}
+
+[data-theme='dark'] .skyline::after {
+  background: linear-gradient(to top, rgba(6, 13, 18, 0.55), transparent);
+}
+
+[data-theme='dark'] .skyline-far .skyline-buildings {
+  fill: color-mix(in oklab, #1d2b36, #162534 calc(var(--p, 0) * 100%));
+}
+
+[data-theme='dark'] .skyline-mid .skyline-buildings {
+  fill: color-mix(in oklab, #15222c, #0e1a24 calc(var(--p, 0) * 100%));
+}
+
+[data-theme='dark'] .skyline-cables {
+  stroke: color-mix(in oklab, #15222c, #0e1a24 calc(var(--p, 0) * 100%));
+}
+
+[data-theme='dark'] .skyline-near .skyline-buildings {
+  fill: color-mix(in oklab, #0c161d, #070e14 calc(var(--p, 0) * 100%));
+}
+
+[data-theme='dark'] .skyline-windows {
+  fill: #f2bd68;
+  opacity: calc(0.16 + var(--p, 0) * 0.34);
 }
 
 /* ---------- Top bar: one floating glass header ---------- */
@@ -3327,14 +3381,15 @@ td:has(> .count-change),
 .site-footer-note {
   max-width: 90ch;
   margin: 12px 0 0;
-  color: var(--text-muted);
+  /* secondary, not muted: it sits over the skyline */
+  color: var(--text-secondary);
   font-size: 12.5px;
   line-height: 1.5;
 }
 
 .site-footer-copyright {
   margin: 8px 0 0;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12.5px;
 }
 

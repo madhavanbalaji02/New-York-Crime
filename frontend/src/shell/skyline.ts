@@ -1,4 +1,4 @@
-// The New York skyline behind the light theme, drawn once as SVG paths when the module
+// The New York skyline behind every page, drawn once as SVG paths when the module
 // loads. Three layers: a hazy far skyline, a middle layer with landmarks (Empire State,
 // Chrysler, 432 Park, 30 Hudson Yards, One World Trade Center, the Brooklyn Bridge) and
 // a near layer of low rooftops with water towers. Original drawings: simple silhouettes,
@@ -200,3 +200,22 @@ function nearLayer(): SkylineLayer {
 }
 
 export const SKYLINE = { far: farLayer(), mid: midLayer(), near: nearLayer() }
+
+export type Star = { x: number; y: number; r: number; o: number }
+
+// Stars for the dark theme, scattered over the upper sky and thinning out toward the city.
+// x and y are percentages of the sky; r is in pixels.
+function stars(count: number): Star[] {
+  const rand = rng(73)
+  return Array.from({ length: count }, () => {
+    const depth = rand() ** 1.5
+    return {
+      x: r1(rand() * 100),
+      y: r1(depth * 68),
+      r: r1(0.5 + rand() ** 3 * 0.9),
+      o: r1((0.35 + rand() * 0.65) * (1 - depth * 0.6)),
+    }
+  })
+}
+
+export const STARS = stars(110)

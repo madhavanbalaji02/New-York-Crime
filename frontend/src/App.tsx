@@ -36,7 +36,7 @@ const LAZY: [string, ComponentType][] = [
   ['/chat', ChatPage],
 ]
 
-// The shared chrome (the sky and skyline behind every page in light mode, and the navigation)
+// The shared chrome (the sky and skyline behind every page, and the navigation)
 // plus the route table.
 // Content is visible from its first frame: the arrival animation moves it a few pixels
 // (CSS, .route) and never starts it transparent, and reduced motion turns it off.
