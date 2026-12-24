@@ -40,7 +40,7 @@ export const ROUTES = [
     eyebrow: 'NYC Crime Intelligence',
     h1: 'Understand reported crime across New York City.',
     intro:
-      'Explore NYPD complaint trends since 2006, current weekly statistics and transparent forecasts—with the data behind every result.',
+      'Explore NYPD complaint trends since 2006, current weekly statistics and transparent forecasts, with the data behind every result.',
     crumb: 'Overview',
     dataset: true,
   },
