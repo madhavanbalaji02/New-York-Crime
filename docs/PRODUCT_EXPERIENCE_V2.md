@@ -154,7 +154,8 @@ The responsible-use limitations on `/case-study` and in the footer are clear and
 - Brick red is the only accent.
 - Layout: 1280 px maximum width; sections spaced 64–96 px on desktop and 40–64 px on mobile.
 - Type: the system font stack, with a smaller H1 on internal pages.
-- The skyline appears only on the overview.
+- The skyline is behind every page: afternoon to sunset in light mode, dusk to a starry midnight in
+  dark mode, changing with scroll.
 - Motion runs 180–350 ms. It is transform-only, so content is never at opacity 0 waiting for
   JavaScript, and it is honoured by `prefers-reduced-motion`.
 

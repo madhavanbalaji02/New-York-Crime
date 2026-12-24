@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react'
-import { SKYLINE, type SkylineLayer } from './skyline'
+import { SKYLINE, STARS, type SkylineLayer } from './skyline'
 
-// Light-mode backdrop: the sky from madhavanbalaji.com, which moves from a pale afternoon
-// to a soft sunset as you scroll, over the New York skyline (skyline.ts). The skyline's
-// three layers slide sideways at different speeds as you scroll, like passing the city on
-// a train, warm with the sunset, and their windows light up at dusk. Scroll progress
-// (0 at the top, 1 at the bottom) is written to --p on the sky only, so each frame
-// restyles just this subtree. Hidden in dark mode by CSS.
+// The backdrop behind every page: a sky that changes as you scroll, over the New York skyline
+// (skyline.ts). In light mode it moves from a pale afternoon to a soft sunset, as on
+// madhavanbalaji.com; in dark mode from dusk to a starry midnight. The skyline's three layers
+// slide sideways at different speeds, like passing the city on a train, and their windows
+// light up on the way down. Scroll progress (0 at the top, 1 at the bottom) is written to --p
+// on the sky only, so each frame restyles just this subtree. The colors are in index.css.
 export function Sky() {
   const skyRef = useRef<HTMLDivElement>(null)
 
@@ -44,6 +44,11 @@ export function Sky() {
       <div className="sky-layer sky-dawn" />
       <div className="sky-layer sky-golden" />
       <div className="sky-layer sky-sunset" />
+      <svg className="sky-layer sky-stars">
+        {STARS.map((s, i) => (
+          <circle key={i} cx={`${s.x}%`} cy={`${s.y}%`} r={s.r} fillOpacity={s.o} />
+        ))}
+      </svg>
       <div className="skyline" aria-hidden="true">
         <Layer name="far" layer={SKYLINE.far} />
         <Layer name="mid" layer={SKYLINE.mid} />
