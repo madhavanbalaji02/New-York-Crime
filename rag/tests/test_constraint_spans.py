@@ -191,7 +191,7 @@ def _read(q):
 
 
 @pytest.mark.parametrize(("question", "word"), [
-    ("How many robberies were there in Brooklyn? They wore masks.", "masks"),
+    ("How many robberies were there in Brooklyn? They wore masks and heavy gloves.", "masks"),
     ("I only care about bodegas. How many robberies were there in Brooklyn?", "bodegas"),
 ])
 def test_a_sentence_that_goes_on_about_the_crimes_is_not_an_aside(question, word):
