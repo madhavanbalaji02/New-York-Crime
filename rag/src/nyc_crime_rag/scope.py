@@ -881,8 +881,13 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
             if f.city or f.citywide:
                 continue  # the message says the whole city; the planner added an area
             if not any(norm(n) == norm(x) for x in before):
-                return p, (f"Did you mean {n}, or the whole city?" if not es else
-                           f"¿Se refiere a {n}, o a toda la ciudad?")
+                # The planner's own words are never repeated: only an area the code knows is named.
+                m = _raw_mentions(n)
+                if len(m) == 1 and norm(m[0].text) == norm(n):
+                    return p, (f"Did you mean {m[0].label}, or the whole city?" if not es else
+                               f"¿Se refiere a {m[0].label}, o a toda la ciudad?")
+                return p, ("Which area do you mean, or do you mean the whole city?" if not es else
+                           "¿A qué zona se refiere, o quiere decir toda la ciudad?")
         kept.append(n)
     known = kept + [str(b) for b in p.get("buildings") or []]
     p["places"] = list(dict.fromkeys(
