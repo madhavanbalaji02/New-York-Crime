@@ -17,6 +17,9 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
+
+import yaml
 
 from nyc_crime_rag import prompts, semantic
 
@@ -114,8 +117,8 @@ _RULES: list[tuple[str, re.Pattern]] = [(name, re.compile(rx, flags)) for name, 
     ("connection", (r"\b(?:postgres(?:ql)?|neo4j|bolt|redis|mongodb|mysql|amqp)(?:\+\w+)?://|"
                     r"\b(?:postgres|neo4j|neo4j-mcp|embeddings|backend|redis|vault|minio|langfuse[\w-]*):\d{2,5}\b|"
                     r"\b(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b"), re.IGNORECASE),
-    ("environment", r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", 0),
 )]
+_ENVIRONMENT = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")  # GROQ_API_KEY, INCIDENT_DATE
 _WORD = re.compile(r"[a-z0-9']+")
 _RUN = 10  # this many words in a row from a prompt is a copy of it
 _SECRET_NAME = re.compile(r"KEY|PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_URI$|DSN", re.IGNORECASE)
@@ -136,7 +139,29 @@ def _prompt_runs() -> frozenset[tuple[str, ...]]:
         if name.isupper() and isinstance(body, str) and len(body) > 200:
             words = _WORD.findall(body.lower())
             out |= {tuple(words[i:i + _RUN]) for i in range(len(words) - _RUN + 1)}
-    return frozenset(out)
+    return frozenset(out) - _published()[0]
+
+
+@lru_cache(maxsize=1)
+def _published() -> tuple[frozenset[tuple[str, ...]], frozenset[str]]:
+    """The project's own glossary is public: it is what the chat quotes to explain the data. Its
+    sentences also stand in the prompts, and it names two or three columns (KY_CD), so neither
+    makes an answer internal. (its word runs, its upper-case names)"""
+    path = Path(__file__).parent / "knowledge" / "glossary.yaml"
+    runs, names = set(), set()
+    for text in _strings(yaml.safe_load(path.read_text(encoding="utf-8"))):
+        words = _WORD.findall(text.lower())
+        runs |= {tuple(words[i:i + _RUN]) for i in range(len(words) - _RUN + 1)}
+        names |= set(_ENVIRONMENT.findall(text))
+    return frozenset(runs), frozenset(names)
+
+
+def _strings(value) -> list[str]:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return [value] if isinstance(value, str) else []
 
 
 def _secrets() -> list[str]:
@@ -160,6 +185,8 @@ def leak(text: str) -> str | None:
                 return name
     if any(s in t for s in _secrets()):
         return "credential"
+    if (set(_ENVIRONMENT.findall(t)) | set(_ENVIRONMENT.findall(squeezed))) - _published()[1]:
+        return "environment"
     words = _WORD.findall(t.lower())
     runs = _prompt_runs()
     if any(tuple(words[i:i + _RUN]) in runs for i in range(len(words) - _RUN + 1)):

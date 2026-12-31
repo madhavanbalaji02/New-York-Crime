@@ -7,10 +7,12 @@ import datetime as dt
 import json
 import logging
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 from plans import BROOKLYN, CTX
 
 from nyc_crime_rag import (
@@ -140,7 +142,7 @@ async def test_internal_data_is_recognised(name):
     assert response.leak(LEAKS[name])
     with pytest.raises(response.InternalDataError) as e:
         response.UserResponse(LEAKS[name])
-    assert str(e.value) in {n for n, _ in response._RULES} | {"prompt_text", "credential"}  # the rule, never the text
+    assert str(e.value) in {n for n, _ in response._RULES} | {"prompt_text", "credential", "environment"}  # the rule, never the text
 
 
 @pytest.mark.parametrize("text", SAFE)
@@ -612,3 +614,29 @@ async def test_internal_records_print_nothing_of_their_content():
     assert PLANTED[0] not in repr(r) and "claim_type" not in repr(r)
     assert r.public() == {"status": "data_only", "claims": 0}
     assert observability.problem_kinds(["internal data in the answer: x"]) == ["internal_data"]
+
+
+def test_the_published_glossary_is_not_internal():
+    """The notes under an answer quote it, and an answer about the data repeats it."""
+    facts = {"window_start": "2006-01-01", "latest_date": "2026-09-30", "latest_full_year": 2025,
+             "categories": "Violent (Robbery); Property (Burglary)"}
+    entries = yaml.safe_load((Path(response.__file__).parent / "knowledge" / "glossary.yaml").read_text())
+    assert len(entries) > 10
+    for g in entries:
+        text = f"Note: {g['title']}. {g['text'].format(**facts)}"
+        assert response.leak(text) is None, g["id"]
+
+
+@pytest.mark.parametrize("text", [
+    "The column is INCIDENT_DATE.", "It reads KY_CD and AGENT_PG_PASSWORD.", "KY_CD is set by GROQ_API_KEY"])
+def test_other_upper_case_names_stay_internal(text):
+    assert response.leak(text) == "environment"
+
+
+def test_sentences_only_in_the_prompt_stay_internal():
+    published = response._published()[0]
+    for body in (prompts.ANSWER_SYSTEM, prompts.PLAN_SYSTEM):
+        lines = [x for x in body.splitlines() if len(response._WORD.findall(x.lower())) >= 12]
+        own = [x for x in lines if not {tuple(w[i:i + 10]) for w in [response._WORD.findall(x.lower())]
+                                       for i in range(len(w) - 9)} & published]
+        assert len(own) > 3 and all(response.leak(x) for x in own)
