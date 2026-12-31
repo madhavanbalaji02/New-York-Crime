@@ -102,6 +102,8 @@ class Evidence:
     # Who or what the figures are limited to besides crime types and places (sex, age, law
     # category, attempted only, victims or suspects), from the same record.
     limits: dict = field(default_factory=dict)
+    # An average the question asked for: {"per": "month", "over": 3, "value": 1318.67}.
+    average: dict = field(default_factory=dict)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
@@ -166,6 +168,9 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
             problems.append(f"'{m.group(0)}': {why}")
     problems += scope.answer_problems(answer, ev)
     problems += scope.unsaid_limits(answer, ev.limits)
+    if ev.average and not any(abs(float(n.replace(",", "")) - ev.average["value"]) <= 0.51
+                              for n in re.findall(r"\d[\d,]*(?:\.\d+)?", answer)):
+        problems.append(f"the question asks for the average per {ev.average['per']}: give it from the exact summary")
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -283,6 +288,9 @@ def data_only_answer(ev: Evidence) -> str:
         lines.append("No records matched this question.")
         return "\n\n".join(lines)
     metric_cols = _metric_cols(ev)
+    if ev.average:
+        a = ev.average
+        lines.append(f"- Average per {a['per']}: {_fmt(a['value'])} (over {a['over']} whole {a['per']}s)")
     dim_cols = [c for c in ev.columns if c not in metric_cols]
     if ev.comparison and all(
             str(r.get(f"{side}_period")) == str(ev.comparison.get(side) or "")

@@ -10,10 +10,11 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from contract import pipeline, world
 
 import nyc_crime_rag
-from nyc_crime_rag import agent, answer_cache, api, prompts, scope, semantic
+from nyc_crime_rag import agent, answer_cache, api, limits, prompts, scope, semantic
 
 DSN = os.environ.get("RAG_TEST_PG_DSN")
 needs_pg = pytest.mark.skipif(not DSN, reason="RAG_TEST_PG_DSN not set (needs PostgreSQL)")
@@ -284,3 +285,66 @@ def test_the_reply_path_checks_what_a_stored_answer_covers(monkeypatch):
 
     assert replay("How many robberies were there in Queens in 2025?") is False and not sent and not saved
     assert replay("How many robberies were there in 2025?") is True and sent == events and saved
+
+
+# ── averages: over whole months or years only, worked out by code ────────────────────────
+SUMMER = {"crime_types": ["Robbery"], "time_start": "2024-06-01", "time_end": "2024-08-31"}
+
+
+def _average(answer: str) -> float:
+    return float(re.search(r"Average per (?:month|year): ([\d,.]+) \(over", answer)[1].replace(",", ""))
+
+
+@needs_pg
+@pytest.mark.parametrize("message,plan,where,over", [
+    ("What was the average number of robberies per month from June to August 2024?", {"dimensions": ["month"], **SUMMER},
+     """"CRIME_TYPE_CLEAN" = 'Robbery' AND "INCIDENT_DATE" >= '2024-06-01' AND "INCIDENT_DATE" < '2024-09-01'""", 3),
+    ("What was the average number of robberies per month from June to August 2024?", SUMMER,
+     """"CRIME_TYPE_CLEAN" = 'Robbery' AND "INCIDENT_DATE" >= '2024-06-01' AND "INCIDENT_DATE" < '2024-09-01'""", 3),
+    # Months without a murder count as zero, though they have no row.
+    ("What was the monthly average of murders on Staten Island in 2025?",
+     {"places": ["Staten Island"], "crime_types": ["Murder"], **Y25},
+     """"CRIME_TYPE_CLEAN" = 'Murder' AND "BOROUGH" = 'Staten Island' AND "YEAR" = 2025""", 12),
+    ("How many robberies are there on average in the Bronx per year, 2021 to 2025?",
+     {"places": ["Bronx"], "crime_types": ["Robbery"], "time_start": "2021-01-01", "time_end": "2025-12-31"},
+     """"CRIME_TYPE_CLEAN" = 'Robbery' AND "BOROUGH" = 'Bronx' AND "YEAR" BETWEEN 2021 AND 2025""", 5)])
+def test_an_average_is_the_count_over_every_whole_month_or_year(cur, message, plan, where, over):
+    r = pipeline.converse(cur, [(message, plan)])[-1]
+    cur.execute(f"SELECT count(*) FROM crime_incidents WHERE {where}")
+    assert _average(r.answer) == pytest.approx(cur.fetchone()[0] / over, abs=0.006)
+
+
+@needs_pg
+@pytest.mark.parametrize("message,plan", [
+    ("Average robberies per month from mid June to August 2024", {**SUMMER, "time_start": "2024-06-15"}),
+    ("Average robberies per month from 2024 to 2025", {**ROB, "time_start": "2024-01-01"}),
+    ("Average robberies per year since 2021", {"crime_types": ["Robbery"], "time_start": "2021-01-01"}),
+    ("Average robberies per month in Brooklyn and Queens in 2025", {"places": ["Brooklyn", "Queens"], **ROB}),
+    ("Average robberies per precinct per month in 2025", ROB), ("Average daily robberies in 2025", ROB)])
+def test_any_other_average_is_declined(cur, message, plan):
+    r = pipeline.converse(cur, [(message, plan)])[-1]
+    assert r.outcome != "answered" and r.table is None
+
+
+@needs_pg
+def test_a_written_answer_must_give_the_average_asked_for(cur):
+    message = "What was the average number of robberies per month from June to August 2024?"
+    r = pipeline.converse(cur, [(message, SUMMER)], writer=_writer("There were {n} robberies in June 2024.", "complaints"))[-1]
+    assert r.status == "data_only" and _average(r.answer) > 0
+
+
+def test_the_original_evaluation_questions_are_not_declined():
+    """Only these name a limit the data cannot take."""
+    cases = yaml.safe_load((SRC / "evals" / "cases.yaml").read_text())
+    declined = {c["id"] for c in cases for t in c["turns"]
+                if limits.unsupported(limits.restore({}, t), scope.asked(t))}
+    assert declined == {"causal_bail_reform", "risk_walk_at_night", "huge_result"}
+
+
+def test_a_month_without_a_row_still_counts_in_the_average():
+    """Every query here returns a zero row for an empty month; the mean must not depend on it."""
+    plan = {"intent": "data", "standalone_question": "q", "crime_types": ["Murder"], "dimensions": ["month"], **Y25}
+    ev = agent.build_evidence({"message": "q", "plan": plan, "context": world.CTX, "language": "sql", "query": "SELECT 1",
+                               "columns": ["month", "complaints"], "rows": [{"month": 1, "complaints": 3}, {"month": 4, "complaints": 3}],
+                               "description": {"areas": ["citywide"], "area_keys": [], "average": {"per": "month", "over": 12}}})
+    assert ev.average["value"] == 0.5 and ev.summary["complaints"]["average"] == 0.5

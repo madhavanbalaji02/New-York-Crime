@@ -512,7 +512,7 @@ async def plan_node(state: State) -> dict:
             planned = {**planned, "places": list(_names(kept))}
     if planned.get("intent") == "data" and not clarification and \
             not safety.historical_pattern_request(message):
-        planned = planned if follow_up else limits.restore(planned, message)
+        planned = {**planned, "average_per": None} if follow_up else limits.restore(planned, message)
         cannot = limits.unsupported(planned, scope.asked(message))
         if cannot:
             clarification = Unsupported([cannot[0]], cannot[1])
@@ -1283,6 +1283,13 @@ def build_evidence(state: State) -> Evidence:
             if isinstance(summary.get(d), dict):
                 summary[d] = {k: v for k, v in summary[d].items()
                               if k not in ("total", "average", "average_over")}
+    average = {}
+    if desc.get("average") and len(columns) == 2 and not state.get("truncated"):
+        # The mean over the whole months or years asked for; one without a row had none.
+        col, a = next(c for c in columns if c != desc["average"]["per"]), desc["average"]
+        average = {**a, "value": round(sum(r[col] or 0 for r in rows) / a["over"], 2)}
+        summary[col] = {**summary.get(col, {}), "average": average["value"],
+                        "average_over": f"{a['over']} {a['per']}s"}
     entities = []
     if desc.get("area_keys") is not None and not any(p.get("point") for p in state.get("places", [])):
         # The areas the query covered, by the compiler's own record, never the plan's list.
@@ -1330,7 +1337,7 @@ def build_evidence(state: State) -> Evidence:
         scope=scope.Covered.of(desc).as_dict() if desc.get("area_keys") is not None else {},
         limits={k: v for k, v in (desc.get("filters") or {}).items() if k in scope.LIMIT_KEYS}
         if desc.get("area_keys") is not None else {},
-        comparison=comparison,
+        comparison=comparison, average=average,
     )
 
 

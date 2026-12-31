@@ -188,7 +188,6 @@ UNANSWERED = {
     "How many robberies did the NYPD record in Manhattan South? I mean the 14th Precinct, 2025": "a patrol borough",
     "How many robberies did Brooklyn North have in 2025?": "a patrol borough",
     "Tell me about robberies near the 40th Precinct station house in 2025": "near a building",
-    "How many robberies are there on average in the Bronx per year?": "averages",
     # needless, and known:
     "Thinking about renting near Astoria, what were burglaries like there in 2025?": "near",
     "Which neighborhood is the least safe in Brooklyn?": "the safety guard, unchanged from main",

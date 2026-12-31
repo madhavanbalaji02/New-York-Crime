@@ -32,7 +32,7 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
     (r"\b(?:solved|unsolved|cleared|clearance|convict(?:ed|ions?)|charged|dismissed|prosecuted|sentenced)\b",
      "the data does not say how a case ended", "I can give arrests per 100 complaints."),
     ((r"\b(?:domestic|hate\s+crimes?|bias\s+crimes?|gang[\s-]?related|gangs?|homeless|tourists?|immigrants?|off[\s-]?duty|"
-     r"mentally\s+ill|repeat\s+offenders?)\b"), "the data does not record that", "I can give the figure without it."),
+     r"mentally\s+ill|repeat\s+offenders?)\b"), "the complaint records here do not say that", "I can give the figure without it."),
     ((r"\b(?:black|white|hispanic|latin[oa]s?|asian)\s+(?:victims?|suspects?|people|persons?|men|women|m[ae]n|residents?|"
      r"arrest(?:s|ees)?)\b"), "I can't limit a figure to one race", "I can show victim or suspect profiles by race."),
     ((r"\bby\s+(?:streets?|blocks?|address(?:es)?|premises|location\s+types?|weapons?|zip|zip\s+codes?|motives?)\b|"
@@ -42,7 +42,9 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
     ((r"\b(?:list|show(?:\s+me)?|give\s+me)\s+(?:me\s+)?(?:every|each|all(?:\s+of)?(?:\s+the)?|the\s+(?:latest|last|most\s+recent))\s+"
      r"(?:\d+\s+)?(?:individual\s+|single\s+)?(?:incidents?|reports?|cases?|records?)\b"),
      "I don't list individual records", "I can give counts by area or time."),
-    (r"\b(?:what|how)\b[^.?!]{0,40}\b(?:average|mean|median)\b|\bon\s+average\b|\baverage\s+(?:number|count|daily|monthly)\b",
+    ((r"\b(?:what|how)\b[^.?!]{0,40}\b(?:average|mean|median)\b|\bon\s+average\b|"
+      r"\baverage\s+(?:number|count|daily|weekly|monthly|yearly|annual)\b|"
+     r"\b(?:average|mean|median)\s+(?:\w+\s+){1,4}(?:per|an?|each|every|by)\b"),
      "I can't work out averages", "I can give the totals."),
     (r"\b(?:correlat\w+|cause[ds]?|because|predict(?:s|ed)?\s+by|linked\s+to|due\s+to)\b",
      "the data can't show causes or links between things", "I can give the counts side by side."),
@@ -74,6 +76,20 @@ def _one_day(found: str, text: str, day: str) -> bool:
     return bool(name) and day[5:] == name[1]
 
 
+_MEAN = r"(?:averages?|mean|typical)"
+_AVERAGE = [(re.compile(rf"\b{_MEAN}\b[^.?!]{{0,60}}\b(?:per|an?|each|every)\s+{u}\b|\b(?:per|an?|each|every)\s+{u}\b"
+                        rf"[^.?!]{{0,20}}\b{_MEAN}\b|\b(?:{adj})\s+{_MEAN}\b|\b{_MEAN}\s+(?:{adj}|{u})\b", re.IGNORECASE), u)
+            for u, adj in (("month", "monthly"), ("year", "yearly|annual"))]
+_PER_OTHER = re.compile(r"\b(?:per|an?|each|every|by)\s+(?:day|week|hour|quarter|precinct|borough|neighbou?rhood|district|"
+                        r"station|capita|person|resident|100)|\b(?:dai|week|hour|quarter)ly\b", re.IGNORECASE)
+
+
+def average_per(text: str) -> str | None:
+    """"month" or "year" when the message asks for an average over months or over years only."""
+    found = [u for rx, u in _AVERAGE if rx.search(text)]
+    return found[0] if len(found) == 1 and not _PER_OTHER.search(text) else None
+
+
 def unsupported(plan: dict, message: str) -> tuple[str, str] | None:
     """(what can't be applied, what can be offered) for a limit no plan field can hold."""
     text = message
@@ -85,6 +101,8 @@ def unsupported(plan: dict, message: str) -> tuple[str, str] | None:
         m = rx.search(text)
         if not m:
             continue
+        if plan.get("average_per") and what == "I can't work out averages":
+            continue  # over whole months or years, by code
         if plan.get("dataset") == "compstat" and re.search("week|day", m[0], re.IGNORECASE):
             continue  # its own period is the week
         if plan.get("time_start") and plan.get("time_start") == plan.get("time_end") and \
@@ -124,6 +142,10 @@ def restore(plan: dict, message: str) -> dict:
     if p.get("dataset") != "compstat" and not semantic.compares_periods(p):
         dims += [d for rx, d in _BY if rx.search(message) and d not in dims]
     p["dimensions"] = list(dict.fromkeys(dims))
+    unit = average_per(message)
+    if unit and set(dims) <= {unit} and p.get("metric") in (None, "count", "trend") and not semantic.compares_periods(p) \
+            and p.get("dataset") in (None, "complaints", "arrests", "shootings"):
+        p |= {"average_per": unit, "dimensions": [unit], "sort": None, "top_n": None}
     m = _TOP_WORD.search(message)
     if m and p["dimensions"] and not p.get("top_n"):
         n = m[1].lower()

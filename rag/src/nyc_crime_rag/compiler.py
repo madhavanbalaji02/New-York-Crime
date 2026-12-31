@@ -1193,7 +1193,7 @@ _WORDS = {
     "shooting_measure": "people shot", "period": "the dates", "comparison": "the comparison",
     "top_n": "the number of rows", "sort": "the order", "share_part": "the share",
     "rank_by_percent": "ranking by percent", "ranking_period": "the ranking year",
-    "min_population": "the smallest population",
+    "min_population": "the smallest population", "average_per": "the average",
 }
 
 
@@ -1225,12 +1225,33 @@ def _required(plan: dict, scope: Scope, listed: list[dict] | None) -> set[str]:
         need.add("share_part")
     if plan.get("rank_by_percent"):
         need.add("rank_by_percent")
+    if plan.get("average_per"):
+        need.add("average_per")
     if plan.get("ranking_period") and dims and plan.get("metric") == "rate_per_100k":
         need.add("ranking_period")
     if plan.get("metric") == "rate_per_100k" and set(dims) & set(AREA_DIMENSIONS) and \
             (plan.get("min_population") or 0) > MIN_RATE_POPULATION:
         need.add("min_population")
     return need
+
+
+def _average(plan: dict, start: dt.date, end: dt.date, scopes: list[Scope], listed) -> int:
+    """How many whole months or years an average is over. The mean itself is worked out from the
+    rows, in code (agent.build_evidence)."""
+    unit, after = plan["average_per"], end + dt.timedelta(days=1)
+    if len(scopes) > 1 or listed is not None or _dims(plan) != [unit]:
+        raise _Unsupported("I can only work out an average for one place at a time")
+    if unit == "month":
+        whole, n = start.day == after.day == 1, (after.year - start.year) * 12 + after.month - start.month
+        if whole and start.year != end.year:
+            raise _Unsupported("I can only work out a monthly average within one year")
+    else:
+        whole = (start.month, start.day) == (after.month, after.day) == (1, 1)
+        n = after.year - start.year
+    if not whole or n < 2:
+        raise _Unsupported(f"I can only work out an average over two or more whole {unit}s of data",
+                           f"I can give the total, or the figure for each {unit}.")
+    return n
 
 
 def _note_partial(plan: dict, b: _Builder, start: dt.date, end: dt.date, ds: str,
@@ -1361,6 +1382,9 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict,
             b.note("Records with no published location are included, because the data does not say "
                    "they were in the area left out.")
         _note_partial(plan, b, start, end, ds, ctx)
+        average_over = _average(plan, start, end, scopes, listed) if plan.get("average_per") else 0
+        if average_over:
+            b.use("average_per")
         missing = _required(plan, Scope(tuple(areas), tuple(cuts)), listed) - b.used
         if missing:
             raise _Unsupported("I can't apply " + _join(sorted(
@@ -1371,6 +1395,8 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict,
     except _Unsupported as u:
         return Unsupported([u.limit], u.offer)
     description = _describe(plan, b, scopes, ds, metric, start, end, ctx, listed, sem, neighbors_of)
+    if average_over:
+        description["average"] = {"per": plan["average_per"], "over": average_over}
     try:
         problems = contract.violations(plan, _output_columns(sql), sem, description)
     except _Unsupported:
