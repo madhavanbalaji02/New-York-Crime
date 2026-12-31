@@ -629,7 +629,7 @@ _IN_BETWEEN = re.compile(r"^\s*(?:,|\(|that\s+(?:is|are|lies?|falls?)\s+(?:in|in
 _TOGETHER = re.compile(r"\b(?:combined|together(?!\s+with)|altogether|in\s+total|put\s+together|summed|"
                        r"added\s+(?:up|together)|sum\s+of|total\s+(?:for|of|across|in)\s+(?:both|all)|"
                        r"collectively|juntos|en\s+total|sumados)\b", re.IGNORECASE)
-_BORDER = re.compile(r"\b(?:adjacent(?:\s+to)?|neighbou?ring|neighbou?rs?|bordering|borders?|next\s+to|"
+_BORDER = re.compile(r"\b(?:adjacent(?:\s+to)?|neighbou?ring|neighbou?rs?|bordering|borders?|next\s+to(?!\s+(?:the\s+|each\s+)?(?:city\w*|overall|average|total|other|figure|number|rate))|"
                      r"surrounding|surrounds?|touch(?:es|ing)?|adjoin(?:s|ing)?|abut(?:s|ting)?|shar(?:e|es|ing)\s+(?:an?\s+)?(?:border|boundary|edge|line)s?|contiguous|vecin[oa]s?|colindantes?)\b", re.IGNORECASE)
 _FAR_BORDER = re.compile(r"\b(?:closest|nearest)\b|\b(?:one|two|three|four|five|[2-9])\s+(?:over|away|out|removed)\b|\b(?:two|three|four|five|[2-9])\s+(?:\w+\s+)?(?:nearest|closest)\b|"
                          r"\bwithin\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)\b|"
@@ -1080,6 +1080,18 @@ def follow_up(plan: dict, previous: dict, places: list[dict], changed: list[str]
         p["subway_premises"] = False
         mark("subway")
     return p, changed, None
+
+
+_THE_TWO = re.compile(r"\bcompare\s+(?:the\s+two|both|them|these\s+two|those\s+two)\b", re.IGNORECASE)
+
+
+def earlier_two(message: str, planned: list[str], asked: list[str]) -> list[str]:
+    """"Compare the two": the planner's areas, when there are two and the person named each of them
+    in this conversation. Never areas only the planner thought of."""
+    if not _THE_TWO.search(message) or find(message).areas or len(planned) != 2:
+        return []
+    keys = {k for q in asked for m in find(q).areas if (k := _one(m))}
+    return list(planned) if all(any(_one(m) in keys for m in find(n).areas) for n in planned) else []
 
 
 def missing_reference(plan: dict, previous_places: list[dict], message: str) -> tuple[list[dict], str | None]:

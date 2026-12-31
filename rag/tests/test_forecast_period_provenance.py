@@ -112,6 +112,7 @@ async def test_identical_input_gives_identical_behaviour(monkeypatch, invented):
 
 @pytest.mark.parametrize("invented", INVENTED)
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("model_writes")
 async def test_murder_violent_queens_uses_the_disclosed_default(chat, invented):
     await chat.say(MURDER_ML[0], MURDER_ML[1] | invented)
     asked_without_cost(chat)

@@ -98,6 +98,16 @@ def render(sql: str, params: dict | None) -> str:
                   else m.group(0), sql)
 
 
+async def latest_compstat_week() -> dt.date | None:
+    """The last day of the newest CompStat week loaded; None when there is none to read."""
+    try:
+        async with connection() as conn:
+            _, rows, _ = await fetch(conn, "SELECT max(week_end) AS d FROM compstat_weekly")
+        return dt.date.fromisoformat(str(rows[0]["d"])) if rows and rows[0].get("d") else None
+    except Exception:  # noqa: BLE001 - an unknown week only means an older cache key
+        return None
+
+
 async def latest_data_date() -> dt.date | None:
     """Fallback when the graph is down (indexed: idx_ci_incident_date)."""
     async with connection() as conn:

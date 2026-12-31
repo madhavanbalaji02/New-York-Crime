@@ -283,8 +283,7 @@ def data_only_answer(ev: Evidence) -> str:
                     + "; ".join(scope.limit_words(ev.limits)))
     if ev.crime_types:
         head.append("Crime types: " + ", ".join(ev.crime_types))
-    lines = [("Here are the figures from the data (a written summary could not be verified, so "
-             "only the exact results are shown).")]
+    lines = ["Here are the exact figures from the data."]
     if head:
         lines.append(" · ".join(head) + ".")
     if not ev.rows:
@@ -304,7 +303,7 @@ def data_only_answer(ev: Evidence) -> str:
     for r in ev.rows[:shown]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
         values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
-        lines.append(f"- {label + ' — ' if label else ''}{values}")
+        lines.append(f"- {label + ': ' if label else ''}{values}")
     if ev.row_count > shown:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")
     if ev.truncated:

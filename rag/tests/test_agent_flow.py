@@ -230,6 +230,7 @@ def _writer(monkeypatch, texts: list[str]):
     return calls
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_valid_answer_passes_first_time(monkeypatch):
     calls = _writer(monkeypatch, ["There were 4,321 robberies in Brooklyn in 2024."])
     out = await agent.answer(_answer_state())
@@ -239,6 +240,7 @@ async def test_valid_answer_passes_first_time(monkeypatch):
     assert out["last"]["dataset_version"] == CTX["dataset_version"] and out["last"]["result_ref"]
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_invalid_answer_is_regenerated_once(monkeypatch):
     calls = _writer(monkeypatch, ["Brooklyn is the safest borough with 5,000 robberies.",
                                   "There were 4,321 robberies in Brooklyn in 2024."])
@@ -248,6 +250,7 @@ async def test_invalid_answer_is_regenerated_once(monkeypatch):
     assert out["answer"].startswith("There were 4,321")
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_twice_invalid_answer_falls_back_to_data_only(monkeypatch):
     calls = _writer(monkeypatch, ["Brooklyn is dangerous.", "It had 9,999 robberies."])
     out = await agent.answer(_answer_state())

@@ -58,8 +58,15 @@ class _Conn:
         return None
 
 
-def converse(cur, turns, writer=unwritable, patch=None, graph_down=None) -> list[SimpleNamespace]:
-    """turns: [(message, planner reply)]. `cur` is a cursor on the made-up database."""
+def converse(cur, turns, writer=None, patch=None, graph_down=None) -> list[SimpleNamespace]:
+    """turns: [(message, planner reply)]. `cur` is a cursor on the made-up database.
+
+    Answers with figures are written by code, as in production. With a `writer`, the code-written
+    answer is switched off and the writer's text goes through the validator instead: that is how the
+    second line of defence, which every code-written answer also passes, is tested on wrong text."""
+    if writer is not None:
+        patch = [(agent, "_code_built_data", lambda *_a: None), *(patch or [])]
+    writer = writer or unwritable
     sent, now, out = [], {}, []
 
     async def fetch(_conn, sql, params=None, max_rows=None):

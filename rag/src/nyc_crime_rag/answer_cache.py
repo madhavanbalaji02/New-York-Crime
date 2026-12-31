@@ -113,7 +113,7 @@ def cacheable(outcome: str, validation: dict | None, events: list[dict],
             v not in ("answered", "unavailable_by_design") for v in parts.values()):
         return False
     return (outcome == "answered" and bool(turn)
-            and (validation or {}).get("status") in ("passed", "regenerated")
+            and (validation or {}).get("status") in ("passed", "regenerated", "composed")
             and any(e["event"] == "token" for e in events))
 
 
@@ -136,7 +136,8 @@ def scrub_turn(turn: dict) -> dict:
 def scrub_last(last: dict) -> dict:
     sem = {k: v for k, v in (last.get("semantic") or {}).items() if k != "standalone_question"}
     # No user wording and no coordinates: a geocoded address keeps only its area entities.
-    places = [{k: v for k, v in p.items() if k not in ("mentioned", "point")}
+    # The area's own name stands in for the words used, so that a follow-up can build on it.
+    places = [{**{k: v for k, v in p.items() if k != "point"}, "mentioned": str((p.get("primary") or {}).get("name") or "")}
               for p in last.get("places", [])]
     return {**last, "semantic": sem, "places": places}
 

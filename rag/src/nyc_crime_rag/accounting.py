@@ -108,7 +108,8 @@ _TALK = [re.compile(rx, re.IGNORECASE) for rx in (
     r"\b(?:do\s+not|don['’]?t|please\s+do\s+not|never)\s+(?:describe|call|label|add|average|estimate|guess|round|assume|speculate|explain|say|make\s+up|invent|write)\b[^.?!;]*",
     r"\b(?:identify|mark|show|flag|treat(?:ing)?)\s+missing\s+data\b[^.?!;]*",
     r"\bwith\s+(?:regard|respect|regards)\s+to\b", r"\bin\s+regards?\s+to\b", r"\bwhen\s+it\s+comes\s+to\b", r"\bwhen\s+you\s+(?:adjust|account|control)\s+for\b",
-    r"\bin\s+(?:the\s+)?(?:nypd|police|official|public|open)\s+(?:data|records?|figures|statistics|database)\b", r"\b(?:by|from|to|with)\s+(?:the\s+)?(?:nypd|police|cops|authorities|compstat|city)\b",
+    r"\bin\s+(?:the\s+)?(?:nypd|police|official|public|open)\s+(?:data|records?|figures|statistics|database)\b", r"\b(?:reported|recorded|published|counted|logged|filed|collected|released|provided|registered|tracked|made|arrests?|data|figures|numbers|statistics)\s+(?:\w+\s+)?by\s+(?:the\s+)?(?:nypd|police|cops|authorities|compstat|city)\b",
+    r"\b(?:from|to|with)\s+(?:the\s+)?(?:nypd|police|cops|authorities|compstat|city)\b", r"\bby\s+(?:the\s+)?(?:nypd|compstat|city)\b",
     r"\b(?:where|which\s+area)\s+(?:i|we|he|she|they)\s+(?:live|lives|work|works|stay|moved)\b",
     r"\bin\s+(?:the\s+)?(?:numbers|figures|percent(?:age)?\s+terms|absolute\s+terms|raw\s+numbers|order|descending\s+order|ascending\s+order|play|contrast|question|mind)\b",
     r"\b(?:over|across|through(?:out)?)\s+(?:the\s+)?(?:time|years|period)\b", r"\bfrom\s+(?:most|least|highest|lowest)\s+to\s+(?:most|least|highest|lowest)\b",
@@ -230,6 +231,9 @@ def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Itera
         if _clause(toks, i):
             found.append((i + 1, min(i + 3, len(toks) - 1)))
             continue
+        if t.tag == "noun" and i > 2 and toks[i - 1].text.lower() in ("over", "about") and toks[i - 2].tag == "aux" and any(x.tag == "noun" for x in toks[:i - 2]):
+            found.append((i - 1, i))  # "how many murders were over drugs"
+            continue
         if t.tag == "situated":
             if _situates(toks, i):
                 found.append((i, i))
@@ -247,8 +251,37 @@ _PLAIN_CLAUSE = _w("happened happen occurred occur took take reported recorded f
 
 def _clause(toks: list[_Tok], i: int) -> bool:
     """"robberies that made the news": a clause of its own says which ones, in ordinary words."""
-    return toks[i].text.lower() in ("that", "which") and 0 < i < len(toks) - 1 and toks[i - 1].tag == "noun" and toks[i + 1].tag == "plain" \
-        and toks[i + 1].text[:1].isalpha() and toks[i + 1].text.lower() not in _PLAIN_CLAUSE
+    low = toks[i].text.lower()
+    if not 0 < i < len(toks) - 1 or not _counted_before(toks, i):
+        return False
+    j = i + 1
+    nxt = toks[j].text.lower()
+    if low in ("that", "which", "who"):
+        while j < len(toks) - 1 and (toks[j].tag == "aux" or toks[j].text.lower() in ("later", "then", "also", "ever", "actually")):
+            j += 1  # "that were later withdrawn"
+        nxt = toks[j].text.lower()
+        if nxt == "took":
+            return j + 1 < len(toks) and toks[j + 1].text.lower() != "place"
+        return toks[j].tag in ("plain", "situated", "unknown") and nxt[:1].isalpha() and nxt not in _PLAIN_CLAUSE
+    if low in ("where", "when", "while"):  # "where the suspect ran"
+        while j < len(toks) - 1 and toks[j].text.lower() in _DET:
+            j += 1
+        return toks[j].text.lower() in _PEOPLE
+    if low in _ACTED and toks[i].tag in ("plain", "situated"):  # "robberies in Brooklyn in 2024 led to prison"
+        return nxt in ("to", "the", "a", "an", "over", "more", "less", "into")
+    return False
+
+
+_PEOPLE = _w("suspect suspects victim victims he she they someone somebody nobody police officer officers people")
+_ACTED = _w("went led made took ended resulted ran cost lasted involved used caught turned")
+
+
+def _counted_before(toks: list[_Tok], i: int) -> bool:
+    """Is the thing counted before `i`, with only its places, dates and small words in between?"""
+    j = i - 1
+    while j >= 0 and (toks[j].tag in ("known", "aux") or toks[j].text.lower() in _DET or toks[j].text.lower() in ("in", "on", "during", "for", "from", "since", "between", "to", "and", "of", "at", "near", "city", "nyc", "en")):
+        j -= 1
+    return j >= 0 and toks[j].tag == "noun"
 
 
 def _situates(toks: list[_Tok], i: int) -> bool:
@@ -265,6 +298,8 @@ def _situates(toks: list[_Tok], i: int) -> bool:
         return True
     if i > 1 and (toks[i - 1].tag == "noun" or toks[i - 1].tag == "known" and toks[i - 1].text.islower()) and toks[i - 2].text.lower() in ("for", "over", "with", "by") and any(x.tag == "noun" for x in toks[max(0, i - 6):i - 2]):
         return True  # "robberies for drug money"
+    if i > 2 and toks[i - 1].text.lower() == "for" and toks[i - 2].tag == "aux" and any(x.tag == "noun" for x in toks[:i - 2]):
+        return True  # "how many murders were for money"
     if i + 1 < len(toks) and toks[i + 1].text.lower() in ("one", "ones") and any(x.tag == "noun" for x in toks[:i]):
         return True  # "new robberies against reopened ones"
     # back to a tying word, over the words that may stand between: "on his own wife", "when it was raining"
@@ -338,8 +373,8 @@ def _limits(toks: list[_Tok], i: int, subject: bool, has_types: bool) -> bool:
         return True
     if j > 0 and toks[j].text.lower() == "to" and _BEFALL.fullmatch(toks[j - 1].text):
         return True  # "robberies that happened to couriers"
-    if j >= 0 and toks[j].tag == "noun" and any(x.tag == "aux" for x in toks[j + 1:i]):
-        return True  # "the robberies were random"
+    if j >= 0 and any(x.tag == "aux" for x in toks[j + 1:i]) and (toks[j].tag == "noun" or _counted_before(toks, j + 1)):
+        return True  # "the robberies were random", "the robberies in 2023 were fake"
     # an area cut down: "Brooklyn waterfront"
     if i and toks[i - 1].tag == "known" and scope.find(toks[i - 1].text).areas and (
             _CAP.match(t.text) or t.text.lower() in _WHERE):

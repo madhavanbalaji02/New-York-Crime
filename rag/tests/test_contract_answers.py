@@ -118,7 +118,9 @@ def test_partial_years_and_the_two_sides_of_a_share_are_explained(cur):
     assert "2021 is counted from 2021-11-28 only, not the whole year." in r.answer
     r = pipeline.converse(cur, [("What share of robberies were in Brooklyn in 2025?",
                                  {"places": ["Brooklyn"], "metric": "share", **ROB})])[-1]
-    assert "Part: in Brooklyn. Whole: all complaint records (Robbery)." in r.answer
+    row = r.table["rows"][0]
+    assert r.answer == (f"Of the {row['all_complaints']:,} reported robberies in New York City in 2025, {row['matching']:,} "
+                        f"({row['share_pct']}%) were in Brooklyn.")
 
 
 # ── stored answers ───────────────────────────────────────────────────────────────────────
@@ -229,7 +231,7 @@ def test_an_area_and_the_borough_around_it_are_never_added_up(cur):
 @needs_pg
 def test_a_subway_figure_says_subway_only_when_code_writes_the_answer(cur):
     r = pipeline.converse(cur, [("How many robberies were in the subway in 2025?", {"subway_premises": True, **ROB})])[-1]
-    assert r.status == "data_only" and "Location: subway only" in r.answer
+    assert r.status == "composed" and "reported robberies in the subway in New York City in 2025" in r.answer
 
 
 @needs_pg
@@ -301,7 +303,7 @@ SUMMER = {"crime_types": ["Robbery"], "time_start": "2024-06-01", "time_end": "2
 
 
 def _average(answer: str) -> float:
-    return float(re.search(r"Average per (?:month|year): ([\d,.]+) \(over", answer)[1].replace(",", ""))
+    return float(re.search(r"(?:Average per (?:month|year): |There were )([\d,.]+)", answer)[1].replace(",", ""))
 
 
 @needs_pg
