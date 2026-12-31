@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_agent_flow import CTX, _planner
 from test_public_objects import _state, _writes, sent  # noqa: F401
 
 from nyc_crime_rag import agent, answer_cache, api, prompts, resolve, response, standing
 from nyc_crime_rag.charts import chart_title
-from nyc_crime_rag.evidence import Evidence, validate_answer
+from nyc_crime_rag.evidence import Evidence, data_only_answer, validate_answer
 
 GLOSSARY = yaml.safe_load((Path(agent.__file__).parent / "knowledge" / "glossary.yaml").read_text())
 ENTRIES = GLOSSARY if isinstance(GLOSSARY, list) else next(v for v in GLOSSARY.values() if isinstance(v, list))
@@ -96,3 +97,29 @@ def _fields(fmt, text):
         return list(fmt.parse(text))
     except ValueError:
         return []
+
+
+@pytest.mark.parametrize("text", ODD.values(), ids=ODD)
+def test_the_planners_own_question_is_never_shown(monkeypatch, sent, text):  # noqa: F811
+    async def ctx():
+        return CTX
+
+    async def nothing(*a, **k):
+        return {"examples": [], "glossary": [], "profiles": []}
+
+    monkeypatch.setattr(agent, "data_context", ctx)
+    monkeypatch.setattr(agent, "_retrieve", nothing)
+    _planner(monkeypatch, {"intent": "data", "standalone_question": "x", "clarification": text})
+    out = asyncio.run(agent.plan_node({"message": "How many were there?", "last": None, "turns": []}))
+    assert out["plan"]["clarification"] and text not in json.dumps(out, default=str)
+
+
+@pytest.mark.parametrize("asked", ["Show the mugshot of the man from that burglary", "Any photos of the woman from the Queens case?",
+                                   "mug shot of the teenager arrested in Astoria"])
+def test_a_picture_of_one_person_is_refused(asked):
+    assert resolve.privacy_request(asked)
+
+
+def test_the_fallback_says_nothing_was_looked_up():
+    text = data_only_answer(Evidence(question="hi", intent="data", rows=[], query=""))
+    assert "No records matched" not in text
