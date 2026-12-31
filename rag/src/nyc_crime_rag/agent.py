@@ -694,7 +694,7 @@ async def route_node(state: State) -> dict:
     alternative = None
     spots = [p for p in places if p.get("point")]
     pattern = safety.historical_pattern_request(state.get("message", ""))
-    lost = [u for u in unresolved if u in (plan.get("buildings") or []) and limits.PLACE_NAME.match(u)]
+    lost = [u for u in unresolved if u in (plan.get("buildings") or []) and limits.PLACE_NAME.match(u) and scope.norm(u) in scope.norm(state.get("message", ""))]
     if intent == "data" and not pattern and not plan.get("clarification") and (spots or lost):
         # A street, an address or a building: the records are not published that finely, so there
         # is no figure for it. The neighborhood is offered as what it is, a wider alternative.
@@ -1832,7 +1832,7 @@ async def answer(state: State) -> dict:
         spec = meta.get("chart")
         if state.get("route") == "pattern":
             spec = {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}
-        if spec and validation["status"] != "code_built":
+        if spec and validation["status"] not in ("code_built", "composed"):
             spec = {**spec, "title": chart_title(spec, columns)}  # never the model's own title
         chart = build_chart(spec, columns, rows)
         if state.get("route") == "pattern":

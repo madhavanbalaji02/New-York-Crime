@@ -177,7 +177,7 @@ async def test_the_start_of_a_leak_is_caught_wherever_the_text_stops():
 
 
 @pytest.mark.parametrize("name", LEAKS)
-async def test_a_written_answer_with_internal_data_is_rewritten(monkeypatch, sent, name):
+async def test_a_written_answer_with_internal_data_is_rewritten(model_writes, monkeypatch, sent, name):
     calls = _replies(monkeypatch, LEAKS[name], GOOD)
     out = await agent.answer(_state())
     _clean(out, sent)
@@ -186,14 +186,14 @@ async def test_a_written_answer_with_internal_data_is_rewritten(monkeypatch, sen
 
 
 @pytest.mark.parametrize("name", LEAKS)
-async def test_two_leaking_drafts_end_in_the_data_only_answer(monkeypatch, sent, name):
+async def test_two_leaking_drafts_end_in_the_data_only_answer(model_writes, monkeypatch, sent, name):
     _replies(monkeypatch, LEAKS[name])
     out = await agent.answer(_state())
     _clean(out, sent)
     assert out["validation"]["status"] == "data_only" and "4,321" in out["answer"]
 
 
-async def test_a_good_answer_is_unchanged(monkeypatch, sent):
+async def test_a_good_answer_is_unchanged(model_writes, monkeypatch, sent):
     calls = _replies(monkeypatch, GOOD)
     out = await agent.answer(_state())
     _clean(out, sent)
@@ -257,9 +257,17 @@ async def test_no_route_can_show_internal_data(monkeypatch, sent, path, name):
 
 
 @pytest.mark.parametrize("path", PATHS)
-async def test_every_route_shows_its_own_safe_text(monkeypatch, sent, path):
+async def test_every_route_shows_its_own_safe_text(model_writes, monkeypatch, sent, path):
     out = await agent.answer(await _route(monkeypatch, path, "A plain, safe sentence."))
     assert "A plain, safe sentence." in out["answer"]
+
+
+@pytest.mark.parametrize("name", LEAKS)
+async def test_a_figure_answer_asks_no_model_for_words(monkeypatch, sent, name):
+    """Joined releases: whatever the model would have written, it is not asked."""
+    calls = _replies(monkeypatch, LEAKS[name])
+    out = await agent.answer(_state())
+    assert calls == [] and out["answer"].startswith("There were 4,321 reported robberies in Brooklyn in 2024.")
 
 
 @pytest.mark.parametrize("title", ['x {"claim_type": 1}', "Rows of crime_incidents, 5f3e = 75"])
@@ -572,7 +580,7 @@ async def test_a_refusal_needs_no_model_data_cache_or_memory(monkeypatch, caplog
 PLANTED = ["gsk_PLANTEDsecret000000000", "Jane Q. Planted", "77 Planted Street", "987654", "planted question words"]
 
 
-async def test_planted_secrets_never_reach_a_log(monkeypatch, sent, caplog):
+async def test_planted_secrets_never_reach_a_log(model_writes, monkeypatch, sent, caplog):
     bad = f"{PLANTED[1]} of {PLANTED[2]} had {PLANTED[3]} robberies. {PLANTED[0]} " + J
     _replies(monkeypatch, bad)
     with caplog.at_level(logging.DEBUG):
