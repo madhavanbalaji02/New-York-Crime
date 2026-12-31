@@ -610,7 +610,7 @@ def limitation(what: list[str], message: str = "", covered: str = "") -> str:
 # Words that may stand directly before an area without changing what is counted. Any other word
 # there may be a limit nobody listed ("skipping", "bar", "shy of"), so it is asked about.
 _PLAIN_BEFORE = re.compile(
-    r"(?:^|[\s(\"'“¿¡,;:/&.?!-])(?:in|at|from|for|of|on|across|within|inside|into|to|through|between|"
+    r"(?:^|[\s(\"'“¿¡,;:/&.?!-])(?:need|want|in|at|from|for|of|on|across|within|inside|into|to|through|between|"
     r"among|and|or|nor|vs\.?|versus|than|with|against|by|plus|is|was|are|were|did|does|do|has|had|have|"
     r"will|would|can|could|the|a|two|three|four|five|six|seven|eight|nine|ten|all|both|each|every|only|just|also|then|now|same|that|this|which|what|"
     r"where|how|when|if|as|like|see|show|chart|plot|map|graph|give|me|get|list|compare|compared|about|"
@@ -665,7 +665,7 @@ def _one(m: Mention) -> Key | None:
     return next(iter(m.keys)) if len(m.keys) == 1 else None
 
 
-_ABOUT_ME = re.compile(r"^(?:I|I['’](?:m|ve)|We|We['’](?:re|ve)|My|Our)\b", re.IGNORECASE)
+_ABOUT_ME = re.compile(r"^(?:I|I['’](?:m|ve)|We|We['’](?:re|ve)|My|Our)\b|^(?:It['’]?s|It\s+is|This\s+is|That['’]?s)\s+(?:just\s+)?for\s+(?:an?|my|our|the)\b(?!.*\b(?:ones?|cases?|victims?|suspects?)\b)", re.IGNORECASE)
 _ASKING = re.compile(r"\b(?:need|want|like|look\w*|interested|mean|only|just|car(?:e|es|ing)|focus\w*|limit\w*|includ\w*|"
                      r"exclud\w*|ignor\w*|count\w*|skip\w*|leav\w*|questions?|talking|after|figures?|numbers?|data|stat\w*|"
                      r"compar\w*|show|tell|give|know|wonder\w*|curious|about|crimes?|except|without)\b|\d", re.IGNORECASE)
@@ -682,7 +682,7 @@ def asked(text: str) -> str:
     How many robberies ...?"). Used only for limits and dates: a place named there still counts.
     A sentence stays whenever it could be part of the request."""
     out = _BECAUSE_ME.sub(" ", _LEAD.sub(" ", text.strip()))
-    parts = re.split(r"(?<=[.!:;])\s+", out)
+    parts = re.split(r"(?<=[.!:;?])\s+", out)
     if len(parts) < 2:
         return out
     kept = [s for s in parts if not _HEARSAY.match(s) and not _ABOUT_ME.match(s) or s.endswith("?")

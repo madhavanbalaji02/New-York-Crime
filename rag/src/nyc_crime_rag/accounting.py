@@ -95,6 +95,19 @@ hard fast quick long big small little happy fun good bad single unique random st
 _PRONOUN = _w("it they he she i we you someone somebody anyone nobody everybody victim victims person people suspect suspects")
 # Whole phrases that limit nothing though a word in them might look like it.
 _TALK = [re.compile(rx, re.IGNORECASE) for rx in (
+    # Who recorded it, and that it was recorded: true of every row, so no limit. A closed set of verbs.
+    (r"\b(?:did|does|do|has|have|had)\s+(?:the\s+)?(?:nypd|police(?:\s+(?:officers|department))?|officers|cops|department|authorities)\s+(?:actually\s+)?"
+     r"(?:record|report|log|receive|document|register|note|count|take|handle|make|get|see|have|file|publish|list|arrest)(?:e?d)?\b"),
+    r"\b(?:received|documented|registered|catalogu?ed|entered|lodged|submitted|noted|filed)\b(?=\s+(?:in|by|for|from|with|on|during|across|citywide)\b|\s*[?.!,]|\s*$)",
+    r"\b(?:is|are|was|were|be|been|have|has|had)\s+(?:\w+\s+)?on\s+(?:the\s+)?(?:file|record|the\s+books)\b|\bon\s+(?:file|the\s+books)\b",
+    r"\b(?:show(?:s|ed|n)?|turn(?:s|ed)?|come|comes|came)\s+up\s+in\s+(?:the\s+|your\s+)?(?:\d{4}\s+)?(?:data|records?|figures|numbers|reports?|statistics|stats|database)\b",
+    r"\b(?:years?|months?)\s+(?:earlier|later)\b", r"\b(?:typical|average|normal|usual)\s+(?:year|month)\b", r"\bnew\s+year['’]?s\s+(?:eve|day)\b",
+    r"\bduring\s+(?:the\s+)?(?:covid(?:-19)?|pandemic)\b(?=\W+(?:in\s+)?(?:19|20)\d\d\b)",  # the years say which period
+    r"\b(?:I|we)\s+(?:hear|heard|read|saw|think|thought|believe|feel)\s+(?:that\s+)?(?:overall\s+)?crime\s+(?:is|was|has)\b", r"\bhow\s+many\s+(?:residents|people|inhabitants)\s+live\s+in\b",
+    r"\b(?:nobody|no\s+one)\s+I\s+know\b", r"\bcalculated\s+(?:rates?|percentages?|shares?|changes?)\b", r"\bsupporting\s+(?:data|figures|numbers)(?:\s+and\s+(?:the\s+)?query)?\b",
+    r"\b(?:rack(?:s|ed)?\s+up|unfold(?:s|ed)?)\b", r"\b(?:the\s+)?(?:key|main|basic|headline)\s+(?:numbers?|figures?|stat(?:istic)?s)\b",
+    r"\b(?:what|which)\s+parts?\s+of\s+(?:the\s+city|town|nyc|new\s+york)\b", r"\bis\s+(?:that|this|it)\s+(?:right|true|correct|accurate)\b",
+    r"\b(?:many\s+)?thanks?(?:\s+you)?\s+(?:in\s+advance|so\s+much|a\s+(?:lot|million|bunch))\b", r"\bif\s+(?:you\s+(?:have|can|could|would|don['’]?t\s+mind)(?:\s+(?:it|them|that))?|possible|available|that['’]?s\s+(?:ok|okay|possible))\b",
     r"\bby\s+the\s+way\b", r"\bin\s+(?:other\s+words|short|general|particular|fact|detail|total|all|a\s+nutshell|terms\s+of|comparison)\b",
     r"\b(?:as|in|with|using|into|on)\s+an?\s+(?:\w+\s+)?(?:table|charts?|graph|plot|list|map|sentence|paragraph|summary|spreadsheet|bar\s+\w+|line\s+\w+|slide|format)\b",
     r"\b(?:bar|line|pie|column)\s+(?:chart|graph|plot)\b",
@@ -145,6 +158,8 @@ class Account:
 
     supported: list[str] = field(default_factory=list)
     ambiguous: list[str] = field(default_factory=list)
+    toks: list = field(default_factory=list)  # every word, with what the readers made of it
+    strict: frozenset = frozenset()  # the words standing where a limit stands, ordinary ones included
 
 
 @dataclass
@@ -157,7 +172,7 @@ class _Tok:
 
 def _type_words() -> re.Pattern:
     words = sorted({*semantic.CRIME_TYPE_WORDS, *(t.lower() for t in semantic.CRIME_TYPES)}, key=len, reverse=True)
-    return re.compile(r"\b(?:" + "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in words) + r")\w*", re.IGNORECASE)
+    return re.compile(r"\b(?:" + "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in words) + r")(?!less|like|wide)\w*", re.IGNORECASE)
 
 
 _TYPES = _type_words()
@@ -248,7 +263,26 @@ def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Itera
             continue
         if _limits(toks, i, subject, has_types):
             found.append((i, i))
-    return Account(supported=[t.text for t in toks if t.tag == "known"], ambiguous=_phrases(toks, found, text))
+    return Account(supported=[t.text for t in toks if t.tag == "known"], ambiguous=_phrases(toks, found, text), toks=toks,
+                   strict=_strict(toks, text, has_types))
+
+
+def _strict(toks: list[_Tok], text: str, has_types: bool) -> frozenset[int]:
+    """The words that stand where a limit stands, when no word outside the closed frame of a question
+    (constraints.py) is taken for harmless: ordinary words are read as unknown ones."""
+    from nyc_crime_rag import constraints
+
+    bare = [_Tok(t.text, t.a, t.b, "unknown") if constraints.weak(t) else t for t in toks]
+    subject = any(t.tag == "noun" for t in bare)
+    out = {i for i, t in enumerate(bare) if t.tag == "unknown" and _limits(bare, i, subject, has_types)}
+    for i, t in enumerate(bare):
+        if t.tag == "not" and (hit := _negates(bare, i)) is not None:
+            out |= set(range(i, hit + 1))
+        if _clause(bare, i):
+            out |= set(range(i + 1, min(i + 4, len(bare))))
+    for a, b in (*meaning.narrowed(bare, text), *filter(None, [meaning.head(bare)])):
+        out |= set(range(a, b + 1))
+    return frozenset(out)
 
 
 _BEFALL = re.compile(r"(?:happen(?:ed|s|ing)?|occurr?(?:ed|s|ing)?|done|inflicted|committed)", re.IGNORECASE)

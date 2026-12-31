@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from nyc_crime_rag import accounting, dates, meaning, scope, semantic
+from nyc_crime_rag import accounting, constraints, dates, meaning, scope, semantic
 from nyc_crime_rag.compiler import Unsupported
 from nyc_crime_rag.resolve import dates_in
 from nyc_crime_rag.resolve import today_nyc as resolve_today
@@ -360,7 +360,7 @@ def records_mixed(plan: dict, message: str) -> str | None:
     return None
 
 
-def unsupported(plan: dict, message: str) -> list[Declined]:
+def unsupported(plan: dict, message: str, claims: list[dict] | None = None) -> list[Declined]:
     """Every limit in the user's words that the plan does not hold: the ones known to have no field,
     and the unknown words that stand where a limit stands (accounting.py)."""
     text = message
@@ -412,7 +412,9 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
         blank(r"\b(?:guns?|weapons?|firearms?)\b")
     if types and types <= {"Murder", "Negligent Homicide"} and plan.get("dataset") in (None, "complaints"):
         blank(r"\b(?:killed|died|deaths?|dead|deadliest|muertos|murieron)\b")
-    if (back := _REMOVE.search(text)) and back["o"] and not re.search(r"\bhow\s+many\b", back["o"], re.IGNORECASE):
+    if (back := _REMOVE.search(text)) and back["o"] and not re.search(r"\bhow\s+many\b", back["o"], re.IGNORECASE) \
+            and not (semantic.crime_types_in(message[:back.start()]) and not re.match(r"forget|never|olvid", back[0], re.IGNORECASE)
+                     and not ((f := scope.find(message)).cut or f.swapped)):
         text = text[:back.start()] + " " * (back.end() - back.start()) + text[back.end():]  # "forget the knife" sets no limit
         taken.append(back.span())
     taken += [m.span() for m in _WIDEN.finditer(text)]
@@ -463,6 +465,11 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
         if _DATE_WORDS.fullmatch(phrase):
             continue  # "excluding December": periods.py ends the period before it, or asks
         out.append(Declined("words", f'I have no filter for "{phrase}"', "I can give the figure without it.", ambiguous=True))
+    if claims is not None and not out:
+        for o in constraints.check(message, claims, got.toks, got.strict.__contains__, plan, semantic.crime_types_in(message)):
+            if _DATE_WORDS.fullmatch(o.phrase):
+                continue
+            out.append(Declined("words", f'I have no filter for "{o.phrase}"', "I can give the figure without it.", ambiguous=True))
     return out
 
 

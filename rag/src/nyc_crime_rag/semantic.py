@@ -260,6 +260,8 @@ def normalize(plan: dict, message: str) -> dict:
     else:
         p["dataset"] = _records(p, message)
         p["about_arrests"], p["about_people"] = p["dataset"] == "arrests", p["dataset"] == "demographics"
+        if p["dataset"] == "arrests" and not _WHOSE.search(message):
+            p["role"] = None  # the planner's leftover: arrest records hold the people arrested
     if _ARREST_RATE.search(text):
         p["dataset"], p["metric"] = "arrests", "arrests_per_100_complaints"
     if _RATE.search(text) and p.get("metric") not in ("arrests_per_100_complaints",
@@ -651,7 +653,8 @@ def crime_types_in(text: str) -> list[str]:
     found: list[str] = []
     for word in sorted(CRIME_TYPE_WORDS, key=len, reverse=True):
         # A word start, not any substring: "grapes" and "skyscrapers" are not about rape.
-        rx = re.compile(rf"\b{re.escape(word)}")
+        # Nor a word that only starts like one: "weedless".
+        rx = re.compile(rf"\b{re.escape(word)}(?!less|like|wide)")
         if rx.search(low):
             low = rx.sub(" ", low)
             found += [t for t in CRIME_TYPE_WORDS[word] if t not in found]

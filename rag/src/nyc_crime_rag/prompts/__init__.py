@@ -95,6 +95,20 @@ Fields:
   subway_premises (crimes inside the subway), role (victim | suspect), age_group
   (<18, 18-24, 25-44, 45-64, 65+), sex (Male | Female), shooting_measure (victims for
   "people shot", else incidents): only when the question says so; null/false otherwise.
+- constraints: for intent "data", one entry for EVERY phrase of the latest message that says what is
+  counted, where, when, who, how, or that narrows, splits, compares or leaves something out.
+  text: that phrase copied exactly from the latest message, as short as possible. Never reword it,
+  and never quote words that are not there. kind: dataset, measure (count, rate, share, change),
+  crime_type, place, excluded_place, period, person (sex, age, race, victim or suspect), severity
+  (felony, attempted), grouping, comparison, exclusion, denominator, ranking, output (chart, list),
+  unsupported, ambiguous, or aside.
+  unsupported: it narrows or measures something no field above can hold. The records do NOT hold:
+  flood or other zones, kinds of shop or building, streets, weapons, injuries, motives, relationships,
+  value of goods, how long anything took, how a case ended, weather, events, counts of stations,
+  officers or shops to divide by. ambiguous: you can't tell what it narrows.
+  aside: only who is asking, why, or politeness ("for my class", "thanks"). A word that describes
+  the crimes, places or people counted is never an aside, even when it seems unimportant. When
+  unsure between aside and unsupported, choose unsupported.
 - clarification: a short question to ask back ONLY when the request cannot be answered without
   it (e.g. an ambiguous place with no way to choose); otherwise null.
 - reason: at most 12 words."""

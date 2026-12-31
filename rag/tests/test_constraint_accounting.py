@@ -266,7 +266,8 @@ def test_an_unknown_limit_is_named_whatever_the_planner_dropped(cur, message, wo
 @needs_pg
 @pytest.mark.parametrize("message", CONVERSATION)
 def test_ordinary_talk_is_not_a_limit(cur, message):
-    right(cur, [(message, ROB)], **T, **Y25)
+    said = [{"text": "My boss", "kind": "aside"}] if "My boss" in message else []
+    right(cur, [(message, {**ROB, "constraints": said})], **T, **Y25)
 
 
 def test_accounting_tells_supported_from_unknown_words():

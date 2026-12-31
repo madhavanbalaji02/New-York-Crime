@@ -39,6 +39,7 @@ from nyc_crime_rag import (
     scope,
     semantic,
 )
+from nyc_crime_rag import constraints as constraints_mod
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import (
     Clarify,
@@ -48,6 +49,7 @@ from nyc_crime_rag.compiler import (
     plan_period,
 )
 from nyc_crime_rag.config import settings, today_ny, window_start
+from nyc_crime_rag.constraints import Constraint
 from nyc_crime_rag.evidence import Evidence, data_only_answer, validate_answer
 from nyc_crime_rag.knowledge.lookup import _match as _lookup_match
 from nyc_crime_rag.knowledge.lookup import aresolve_place
@@ -91,6 +93,7 @@ class Plan(semantic.SemanticFields):
     other_dataset: bool = False  # shootings or subway ridership: Postgres only
     wants_chart: Literal["auto", "yes", "no"] = "auto"
     refers_to_previous_result: bool = False
+    constraints: list[Constraint] = Field(default_factory=list)  # which words ask for what (constraints.py)
     reason: str = ""
 
 
@@ -526,7 +529,7 @@ async def plan_node(state: State) -> dict:
             if band or no_band:
                 planned["age_group"] = band
                 changed.append("age_group")
-        if data and not ask and not changed and not keep and not semantic.repeats(message) and not limits.unsupported(planned, message):
+        if data and not ask and not changed and not keep and not semantic.repeats(message) and not limits.unsupported(planned, message, raw.get("constraints") or []):
             ask = ("I couldn't tell what to change from the previous question. Please name the place, "
                    "the dates or the crime type you want.")
         planned = semantic.normalize(planned, message)
@@ -571,7 +574,9 @@ async def plan_node(state: State) -> dict:
             planned = limits.restore(planned, message)
         planned = limits.split_months(planned, message, *(d.isoformat() for d in plan_period(planned, ctx)))
         # Every limit in the words that no part of the plan holds: named, and no figure given.
-        declined = limits.unsupported(planned, scope.asked(message))
+        declined = limits.unsupported(planned, scope.asked(message), raw.get("constraints") or [])
+        if not declined and not clarification and (invented := constraints_mod.unsourced(planned, message, previous if follow_up else None)):
+            declined = [limits.Declined("unsourced", invented, "")]
         if isinstance(clarification, scope.Ask):
             declined.insert(0, limits.Declined(clarification.kind, str(clarification), "", yes=clarification.yes))
         elif not clarification and declined:
@@ -584,6 +589,7 @@ async def plan_node(state: State) -> dict:
     if clarification and not planned.get("clarification"):
         planned = {**planned, "clarification": clarification}
     turn_metrics().set(follow_up=bool(changed), dataset_version=ctx.get("dataset_version"))
+    planned = {k: v for k, v in planned.items() if k != "constraints"}  # used here, and not kept: it quotes the question
     return {**_RESET, "plan": planned, "context": ctx, "follow_up": changed,
             "reuse_places": reuse_places, "period_note": period_note,
             "turn_slots": new_slots, "preset_places": preset,
