@@ -91,6 +91,8 @@ class DerivedFields(BaseModel):
     # that lies in all of them). See compiler.Scope.
     area_mode: Literal["each", "together", "within"] = "each"
     cut_places: list[str] = Field(default_factory=list)  # areas to leave out
+    # "every precinct except the 75th": only records whose precinct is known, never those without one
+    cut_within: Literal["borough", "precinct", "council_district", "neighborhood"] | None = None
     types_left_out: list[str] = Field(default_factory=list)  # "thefts but not grand larcenies"
     with_home: bool = False  # bordering areas: the area itself is a row too
     language: str = "en"  # of the question: an answer is never reused for another language
@@ -255,12 +257,9 @@ def normalize(plan: dict, message: str) -> dict:
         p["dataset"], p["other_dataset"], p["subway_premises"] = "complaints", False, True
         if p.get("metric") == "share":
             p["dimensions"] = [d for d in p.get("dimensions") or [] if d != "station"]
-    elif p.get("about_people") and p.get("dataset") not in ("demographics",):
-        p["dataset"] = "demographics"
-    elif p.get("dataset") in (None, "complaints") and (p.get("about_arrests") or (
-            re.search(r"(?<!not )(?<!just )\barrest(?:s|ed|ees?)\b", positive(message), re.IGNORECASE) and not re.search(
-                r"\b(?:complaints?|reports?|reported|crimes|incidents?|with(?:out)?|lead|led|leads|result\w*|end(?:ed)?)\b", message, re.IGNORECASE))):
-        p["dataset"], p["about_arrests"] = "arrests", True  # "arrested for robbery" counts arrests
+    else:
+        p["dataset"] = _records(p, message)
+        p["about_arrests"], p["about_people"] = p["dataset"] == "arrests", p["dataset"] == "demographics"
     if _ARREST_RATE.search(text):
         p["dataset"], p["metric"] = "arrests", "arrests_per_100_complaints"
     if _RATE.search(text) and p.get("metric") not in ("arrests_per_100_complaints",
@@ -334,6 +333,33 @@ def normalize(plan: dict, message: str) -> dict:
     _rate_population(p, text)
     p["ranking_period"] = _ranking_period(p, text)
     return p
+
+
+ARRESTED = re.compile(r"(?<!not )(?<!just )\b(?:arrest(?:s|ed|ees?)|(?:taken|took|put|held)\s+(?:\w+\s+)?in(?:to)?\s+(?:police\s+)?custody|apprehended|"
+                       r"arrestos?|arrestad[oa]s?|detenid[oa]s?|detenciones)\b", re.IGNORECASE)
+# "robberies with no arrest", "led to an arrest": complaints, and a link the data does not have
+_ARREST_LINK = re.compile(r"\b(?:complaints?|reports?|reported|crimes|incidents?|with(?:out)?|lead|led|leads|result\w*|end(?:ed)?)\b", re.IGNORECASE)
+_WHOSE = re.compile(r"\b(?:victims?|suspects?|v[ií]ctimas?|sospechosos?)\b", re.IGNORECASE)
+
+
+def _records(p: dict, message: str) -> str:
+    """Which records are counted. The records named in the words or chosen by the planner come first;
+    that a question is "about people" decides nothing by itself: people are arrested, robbed, shot
+    and suspected, and each of those is a set of records of its own.
+
+    arrests       arrested people, also by age or sex
+    demographics  victims and suspects of complaints, by age, sex or race
+    complaints    reported crimes, whoever they happened to"""
+    said, planned = positive(message), p.get("dataset") or "complaints"
+    arrested, whose = bool(ARRESTED.search(said)), bool(_WHOSE.search(said))
+    if planned == "arrests" or p.get("about_arrests"):
+        return "demographics" if whose and not arrested else "arrests"
+    if arrested and not whose and (planned == "demographics" or not _ARREST_LINK.search(message)) and planned in ("complaints", "demographics"):
+        return "arrests"
+    if planned == "complaints" and p.get("about_people") and (
+            whose or p.get("role") or p.get("age_group") or p.get("sex") or {"age_group", "sex", "race"} & set(p.get("dimensions") or [])):
+        return "demographics"  # complaints hold no age, sex or race of their own
+    return planned
 
 
 def _counts_subway_records(p: dict, message: str, text: str) -> bool:
