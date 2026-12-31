@@ -3,6 +3,7 @@ replayed only for the same request, a missing border map gives no figure, and no
 query. Written answers here carry a correct figure and a correct claim; only the words are wrong."""
 
 import ast
+import asyncio
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import pytest
 from contract import pipeline, world
 
 import nyc_crime_rag
-from nyc_crime_rag import prompts, scope
+from nyc_crime_rag import agent, answer_cache, api, prompts, scope, semantic
 
 DSN = os.environ.get("RAG_TEST_PG_DSN")
 needs_pg = pytest.mark.skipif(not DSN, reason="RAG_TEST_PG_DSN not set (needs PostgreSQL)")
@@ -165,3 +166,121 @@ def test_every_query_text_in_the_chat_is_compiled_or_a_constant():
             assert ast.unparse(n.args[1]) == "compiled.sql"
     assert not [n for n in dir(prompts) if re.search("SQL|CYPHER|GRAPH_SCHEMA", n)]
     assert not [p.name for p in (SRC / "prompts").iterdir() if "sql" in p.name or "cypher" in p.name]
+
+
+def test_no_model_text_is_ever_run_by_the_graph_reader():
+    """The one graph query for borders is fixed text with the area as a parameter."""
+    from nyc_crime_rag.tools import neighbors
+
+    assert set(neighbors.QUERIES) == {"precinct", "neighborhood", "council_district"}
+    assert all("ADJACENT_TO" in q and "$id" in q for q in neighbors.QUERIES.values())
+
+
+# ── found by removing one safeguard at a time ────────────────────────────────────────────
+
+
+@needs_pg
+def test_a_share_with_an_unclear_whole_is_asked_about(cur):
+    r = pipeline.converse(cur, [("Share of robberies in Brooklyn 2025",
+                                 {"places": ["Brooklyn"], "metric": "share", **ROB})])[-1]
+    assert r.outcome == "clarify" and r.table is None and "whole" in r.answer
+
+
+@needs_pg
+def test_the_top_few_of_a_range_are_only_those(cur):
+    r = pipeline.converse(cur, [("Of precincts 40 to 52, which three had the biggest increase in robberies from 2024 to 2025?", {
+        "places": [f"{n}th Precinct" for n in range(40, 53)], "crime_types": ["Robbery"], "dimensions": ["precinct"],
+        "comparison": "between_periods", "sort": "desc", "top_n": 3, "time_start": "2024-01-01",
+        "time_end": "2025-12-31"})])[-1]
+    rows = r.table["rows"]
+    changes = [x["complaints_change"] for x in rows]
+    assert len(rows) == 3 and changes == sorted(changes, reverse=True)
+
+
+@needs_pg
+def test_the_top_two_of_three_named_precincts_are_only_those(cur):
+    r = pipeline.converse(cur, [("Which two of the 14th, 25th and 40th Precincts had the most robberies in 2025?", {
+        "places": ["14th Precinct", "25th Precinct", "40th Precinct"], "dimensions": ["precinct"], "sort": "desc",
+        "top_n": 2, **ROB})])[-1]
+    counts = [x["complaints"] for x in r.table["rows"]]
+    assert len(counts) == 2 and counts == sorted(counts, reverse=True)
+
+
+@needs_pg
+def test_an_area_and_the_borough_around_it_are_never_added_up(cur):
+    out = pipeline.converse(cur, [("Compare robberies in the 75th Precinct and Brooklyn in 2025",
+                                   {"places": ["75th Precinct", "Brooklyn"], "comparison": "between_areas", **ROB})])[-1]
+    ev = agent.build_evidence(out.final)
+    figures = {r["area"]: r["complaints"] for r in out.table["rows"]}
+    assert set(figures) == {"75th Precinct", "Brooklyn"}
+    assert "total" not in (ev.summary.get("complaints") or {}) and str(sum(figures.values())) not in json.dumps(ev.summary)
+
+
+@needs_pg
+def test_a_subway_figure_says_subway_only_when_code_writes_the_answer(cur):
+    r = pipeline.converse(cur, [("How many robberies were in the subway in 2025?", {"subway_premises": True, **ROB})])[-1]
+    assert r.status == "data_only" and "Location: subway only" in r.answer
+
+
+@needs_pg
+@pytest.mark.parametrize("message,plan", [
+    ("How many robberies were there in Queens in 2025?", {"places": ["Queens"], **ROB}),
+    ("How many robberies were there in 2025 except in Brooklyn?", {"places": ["Brooklyn"], **ROB}),
+    ("How many robberies were in the subway in 2025?", {"subway_premises": True, **ROB}),
+])
+def test_the_final_gate_stops_a_query_that_lost_its_limit(cur, message, plan):
+    """Even if every earlier step failed: the compiler is replaced by one that forgets the limit."""
+    real = agent.compile_plan
+
+    def forgets(plan, places, ctx, **kw):
+        return real({**plan, "subway_premises": None, "area_mode": "each"}, [], ctx, **kw)
+
+    r = pipeline.converse(cur, [(message, plan)], patch=[(agent, "compile_plan", forgets)])[-1]
+    assert r.outcome == "query_error" and r.table is None and r.query is None
+    assert "I couldn't confirm a figure" in r.answer
+
+
+@needs_pg
+def test_that_precinct_is_asked_about_when_no_precinct_was_named(cur):
+    turns = [("How many robberies were there in Queens in 2025?", {"places": ["Queens"], **ROB}),
+             ("What percentage of arrests were women in that precinct in 2025?",
+              {"dataset": "arrests", "about_arrests": True, "metric": "share", "sex": "Female", **Y25})]
+    r = pipeline.converse(cur, turns)[-1]
+    assert r.outcome == "clarify" and "precinct" in r.answer.lower() and r.table is None
+
+
+def test_every_plan_field_and_area_role_is_part_of_the_cache_key():
+    base = {**semantic.SemanticFields().model_dump(), **semantic.DerivedFields().model_dump()}
+    here, cut = pipeline.place("borough", "Queens"), {**pipeline.place("borough", "Queens"), "cut": True}
+    keys = [answer_cache.plan_hash(base, [here]), answer_cache.plan_hash(base, [cut]), answer_cache.plan_hash(base, [])]
+    for name in base:
+        if name not in answer_cache.PLAN_TEXT:
+            keys.append(answer_cache.plan_hash({**base, name: "changed"}, [here]))
+    assert len(set(keys)) == len(keys) and len(keys) > 20
+
+
+def test_the_reply_path_checks_what_a_stored_answer_covers(monkeypatch):
+    events = [{"event": "token", "data": "There were 999 robberies in New York City in 2025."}]
+    last = {"covers": scope.Covered(city=True).as_dict(), "semantic": {}, "places": []}
+    sent, saved = [], []
+
+    async def get_answer(*_a, **_k):
+        return events, {"answer": events[0]["data"]}, last
+
+    class Graph:
+        async def aupdate_state(self, *a, **_k):
+            saved.append(a)
+
+    class Channel:
+        async def send(self, e):
+            sent.append(e)
+
+    monkeypatch.setattr(api.answer_cache, "get_answer", get_answer)
+    monkeypatch.setattr(api, "settings", lambda: type("S", (), {"groq_model": "m"}))
+    monkeypatch.setattr(api, "app_state", {"cp_pool": None, "graph": Graph()})
+
+    def replay(message):
+        return asyncio.run(api._replay_cached(message, {}, Channel(), [], {"dataset_version": "v"}))
+
+    assert replay("How many robberies were there in Queens in 2025?") is False and not sent and not saved
+    assert replay("How many robberies were there in 2025?") is True and sent == events and saved

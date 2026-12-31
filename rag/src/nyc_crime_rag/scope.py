@@ -734,6 +734,10 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
     f = find(message)
     s = find(p.get("standalone_question") or "")
     names = [n for n in p.get("places") or [] if isinstance(n, str) and n.strip() and not _NYC.match(n)]
+    if names_range(message):
+        # "precincts 40 to 52" written out by the planner: no precinct is numbered 51
+        names = [n for n in names if not (g := _raw_mentions(n)) or any(m.keys for m in g)]
+        p["places"] = [n for n in p.get("places") or [] if n in names or not isinstance(n, str) or _NYC.match(n)]
     known = names + [str(b) for b in p.get("buildings") or []]
 
     if f.cut_type:

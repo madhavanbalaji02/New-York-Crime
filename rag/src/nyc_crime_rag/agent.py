@@ -1,8 +1,8 @@
 """The LangGraph agent: plan -> route -> specialist -> answer (DESIGN.md sections 3-5).
 
 LLM calls per question: plan (1) + answer (1, or 2 when the first is rejected). No model writes
-a query: routing, place resolution, retrieval, SQL, guards, forecasts and chart assembly are code. Progress, tables, charts, queries and answer tokens are pushed to the API layer with
-LangGraph's stream writer as custom events.
+a query: routing, place resolution, retrieval, SQL, guards, forecasts and chart assembly
+are code. Progress, tables, charts, queries and answer tokens are pushed to the API layer with LangGraph's stream writer as custom events.
 """
 
 from __future__ import annotations

@@ -1306,9 +1306,13 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict,
     mode = plan.get("area_mode") or "each"
     kinds = {a["area_type"] for a in areas}
     with_city = bool(plan.get("with_city")) and bool(areas) and listed is None
-    if mode == "each" and listed is None and len(areas) > MAX_AREAS:
+    one_kind = len(kinds) == 1 and kinds <= set(NAME_JOIN) and len(areas) <= MAX_LISTED
+    if mode == "each" and listed is None and not with_city and one_kind and len(areas) > 1 and \
+            _dims(plan) == list(kinds):
+        listed, areas = areas, []  # "which two of precincts 14, 25 and 40": one ranked list
+    elif mode == "each" and listed is None and len(areas) > MAX_AREAS:
         # "precincts 40 to 52": one row per area instead of one block per area
-        if len(kinds) == 1 and kinds <= set(NAME_JOIN) and len(areas) <= MAX_LISTED and not _dims(plan):
+        if one_kind and not _dims(plan):
             listed, areas = areas, []
         else:
             return Clarify(f"I can compare at most {MAX_AREAS} areas at once; which ones matter most?")
