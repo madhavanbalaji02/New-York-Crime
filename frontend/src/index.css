@@ -2644,15 +2644,18 @@ tr.is-selected:hover td {
   cursor: default;
 }
 
-/* Temporary notice under the question box: the same quiet text as the line below it */
-.chat-scope-notice {
-  max-width: 68ch;
-  margin: -6px auto 0;
+/* Temporary notice: a second row inside the question box, as quiet as the line below the box */
+.composer:has(.chat-scope-notice) {
+  flex-wrap: wrap;
+}
+
+.composer .chat-scope-notice {
+  flex: 1 0 100%;
+  margin: -4px 0 0;
+  padding: 0 11px 5px 0;
   color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.5;
-  text-align: center;
-  text-wrap: balance;
+  line-height: 1.4;
 }
 
 .chat-privacy {
@@ -2663,10 +2666,6 @@ tr.is-selected:hover td {
   font-size: 12px;
   line-height: 1.5;
   text-align: center;
-}
-
-.chat-scope-notice + .chat-privacy {
-  margin-top: -12px;
 }
 
 .chat-panel {

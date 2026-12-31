@@ -12,7 +12,7 @@ test('the notice has the approved wording', () => {
   assert.equal(
     notice?.[1].trim(),
     'AI-generated answers may occasionally misinterpret geographic or location filters. Verify ' +
-      'important figures using the Query tab and underlying data.',
+      'important figures using the underlying data and query details.',
   )
 })
 
@@ -22,15 +22,18 @@ test('the notice describes the question box and is not announced as an alert', (
   assert.doesNotMatch(notice[0], /role="(alert|status)"|aria-live/)
 })
 
-test('the notice stays on the page during a conversation', () => {
-  const before = flat.slice(0, notice.index)
-  assert.ok(before.lastIndexOf('</form>') > before.lastIndexOf('{empty &&'))
+test('the notice is inside the question box, which stays on screen on every device', () => {
+  const form = flat.match(/<form className="composer".*?<\/form>/)?.[0] ?? ''
+  assert.ok(form.includes(notice[0]))
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  assert.match(css.match(/^\.composer \{[^}]*\}/m)[0], /position: sticky/)
+  assert.doesNotMatch(css, /chat-scope-notice[^{]*\{[^}]*display: none/)
 })
 
-test('the Query tab the notice points to exists', () => {
-  const src = (name) =>
-    readFileSync(new URL(`../src/components/chat/${name}`, import.meta.url), 'utf8')
-  // A tab in the expanded chart view; under an answer the same query is in "Data & query".
-  assert.match(src('ChartPanel.tsx'), /'Query'/)
-  assert.match(src('AssistantMessage.tsx'), /<summary>Data &amp; query<\/summary>/)
+test('an answer shows the data and query the notice points to', () => {
+  const answer = readFileSync(
+    new URL('../src/components/chat/AssistantMessage.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(answer, /<summary>Data &amp; query<\/summary>/)
 })

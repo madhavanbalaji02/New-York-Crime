@@ -369,12 +369,13 @@ export function ChatPage() {
               Ask
             </button>
           )}
+          {/* Temporary, until the chat's scope checks are live. It does not replace that fix.
+              Inside the box, which stays on screen, so phones show it without scrolling. */}
+          <p id="chat-scope-notice" className="chat-scope-notice">
+            AI-generated answers may occasionally misinterpret geographic or location filters.
+            Verify important figures using the underlying data and query details.
+          </p>
         </form>
-        {/* Temporary, until the chat's scope checks are live. It does not replace that fix. */}
-        <p id="chat-scope-notice" className="chat-scope-notice">
-          AI-generated answers may occasionally misinterpret geographic or location filters. Verify
-          important figures using the Query tab and underlying data.
-        </p>
         <p className="chat-privacy">
           {input.length > MAX_CHARS * 0.8 && (
             <span>
