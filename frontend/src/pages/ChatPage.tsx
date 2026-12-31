@@ -357,6 +357,7 @@ export function ChatPage() {
             rows={1}
             maxLength={MAX_CHARS}
             aria-label="Your question"
+            aria-describedby="chat-scope-notice"
             autoFocus
           />
           {busy ? (
@@ -369,14 +370,18 @@ export function ChatPage() {
             </button>
           )}
         </form>
+        {/* Temporary, until the chat's scope checks are live. It does not replace that fix. */}
+        <p id="chat-scope-notice" className="chat-scope-notice">
+          AI-generated answers may occasionally misinterpret geographic or location filters. Verify
+          important figures using the Query tab and underlying data.
+        </p>
         <p className="chat-privacy">
           {input.length > MAX_CHARS * 0.8 && (
             <span>
               {input.length}/{MAX_CHARS} ·{' '}
             </span>
           )}
-          AI can be wrong, please check the data and query. Questions are logged, so skip personal
-          info.
+          Questions are logged, so skip personal info.
         </p>
       </div>
 
