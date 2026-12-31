@@ -28,6 +28,7 @@ from nyc_crime_rag import (
     resolve,
     scope,
     semantic,
+    wording,
 )
 
 P24 = {**ROB, **Y(2024)}
@@ -204,10 +205,12 @@ def test_every_compiled_answer_says_what_it_covers(cur, turn):  # noqa: F811
 @pytest.mark.parametrize(("turn", "sentence", "why"), [
     (RANK, "{A} had fewer robberies than {C} in 2025. {A} had {0} and {C} had {1}.", "which the rows contradict"),
     (BKN, "Across the five boroughs there were {0} robberies in 2025.", "cover a smaller area")])
-def test_these_claims_are_found_by_this_check_itself(cur, turn, sentence, why):  # noqa: F811
+def test_these_claims_are_found_by_this_check_itself(monkeypatch, cur, turn, sentence, why):  # noqa: F811
     """Another check stops them too; this one must not depend on it."""
+    found, check = [], wording.problems
+    monkeypatch.setattr(wording, "problems", lambda *a: found.extend(got := check(*a)) or got)
     r = pipeline.converse(cur, [turn], writer=_all_claims(sentence))[-1]
-    assert r.status == "data_only" and any(why in p for p in r.problems), r.problems
+    assert r.status == "data_only" and any(why in p for p in found), found
 
 
 # ── one stored answer per question ───────────────────────────────────────────────────────
