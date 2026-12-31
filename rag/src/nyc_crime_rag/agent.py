@@ -1710,6 +1710,8 @@ async def answer(state: State) -> dict:
     elif state.get("route") == "clarify" or state.get("outcome") == "clarify":
         text = plan.get("clarification") or state.get("answer") or \
             "Could you say a little more about what you'd like to know?"
+        if not response.plain_sentence(text):  # a planner's words have no other check behind them
+            text = response.SAFE_QUESTION
         outcome = "clarify"
     elif state.get("outcome") == "unavailable":
         # A forecast that doesn't exist for that request: fixed text, no model call.
@@ -1718,6 +1720,9 @@ async def answer(state: State) -> dict:
         # Code-written: no model call, nothing from the rejected result.
         text, outcome = CONTRACT_FAILURE_REPLY, "query_error"
         validation = {"status": "contract_violation", "problems": []}
+    elif state.get("outcome") in ("no_valid_query", "query_error"):
+        # The lookup failed: nothing is known, so nothing is written about it (no model call).
+        text, outcome = response.QUERY_FAILED_REPLY, state["outcome"]
     else:
         ev = build_evidence(state)
         coded = _code_built_forecast(state, ev)
@@ -1778,7 +1783,7 @@ async def answer(state: State) -> dict:
         if state.get("route") == "pattern":
             spec = {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}
         chart = build_chart(spec, columns, rows)
-        if chart and response.leak(response.titles(chart)):  # the title is the model's own text
+        if chart and (response.leak(response.titles(chart)) or not response.plain_sentence(response.titles(chart))):  # the title is the model's own text
             chart = build_chart({**spec, "title": ""}, columns, rows)
         if state.get("route") == "pattern":
             chart = safety.pattern_chart(chart, state["pattern"], state["pattern"].get("lang", "en"))

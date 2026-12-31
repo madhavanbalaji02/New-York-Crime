@@ -145,6 +145,18 @@ def test_no_records_is_said_only_of_a_query_that_found_none(monkeypatch, sent):
     assert "4,321" in out["answer"] and none not in out["answer"]
 
 
+def test_a_failed_lookup_is_not_put_into_words_by_a_model(monkeypatch, sent):
+    calls = _writes(monkeypatch, "There were no burglaries in Brooklyn in 2024.")
+    for failed in ("query_error", "no_valid_query"):
+        out = asyncio.run(agent.answer(_state(rows=[], outcome=failed)))
+        assert out["answer"] == response.QUERY_FAILED_REPLY and out["outcome"] == failed and not calls
+
+
+def test_a_planner_question_with_machine_text_is_replaced(monkeypatch, sent):
+    odd = _state(route="clarify", rows=[], columns=[], query="", plan={**_state()["plan"], "clarification": "Rows of crime_incidents, 5f3e = 75?"})
+    assert asyncio.run(agent.answer(odd))["answer"] == response.SAFE_QUESTION
+
+
 def test_the_parts_of_a_replaced_answer_are_not_reported(monkeypatch, sent):
     monkeypatch.setattr(agent, "_code_built_forecast", lambda s, ev: (GOOD, {}, {"status": "code_built"}))
     monkeypatch.setattr(agent, "_quant_sections", lambda s, r: ["Total: 12 GROQ_API_KEY"])
