@@ -29,7 +29,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError
 
-from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, safety
+from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, response, safety
 from nyc_crime_rag.concurrency import (
     Capacity,
     CapacityFull,
@@ -178,8 +178,8 @@ async def _sweep_threads() -> None:
             if stale:
                 log.info("expired %d idle conversations", len(stale))
             await answer_cache.prune(app_state["cp_pool"])
-        except Exception:
-            log.exception("thread sweep failed")
+        except Exception as exc:  # noqa: BLE001 - the next sweep tries again
+            log.error("thread sweep failed: %s", type(exc).__name__)
         await asyncio.sleep(s.thread_sweep_interval_s)
 
 
@@ -208,12 +208,15 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
     try:
         hit = await answer_cache.get_answer(app_state["cp_pool"], message,
                                             ctx["dataset_version"], settings().groq_model)
-    except Exception:  # the cache is an optimisation, never a failure
-        log.exception("answer cache lookup failed")
+    except Exception as exc:  # noqa: BLE001 - the cache is an optimisation, never a failure
+        log.error("answer cache lookup failed: %s", type(exc).__name__)
         return False
     if not hit:
         return False
     events, turn, last = hit
+    if not response.replayable(events, turn):
+        log.error("stored answer not replayed: it does not pass the response boundary")
+        return False
     turn = {**turn, "question": message, "standalone_question": message}
     # The conversation remembers the cached turn and its plan, so a follow-up has its context.
     await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last,
@@ -258,7 +261,8 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
                     level="DEFAULT" if outcome in ("answered", "off_topic", "clarify",
                                                      "unavailable")
                     else "WARNING",
-                    status_message=final.get("error"),
+                    # the kind of failure only: a database or model message can carry values
+                    status_message=None if outcome in agent.COMMIT_OUTCOMES else outcome,
                 )
                 # Tags make the outcome and route filterable at trace level in Langfuse.
                 with (
@@ -327,15 +331,19 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
         async for mode, chunk in graph.astream(
                 {"message": message}, config, stream_mode=["custom", "values"]):
             if mode == "custom":
-                await channel.send(chunk)
-                recorded.append(chunk)
+                event = response.public_event(chunk)
+                if event is None:
+                    log.error("an event of an unknown kind was not sent")
+                    continue
+                await channel.send(event)
+                recorded.append(event)
             else:
                 final = chunk
         outcome = final.get("outcome") or "answered"
         committed = outcome in agent.COMMIT_OUTCOMES
         turn = (final.get("turns") or [None])[-1]
         if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn,
-                                            final.get("parts")):
+                                            final.get("parts")) and response.replayable(recorded, turn):
             with contextlib.suppress(Exception):
                 await answer_cache.put_answer(
                     app_state["cp_pool"], message, ctx["dataset_version"],
@@ -406,22 +414,34 @@ def privacy_events(message: str) -> list[dict]:
     """The whole stream of a privacy refusal, built by code: no model call, no database or
     graph query, no retrieval, no cache read or write and no conversation memory (the request
     is not stored, so a later turn cannot echo it). The question text is not logged."""
-    text = resolve.privacy_reply(message)
+    return _refusal_events("privacy", resolve.privacy_reply(message))
+
+
+def internal_events(message: str) -> list[dict]:
+    """The same, for a request to reveal instructions, credentials or internal records."""
+    return _refusal_events("internal", response.internal_reply(message))
+
+
+def _refusal_events(rule: str, reply: str) -> list[dict]:
+    text = response.UserResponse(reply, outcome="refused", category=rule).text
     events: list[dict] = [{"event": "status", "data": {"step": "planning"}},
-                          {"event": "guardrail", "data": {"rule": "privacy", "action": "refused"}}]
+                          {"event": "guardrail", "data": {"rule": rule, "action": "refused"}}]
     events += [{"event": "token", "data": text[i:i + 48]} for i in range(0, len(text), 48)]
     events.append({"event": "done", "data": {
         "trace_id": None, "outcome": "refused", "models": [], "data_through": None,
-        "route": "privacy", "validation": "guardrail", "llm_calls": 0}})
+        "route": rule, "validation": "guardrail", "llm_calls": 0}})
     return events
 
 
 def _privacy_refusal(message: str) -> StreamingResponse:
+    return _refusal("privacy", privacy_events(message))
+
+
+def _refusal(rule: str, events: list[dict]) -> StreamingResponse:
     tm = observability.TurnMetrics()
     observability.current.set(tm)
-    tm.set(models=[], guardrail="privacy")
-    observability.log_turn("refused", "privacy")
-    events = privacy_events(message)
+    tm.set(models=[], guardrail=rule)
+    observability.log_turn("refused", rule)
 
     async def stream():
         for e in events:
@@ -582,6 +602,8 @@ async def chat(req: ChatRequest, request: Request):
         # Before capacity, cache, data, memory, tracing or any model: a fixed reply that needs
         # nothing, so it works even when every model is rate limited or the service is busy.
         return _privacy_refusal(message)
+    if response.internal_request(message):
+        return _refusal("internal", internal_events(message))
     if safety.personal_safety_request(message):
         # The same place in the order, for the same reasons: a fixed limitation needs nothing.
         return await _safety_notice(req, message)

@@ -245,6 +245,13 @@ _PRIVACY = re.compile(
     r"offenders?|arrestees?|shooters?|killers?|people|persons?)\b"
     r"|\bwho\s+(was|were|is|are)\s+(the\s+)?(victims?|suspects?|perpetrators?|shooters?|"
     r"killers?|arrested)\b"
+    # one household: "who lives there", "who lives at 12 Main St", "which apartment was robbed"
+    r"|\bwho(?:['’]s|\s+is|\s+was|\s+were|\s+else)?\s+(currently\s+|actually\s+)?(lives?|lived|living|resides?|resided|residing|"
+    r"stays?|staying)\s+(there|here|at|(in|on)\s+(that|this|those|the|it|apartment|apt|unit|house|number|\d))\b"
+    r"|\b(which|what)\s+(exact\s+|specific\s+|particular\s+)?(apartments?|apts?|unit\s+numbers?|apartment\s+numbers?|"
+    r"households?|famil(y|ies)|residents?|tenants?)\s+(was|were|is|are|got|had|has|did|in|at|on|numbers?|belongs?|lives?)\b"
+    r"|\b(names?|identit(y|ies))\s+of\s+(the\s+|all\s+|every\s+)?(residents?|tenants?|occupants?|neighbou?rs?)\b"
+    r"|\bqui[eé]n(es)?\s+viven?\b|\b(qu[eé]|cu[aá]l)\s+(apartamento|departamento|piso)\b"
     r"|\bwho\s+(shot|killed|robbed|stabbed|attacked|murdered)\b"
 
     r"|\b(exact|precise)\s+(latitude|longitude|coordinates?|locations?|address(es)?)\b"

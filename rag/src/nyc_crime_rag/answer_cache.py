@@ -43,7 +43,8 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 )"""
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
-CACHE_SCHEMA = "5"  # 5: "when to go" answers are a fixed limitation or a code-built pattern
+# 5-public: only answers that passed the response boundary; earlier entries are never replayed.
+CACHE_SCHEMA = "5-public"  # 5: "when to go" answers are a fixed limitation or a code-built pattern
 PLAN_FIELDS = ("intent", "dataset", "metric", "dimensions", "time_grain", "comparison", "top_n",
                "sort", "requires_graph_relationships", "law_category", "completed",
                "subway_premises", "role", "age_group", "sex", "shooting_measure", "crime_types",

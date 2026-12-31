@@ -154,7 +154,7 @@ class TaskRegistry:
     def _done(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            log.error("background task %s failed: %r", task.get_name(), task.exception())
+            log.error("background task %s failed: %s", task.get_name(), type(task.exception()).__name__)
 
     def __len__(self) -> int:
         return len(self._tasks)
