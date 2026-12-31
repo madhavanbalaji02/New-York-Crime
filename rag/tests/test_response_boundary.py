@@ -271,7 +271,7 @@ async def test_a_figure_answer_asks_no_model_for_words(monkeypatch, sent, name):
 
 
 @pytest.mark.parametrize("title", ['x {"claim_type": 1}', "Rows of crime_incidents, 5f3e = 75"])
-async def test_a_chart_title_written_by_the_model_is_checked(monkeypatch, sent, title):
+async def test_a_chart_title_written_by_the_model_is_checked(model_writes, monkeypatch, sent, title):
     async def write(system, user):
         qid = re.search(r'"query_id": "(q_[0-9a-f]{10})"', user)[1]
         return GOOD, {"claims": [{**CLAIM, "evidence": {**CLAIM["evidence"], "query_id": qid}}],
