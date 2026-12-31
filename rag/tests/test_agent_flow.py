@@ -133,8 +133,10 @@ async def test_unresolved_place_asks_instead_of_answering_for_fewer_places(monke
     monkeypatch.setattr(agent, "aresolve_place", resolve)
     monkeypatch.setattr(agent, "_locate_building", no_building)
     plan = {**CASES["followup_type"][0], "places": ["Queens", "Atlantis"]}
-    out = await agent.route_node({"plan": plan, "context": CTX, "message": "x"})
-    assert out["route"] == "clarify" and "Atlantis" in out["plan"]["clarification"]
+    out = await agent.route_node({"plan": plan, "context": CTX,
+                                  "message": "Robberies in Queens and Atlantis"})
+    assert out["route"] == "clarify" and "I found Queens, but not the other place" in out["plan"]["clarification"]
+    assert "Atlantis" not in out["plan"]["clarification"]
 
 
 # ── multi-area forecasts ──

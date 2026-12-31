@@ -338,7 +338,8 @@ async def test_14_an_unsupported_geography_is_named(chat):
                    {"intent": "forecast", "crime_types": ["Robbery"], "places": ["Hoboken"]})
     asked_without_cost(chat)
     assert chat.slots["reason"] == "unsupported_geography"
-    assert "Hoboken" in chat.out["answer"] and "precincts" in chat.out["answer"]
+    assert "for that place" in chat.out["answer"] and "precincts" in chat.out["answer"]
+    assert "Hoboken" not in chat.out["answer"]  # a name nothing recognized is not repeated
     await chat.say("Queens")  # the stored request continues
     assert chat.out["outcome"] == "answered" and chat.plan["crime_types"] == ["Robbery"]
 

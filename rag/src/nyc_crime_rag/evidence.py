@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass, field
 
 from nyc_crime_rag import claims as claim_rules
+from nyc_crime_rag import people, resolve, response
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
 _BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
@@ -139,6 +140,24 @@ def _types_in(text: str) -> set[str]:
     return found
 
 
+# "No records matched", "there were no burglaries": true only of a result without rows or of zeros.
+_KINDS = (r"(?:records?|data|results?|figures?|information|complaints?|crimes?|incidents?|arrests?|shootings?|cases?|reports?|matches|robberies|burglaries|larcenies|thefts|murders|homicides|felonies|misdemeanors|"
+          r"assaults|rapes|felony\s+assaults)")
+_NOTHING = re.compile(
+    rf"\b(?:no|zero|not\s+any|(?<![\d.,])0)\s+(?:\w+\s+){{0,3}}?{_KINDS}\s+(?:\w+\s+){{0,2}}?(?:matched|found|were|was|are|is|exist|in|for|recorded|reported|available)\b|"
+    rf"\bnothing\s+(?:matched|was\s+(?:found|recorded|reported)|found)\b|\bno\s+(?:records?|results?|data)\s*(?:[.,;!]|$)|\b(?:did\s+not|didn['’]?t|could\s+not|couldn['’]?t)\s+(?:find|match|return)\s+any\s+(?:\w+\s+)?{_KINDS}|"
+    rf"\b(?:had|has|have|saw|recorded)\s+(?:no|zero|(?<![\d.,])0)\s+(?:\w+\s+){{0,2}}?{_KINDS}\b|\bnone\s+(?:were|was|matched)\b|\bthere\s+(?:were|was|are)\s+(?:no|zero)\s+(?:\w+\s+){{0,2}}?{_KINDS}\b|"
+    r"\bno\s+(?:hubo|se\s+(?:registr|encontr|report)\w+)\b", re.IGNORECASE)
+_PERSON_CLAIM = re.compile(r"\b(?:your|my)\s+(?:ex\b[\w-]*|neighbou?r|landlord|boss|husband|wife|co-?worker|roommate|boyfriend|girlfriend)\b[^.]*\b(?:arrest|record|convict|charg|wanted|criminal)|"
+                           r"\b(?:he|she)\s+(?:was|has\s+been|has\s+a)\s+(?:\w+\s+)?(?:arrested|charged|convicted|wanted|criminal|record)\b", re.IGNORECASE)
+
+
+def _shows_none(ev: Evidence) -> bool:
+    """Is one of the figures zero or missing, so that "none" can be said of it?"""
+    return ev.truncated or any(r.get(c) in (0, 0.0, None) for r in ev.rows for c in _metric_cols(ev)) or \
+        any((c.lower().startswith("no ") or " no " in c.lower()) for c in ev.caveats)
+
+
 def validate_answer(answer: str, ev: Evidence, claims: list | None = None
                     ) -> tuple[list[str], list[claim_rules.Checked]]:
     """(violations, validated claims). An empty violation list means the answer may be shown."""
@@ -156,6 +175,12 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         m = rx.search(answer)
         if m:
             problems.append(f"'{m.group(0)}': {why}")
+    if not answer.strip():
+        problems.append("the reply has no text")
+    if (ev.rows and not _shows_none(ev) or not ev.query) and _NOTHING.search(answer):
+        problems.append("says that nothing was found, but the query returned figures")
+    if people.names(answer, resolve.place_like) or _PERSON_CLAIM.search(answer):
+        problems.append("says something about one person")
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -263,8 +288,9 @@ def data_only_answer(ev: Evidence) -> str:
     if head:
         lines.append(" · ".join(head) + ".")
     if not ev.rows:
-        lines.append("No records matched this question.")
-        return "\n\n".join(lines)
+        if not ev.query:  # nothing was looked up, so nothing can be said about records
+            return response.NO_FIGURES_REPLY
+        return "\n\n".join(["No records matched this question.", *lines[1:]])
     metric_cols = _metric_cols(ev)
     dim_cols = [c for c in ev.columns if c not in metric_cols]
     if ev.comparison and all(
@@ -281,5 +307,5 @@ def data_only_answer(ev: Evidence) -> str:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")
     if ev.truncated:
         lines.append("The result was capped, so the table is not the complete result.")
-    lines += [f"Note: {c}" for c in ev.caveats[:2]]
+    lines += [f"Note: {c}" for c in ev.caveats[:4]]
     return "\n".join(lines)

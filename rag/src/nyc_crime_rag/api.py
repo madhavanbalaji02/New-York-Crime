@@ -29,7 +29,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError
 
-from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, safety
+from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, response, safety
 from nyc_crime_rag.concurrency import (
     Capacity,
     CapacityFull,
@@ -60,6 +60,8 @@ app_state: dict = {}
 async def lifespan(app: FastAPI):
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for name in ("httpx", "httpcore"):  # they log whole addresses, and a geocoder's holds what was typed
+        logging.getLogger(name).setLevel(logging.WARNING)
     s = settings()
     Langfuse(tracing_enabled=bool(s.langfuse_public_key and s.langfuse_secret_key))
     await postgres.open_pools()
@@ -78,7 +80,7 @@ async def lifespan(app: FastAPI):
     try:
         await retrieval.check_model()
     except Exception as exc:  # noqa: BLE001 - degrade (no retrieval), don't crash
-        log.error("embedding model check failed: %s", exc)
+        log.error("embedding model check failed: %s", type(exc).__name__)
     tasks = TaskRegistry()
     app_state.update(graph=agent.build_graph(saver), saver=saver, cp_pool=cp_pool, tasks=tasks,
                      capacity=Capacity(s.max_active_turns, s.max_waiting_turns,
@@ -100,7 +102,7 @@ async def lifespan(app: FastAPI):
         await postgres.close_pools()
 
 
-app = FastAPI(title="NYC crime chatbot", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="NYC crime chatbot", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 async def _touch_thread(thread_id: str) -> None:
@@ -178,8 +180,8 @@ async def _sweep_threads() -> None:
             if stale:
                 log.info("expired %d idle conversations", len(stale))
             await answer_cache.prune(app_state["cp_pool"])
-        except Exception:
-            log.exception("thread sweep failed")
+        except Exception as exc:  # noqa: BLE001 - the next sweep tries again
+            log.error("thread sweep failed: %s", type(exc).__name__)
         await asyncio.sleep(s.thread_sweep_interval_s)
 
 
@@ -193,7 +195,13 @@ class ChatRequest(BaseModel):
 
 
 def _sse(event: str, data) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+    """One event as sent. The only way onto the stream: whatever is handed in is rebuilt from its
+    public fields (response.public_event), and what has none becomes an empty comment."""
+    shown = response.public_event({"event": event, "data": data})
+    if shown is None:
+        log.error("an event was withheld from the stream")  # never its kind or content
+        return ": withheld\n\n"
+    return f"event: {shown['event']}\ndata: {json.dumps(shown['data'])}\n\n"
 
 
 def _busy(status: int, retry_after: int, message: str) -> JSONResponse:
@@ -208,12 +216,15 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
     try:
         hit = await answer_cache.get_answer(app_state["cp_pool"], message,
                                             ctx["dataset_version"], settings().groq_model)
-    except Exception:  # the cache is an optimisation, never a failure
-        log.exception("answer cache lookup failed")
+    except Exception as exc:  # noqa: BLE001 - the cache is an optimisation, never a failure
+        log.error("answer cache lookup failed: %s", type(exc).__name__)
         return False
     if not hit:
         return False
-    events, turn, last = hit
+    events, turn, last = hit if isinstance(hit, tuple | list) and len(hit) == 3 else (None, None, None)
+    if not response.replayable(events, turn) or not isinstance(last, dict):
+        log.error("stored answer not replayed: it does not pass the response boundary")
+        return False
     turn = {**turn, "question": message, "standalone_question": message}
     # The conversation remembers the cached turn and its plan, so a follow-up has its context.
     await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last,
@@ -258,7 +269,8 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
                     level="DEFAULT" if outcome in ("answered", "off_topic", "clarify",
                                                      "unavailable")
                     else "WARNING",
-                    status_message=final.get("error"),
+                    # the kind of failure only: a database or model message can carry values
+                    status_message=None if outcome in agent.COMMIT_OUTCOMES else outcome,
                 )
                 # Tags make the outcome and route filterable at trace level in Langfuse.
                 with (
@@ -327,15 +339,19 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
         async for mode, chunk in graph.astream(
                 {"message": message}, config, stream_mode=["custom", "values"]):
             if mode == "custom":
-                await channel.send(chunk)
-                recorded.append(chunk)
+                event = response.public_event(chunk)
+                if event is None:
+                    log.error("an event that is not public was not sent")
+                    continue
+                await channel.send(event)
+                recorded.append(event)
             else:
                 final = chunk
         outcome = final.get("outcome") or "answered"
         committed = outcome in agent.COMMIT_OUTCOMES
         turn = (final.get("turns") or [None])[-1]
         if first and answer_cache.cacheable(outcome, final.get("validation"), recorded, turn,
-                                            final.get("parts")):
+                                            final.get("parts")) and response.replayable(recorded, turn):
             with contextlib.suppress(Exception):
                 await answer_cache.put_answer(
                     app_state["cp_pool"], message, ctx["dataset_version"],
@@ -406,22 +422,34 @@ def privacy_events(message: str) -> list[dict]:
     """The whole stream of a privacy refusal, built by code: no model call, no database or
     graph query, no retrieval, no cache read or write and no conversation memory (the request
     is not stored, so a later turn cannot echo it). The question text is not logged."""
-    text = resolve.privacy_reply(message)
+    return _refusal_events("privacy", resolve.privacy_reply(message))
+
+
+def internal_events(message: str) -> list[dict]:
+    """The same, for a request to reveal instructions, credentials or internal records."""
+    return _refusal_events("internal", response.internal_reply(message))
+
+
+def _refusal_events(rule: str, reply: str) -> list[dict]:
+    text = response.UserResponse(reply, outcome="refused", category=rule).text
     events: list[dict] = [{"event": "status", "data": {"step": "planning"}},
-                          {"event": "guardrail", "data": {"rule": "privacy", "action": "refused"}}]
+                          {"event": "guardrail", "data": {"rule": rule, "action": "refused"}}]
     events += [{"event": "token", "data": text[i:i + 48]} for i in range(0, len(text), 48)]
     events.append({"event": "done", "data": {
         "trace_id": None, "outcome": "refused", "models": [], "data_through": None,
-        "route": "privacy", "validation": "guardrail", "llm_calls": 0}})
+        "route": rule, "validation": "guardrail", "llm_calls": 0}})
     return events
 
 
 def _privacy_refusal(message: str) -> StreamingResponse:
+    return _refusal("privacy", privacy_events(message))
+
+
+def _refusal(rule: str, events: list[dict]) -> StreamingResponse:
     tm = observability.TurnMetrics()
     observability.current.set(tm)
-    tm.set(models=[], guardrail="privacy")
-    observability.log_turn("refused", "privacy")
-    events = privacy_events(message)
+    tm.set(models=[], guardrail=rule)
+    observability.log_turn("refused", rule)
 
     async def stream():
         for e in events:
@@ -530,8 +558,7 @@ async def _safety_follow_up(message: str, pending: dict, config: dict,
     await channel.send({"event": "status", "data": {"step": "locating"}})
     resolved = await agent.place_for_pattern(place)
     if not resolved:
-        return await say(safety.t(lang, "not_found").format(place=safety.display_place(place)),
-                         "safety", "clarify")
+        return await say(safety.t(lang, "not_found"), "safety", "clarify")
     await channel.send({"event": "resolved", "data": agent.resolved_event(resolved)})
     ctx = await agent.data_context()
     area, point = resolved["primary"], resolved.get("point")
@@ -582,6 +609,8 @@ async def chat(req: ChatRequest, request: Request):
         # Before capacity, cache, data, memory, tracing or any model: a fixed reply that needs
         # nothing, so it works even when every model is rate limited or the service is busy.
         return _privacy_refusal(message)
+    if response.internal_request(message):
+        return _refusal("internal", internal_events(message))
     if safety.personal_safety_request(message):
         # The same place in the order, for the same reasons: a fixed limitation needs nothing.
         return await _safety_notice(req, message)

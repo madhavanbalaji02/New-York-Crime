@@ -32,8 +32,9 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import re
-import string
 from dataclasses import dataclass, field
+
+from nyc_crime_rag import labels
 
 # ── personal-safety requests ────────────────────────────────────────────────────────────
 
@@ -173,8 +174,10 @@ def extract_place(message: str) -> str | None:
     return None
 
 
-def display_place(place: str) -> str:
-    return string.capwords(place) if place == place.lower() else place
+def display_place(place: str, lang: str = "en") -> str:
+    """What a reply calls a place nothing has looked up yet: a name on our own lists, or "that
+    place". Never the words as typed: they can be anything."""
+    return labels.known(place) or ("ese lugar" if lang == "es" else "that place")
 
 
 # ── dates: "tomorrow", "20 December 2026", "Sunday" must agree (New York dates) ─────────
@@ -378,7 +381,7 @@ TEXT = {
                        "Sundays.”"),
         "need_date": ("Which date? Ask, for example: “Daily forecast of reported complaints in "
                       "Harlem for tomorrow.”"),
-        "not_found": ("I couldn't place “{place}” in a New York City neighborhood, so I can't "
+        "not_found": ("I couldn't place that location in a New York City neighborhood, so I can't "
                       "show its pattern. Try a neighborhood name or a street address."),
         "alerts": (
             "Official resources. This service has no live alerts and no information about "
@@ -425,7 +428,7 @@ TEXT = {
                        "histórico de denuncias por hora en Harlem los domingos»."),
         "need_date": ("¿Qué fecha? Pregunte, por ejemplo: «Pronóstico diario de denuncias en "
                       "Harlem para mañana»."),
-        "not_found": ("No pude ubicar «{place}» en un barrio de la ciudad de Nueva York, así que "
+        "not_found": ("No pude ubicar ese lugar en un barrio de la ciudad de Nueva York, así que "
                       "no puedo mostrar su patrón. Pruebe con el nombre de un barrio o una "
                       "dirección."),
         "alerts": (
@@ -451,21 +454,21 @@ def alerts_text(lang: str = "en") -> str:
     return t(lang, "alerts")
 
 
-def limitation(place: str | None, day: dt.date | None, lang: str = "en") -> str:
-    where, there = (f" {display_place(place)}", (" allí" if lang == "es" else " there")) \
-        if place else ("", "")
+def limitation(name: str | None, day: dt.date | None, lang: str = "en") -> str:
+    """`name`: what to call the place, already a trusted one."""
+    where, there = (f" {name}", (" allí" if lang == "es" else " there")) if name else ("", "")
     for_day = t(lang, "for_day").format(day=long_date(day, lang)) if day else ""
     points = [p.format(for_day=for_day) for p in TEXT["es" if lang == "es" else "en"]["points"]]
     return t(lang, "head").format(where=where, there=there) + "\n\n" + \
         "\n".join(f"- {p}" for p in points)
 
 
-def options(place: str | None, day: dt.date | None, weekday: int | None,
+def options(name: str | None, day: dt.date | None, weekday: int | None,
             lang: str = "en") -> str:
     days = (t(lang, "days_wd").format(weekdays=weekday_name(weekday, lang, plural=True))
             if weekday is not None else t(lang, "days_all"))
-    if place:
-        area = t(lang, "area_place").format(place=display_place(place))
+    if name:
+        area = t(lang, "area_place").format(place=name)
         that_area = t(lang, "that_area")
     else:
         area = that_area = t(lang, "any_area")
@@ -487,19 +490,21 @@ def which_date(candidates: list[str], lang: str = "en") -> str:
 def notice(message: str, today: dt.date, place: str | None = None,
            lang: str | None = None) -> tuple[str, dict]:
     """The fixed reply to a personal-safety question and the choice it leaves open (stored
-    with the conversation, so a reply of "1" can be understood). No model, no query. `place`
-    overrides the place read from the message (the planner's, when the graph routed it)."""
+    with the conversation, so a reply of "1" can be understood). No model, no query. `place` is
+    the official name of a place that was looked up (when the graph routed it); a place only read
+    from the message is kept for the lookup, and called by a name of ours or "that place"."""
     lang = lang or request_language(message) or language(message)
-    place = place or extract_place(message)
+    typed = None if place else extract_place(message)
+    name = place or (display_place(typed, lang) if typed else None)
     reading = read_day(message, today)
-    text = limitation(place, reading.day, lang)
-    pending = {"place": place, "day": reading.day.isoformat() if reading.day else None,
+    text = limitation(name, reading.day, lang)
+    pending = {"place": place or typed, "name": name, "day": reading.day.isoformat() if reading.day else None,
                "weekday": reading.weekday, "candidates": [], "lang": lang}
     if reading.conflict:
         pending["candidates"] = [d.isoformat() for d in reading.candidates]
         text += "\n\n" + date_question(reading.conflict, lang)
     else:
-        text += "\n\n" + options(place, reading.day, reading.weekday, lang)
+        text += "\n\n" + options(name, reading.day, reading.weekday, lang)
     text += "\n\n" + t(lang, "emergency")
     assert not advice(text)
     return text, pending
@@ -508,7 +513,7 @@ def notice(message: str, today: dt.date, place: str | None = None,
 def options_after_date(pending: dict) -> str:
     lang = pending.get("lang") or "en"
     day = dt.date.fromisoformat(pending["day"])
-    return f"{long_date(day, lang)}.\n\n" + options(pending.get("place"), day, day.weekday(),
+    return f"{long_date(day, lang)}.\n\n" + options(pending.get("name"), day, day.weekday(),
                                                      lang)
 
 
