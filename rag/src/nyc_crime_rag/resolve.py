@@ -27,7 +27,7 @@ from functools import cache
 from pathlib import Path
 from typing import get_args
 
-from nyc_crime_rag import dates, people, periods, scope, semantic
+from nyc_crime_rag import dates, people, periods, scope, semantic, standing
 from nyc_crime_rag.config import today_ny
 
 FIRST_DAY = dt.date(2006, 1, 1)
@@ -684,7 +684,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
         types = crime_types_in_text(semantic.positive(message))  # the planner missed a misspelled type
     if unknown:
         return Checked(p, clarification=(
-            f"The data doesn't record {', '.join(repr(u) for u in unknown[:3])} as a crime type. "
+            f"The data doesn't record {', '.join(dict.fromkeys(standing.named(u, message) for u in unknown[:3]))} as a crime type. "
             "It has types such as Robbery, Burglary, Felony Assault, Grand Larceny and "
             "Motor Vehicle Theft, and categories such as Violent and Property."))
     p["crime_types"] = types

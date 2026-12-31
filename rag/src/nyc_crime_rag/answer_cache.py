@@ -44,7 +44,7 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
 # Only answers that passed the response boundary are stored; earlier entries are never replayed.
-CACHE_SCHEMA = "9"  # 9: typed public events, compiler only, and an answer sealed with its question
+CACHE_SCHEMA = "10"  # 10: figures and replies written by code; 9: typed public events, compiler only, and an answer sealed with its question
 # The plan hash covers every field except these: free text, and names that are hashed as resolved
 # areas instead. A new plan field is therefore part of the key without anyone remembering it.
 PLAN_TEXT = frozenset({"standalone_question", "reason", "clarification", "places", "buildings",
@@ -137,7 +137,8 @@ def scrub_turn(turn: dict) -> dict:
 def scrub_last(last: dict) -> dict:
     sem = {k: v for k, v in (last.get("semantic") or {}).items() if k != "standalone_question"}
     # No user wording and no coordinates: a geocoded address keeps only its area entities.
-    places = [{k: v for k, v in p.items() if k not in ("mentioned", "point")}
+    # The area's own name stands in for the words used, so a follow-up can still build on it.
+    places = [{**{k: v for k, v in p.items() if k != "point"}, "mentioned": str((p.get("primary") or {}).get("name") or "")}
               for p in last.get("places", [])]
     return {**last, "semantic": sem, "places": places}
 

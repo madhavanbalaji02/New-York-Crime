@@ -31,6 +31,12 @@ def _infer_type(rows: list[dict], field: str) -> str:
     return "nominal"
 
 
+def chart_title(encoding: dict, columns: list[str]) -> str:
+    """"Complaints by borough", from the columns: a title a model wrote has nothing to check it."""
+    x, y = encoding.get("x"), encoding.get("y")
+    return f"{y} by {x}".replace("_", " ").capitalize() if x in columns and y in columns else ""
+
+
 def build_chart(encoding: dict | None, columns: list[str], rows: list[dict]) -> dict | None:
     if not encoding or not rows or len(rows) < 2 or len(rows) > MAX_POINTS:
         return None

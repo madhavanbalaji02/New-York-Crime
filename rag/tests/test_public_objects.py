@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from plans import BROOKLYN, CTX
 
-from nyc_crime_rag import agent, api, evidence, resolve, response
+from nyc_crime_rag import agent, api, evidence, resolve, response, standing
 
 GOOD = "There were 4,321 robberies in Brooklyn in 2024."
 SECRET = "Pl7-harbour-Invented-55"
@@ -137,7 +137,7 @@ def test_no_records_is_said_only_of_a_query_that_found_none(monkeypatch, sent):
     assert none in out["answer"] and "Here are the figures" not in out["answer"]
     nothing_run = _state(route="none", rows=[], columns=[], query="", language="", outcome="", plan={**_state()["plan"], "intent": "definition"})
     out = asyncio.run(agent.answer(nothing_run))
-    assert none not in out["answer"] and out["answer"] == response.NO_FIGURES_REPLY and out["outcome"] == "unavailable"
+    assert none not in out["answer"] and out["answer"] == standing.NO_DEFINITION["en"] and out["outcome"] == "answered"
     for failed in ("query_error", "no_valid_query"):
         out = asyncio.run(agent.answer(_state(rows=[], outcome=failed)))
         assert none not in out["answer"] and out["answer"] == response.QUERY_FAILED_REPLY
