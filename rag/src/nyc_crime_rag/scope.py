@@ -669,6 +669,8 @@ _ABOUT_ME = re.compile(r"^(?:I|I['’](?:m|ve)|We|We['’](?:re|ve)|My|Our)\b", 
 _ASKING = re.compile(r"\b(?:need|want|like|look\w*|interested|mean|only|just|car(?:e|es|ing)|focus\w*|limit\w*|includ\w*|"
                      r"exclud\w*|ignor\w*|count\w*|skip\w*|leav\w*|questions?|talking|after|figures?|numbers?|data|stat\w*|"
                      r"compar\w*|show|tell|give|know|wonder\w*|curious|about|crimes?|except|without)\b|\d", re.IGNORECASE)
+# "My landlord swears crime is up.": what somebody says about crime as a whole, not a part of the question
+_HEARSAY = re.compile(r"^(?!.*\b(?:only|just|except|but|mean|care)\b)[^.?!,;:\d]{0,60}\bcrime\s+(?:is|was|has\s+been|keeps|went|got)\s+(?:\w+\s+){0,2}\w+[.!]$", re.IGNORECASE)
 _BACK = re.compile(r"\b(?:that|those|these|this|such|similar|same|like|it|them|then|also)\b", re.IGNORECASE)
 _LEAD = re.compile(r"^(?:As\s+an?\s+(?!percent|share|proportion|fraction|ratio|rate)[^,.?!\d]{3,60},|"
                    r"(?:Due\s+to|Because\s+of)\s+[^,.?!\d]{3,60}?(?:,|(?=\s+I\s+(?:need|want|would))))", re.IGNORECASE)
@@ -683,8 +685,8 @@ def asked(text: str) -> str:
     parts = re.split(r"(?<=[.!:;])\s+", out)
     if len(parts) < 2:
         return out
-    kept = [s for s in parts if not _ABOUT_ME.match(s) or s.endswith("?")
-            or (_ASKING.search(s) and not re.match(r"I['’]?\s?a?m\s+asking\s*:?$", s.strip(), re.IGNORECASE))
+    kept = [s for s in parts if not _HEARSAY.match(s) and not _ABOUT_ME.match(s) or s.endswith("?")
+            or not _HEARSAY.match(s) and (_ASKING.search(s) and not re.match(r"I['’]?\s?a?m\s+asking\s*:?$", s.strip(), re.IGNORECASE))
             or any(_names_crime(w) for w in re.findall(r"[A-Za-z]+", s))]
     rest = " ".join(kept)
     said = any(_names_crime(w) for w in re.findall(r"[A-Za-z]+", rest)) or re.search(r"\bcrimes?\b", rest, re.IGNORECASE)
@@ -727,6 +729,9 @@ def joined(text: str, areas: list[Mention]) -> str:
         gap = text[areas[0].end:areas[1].start]
         if _ITS_PART.match(gap):  # "the Manhattan part of Council District 8"
             return "within"
+        if b[0] == "borough" and crosses(b, a) and (after := _ITS_PART.match(text[areas[1].end:])) and (
+                re.match(r"\s+of\s+(?:it|that|this)\b", text[areas[1].end + after.end():], re.IGNORECASE) or re.search(r"\bits\s+$", gap, re.IGNORECASE)):
+            return "within"  # "Council District 8 ... the Manhattan side of it", "its Queens side"
         if _IN_BETWEEN.match(gap) and not contains(b, a) and (
                 crosses(b, a) or a[0] != b[0] and b[0] != "borough"):
             return "within"

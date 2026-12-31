@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from nyc_crime_rag import accounting, dates, scope, semantic
+from nyc_crime_rag import accounting, dates, meaning, scope, semantic
 from nyc_crime_rag.compiler import Unsupported
 from nyc_crime_rag.resolve import dates_in
 from nyc_crime_rag.resolve import today_nyc as resolve_today
@@ -451,14 +451,14 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
                 continue  # "are weekends worse than weekdays?" shown for each day of the week
             if not any(d.kind == what for d in out):
                 out.append(Declined(what, what.format(m[0].strip()) if what == _NOT_SAID else what, offer))
-    if plan.get("area_mode") == "within":  # "the Brooklyn side of Council District 37": the overlap is counted
-        known += [m.span() for m in re.finditer(r"\bside\s+of\b", message, re.IGNORECASE)]
     if (mixed := records_mixed(plan, message)) and not any(d.kind == "arrest link" for d in out):
         out.append(Declined("arrest link", mixed, "I can give each count on its own."))
+    known += meaning.explained(plan, message)
     names = [*(plan.get("places") or []), *(plan.get("buildings") or []), *(plan.get("cut_places") or [])]
     got = accounting.account(message, known=known, names=[str(n) for n in names],
                              has_types=bool(types) or plan.get("dataset") in ("arrests", "shootings", "subway", "compstat"),
-                             graph=bool(plan.get("requires_graph_relationships")))
+                             graph=bool(plan.get("requires_graph_relationships")), counted=meaning.counted(plan, message),
+                             limits=meaning.restrictions(plan, message))
     for phrase in got.ambiguous:
         if _DATE_WORDS.fullmatch(phrase):
             continue  # "excluding December": periods.py ends the period before it, or asks
@@ -514,6 +514,10 @@ def restore(plan: dict, message: str) -> dict:
         p["crime_types"], p["law_category"] = list(semantic.MAJOR_SEVEN), None
     if p.get("dataset") != "compstat" and not semantic.compares_periods(p):
         dims += [d for rx, d in _BY if rx.search(message) and d not in dims]
+        if both := _BY_BOTH.search(message):  # "by month and borough"
+            dims += [d for w in both.groups() if (d := _KIND_OF[re.sub(r"\W+", " ", w.lower()).replace("neighbour", "neighbor").split()[0]]) not in dims]
+        if (kind := ranked_kind(message)) and kind not in dims and not share:
+            dims.append(kind)
         kinds = list(dict.fromkeys(semantic.crime_types_in(said)))
         if len(p.get("crime_types") or []) > 1 and _EACH_TYPE.search(message) and len(kinds) > 1 and "crime_type" not in dims \
                 and not semantic.assault_or_theft(kinds) and not share and len(dims) < 2:
@@ -534,6 +538,27 @@ def restore(plan: dict, message: str) -> dict:
         # "the second most": the list down to it, so the place asked for is the last row
         p["top_n"] = max(n, p.get("top_n") or 0)
     return p
+
+
+_KIND_OF = {"month": "month", "year": "year", "hour": "hour", "borough": "borough", "precinct": "precinct", "neighborhood": "neighborhood",
+            "council": "council_district", "district": "council_district", "crime": "crime_type", "type": "crime_type", "age": "age_group", "sex": "sex", "gender": "sex", "race": "race"}
+_KIND_RX = r"(month|year|hour|borough|precinct|neighbou?rhood|(?:council\s+)?district|crime\s+type|type|age(?:\s+group)?|sex|gender|race)"
+_BY_BOTH = re.compile(rf"\bby\s+{_KIND_RX}\s+and\s+(?:by\s+)?{_KIND_RX}\b", re.IGNORECASE)
+_RANKED = re.compile(r"\b(?:(?:which|what|the|top|safest|worst|deadliest)\s+|dangerous\s+)(?:\w+\s+){0,3}?(neighbou?rhoods|precincts|boroughs|council\s+districts)\b|"
+                     r"\bmost\s+(?:common|frequent|reported)\s+(crimes|offen[sc]es|crime\s+types|types\s+of\s+crimes?)\b", re.IGNORECASE)
+
+
+def ranked_kind(message: str) -> str | None:
+    """"Which council districts had the most", "the safest neighborhoods", "the three most common crimes":
+    the rows asked for. None when the areas of that kind are named: then those are the rows."""
+    m = _RANKED.search(message)
+    if not m or not (semantic._HIGH.search(message) or semantic._LOW.search(message)):
+        return None
+    kind = "crime_type" if m[2] else _KIND_OF[m[1].lower().replace("neighbour", "neighbor").split()[0][:-1] if not m[1].lower().startswith("council") else "council"]
+    f = scope.find(message)
+    if any(k[0] == kind for a in f.areas for k in a.keys) or f.rest or scope.asks_borders(message):
+        return None
+    return kind
 
 
 _EACH_TYPE = re.compile(r"\b(?:or|vs\.?|versus|compare[ds]?|than|ratio|difference|separately|each|respectively|how\s+many\s+more)\b", re.IGNORECASE)

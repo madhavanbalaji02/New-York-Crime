@@ -240,7 +240,8 @@ def relative_period(message: str, data_through: dt.date, today: dt.date) -> Peri
 _THIS_WEEK = re.compile(r"\b(?:this|last|past|latest|most\s+recent|current)\s+(?:full\s+)?week\b(?!\s+of)", re.IGNORECASE)
 _VERSUS = re.compile(r"\b(?:compare[ds]?|comparison|vs\.?|versus|against|than|or|change[ds]?|difference)\b", re.IGNORECASE)
 _RELATIVE = re.compile(r"\b(?:last|this|past|previous|ago|today|yesterday|since|pasado|este|desde|[uú]ltim[oa]s|hoy|ayer)\b", re.IGNORECASE)
-_AFTER_LAST_YEAR = re.compile(r"\b(?:compared?|vs\.?|versus|against)\b[^.?!]*?\b(?P<y>(?:the\s+)?(?:last|previous|prior)\s+year)\b", re.IGNORECASE)
+_AFTER_LAST_YEAR = re.compile(r"\b(?:compared?|vs\.?|versus|against)\b[^.?!]*?\b(?P<y>(?:the\s+)?(?:last|previous|prior)\s+year|the\s+year\s+(?:before|earlier))\b(?!\s+(?:that|the|(?:19|20)\d\d)\b)", re.IGNORECASE)
+_YEAR_BEFORE_MONTH = re.compile(r"\bsame\s+(?:month|time|period|stretch)\s+(?:a|one|the)\s+year\s+(?:before|earlier\s+than|prior\s+to)\s+(?P<m>[a-z]+)\s+(?P<y>(?:19|20)\d\d)\b", re.IGNORECASE)
 
 
 def dates_in(message: str, through: dt.date, today: dt.date, default_year: int | None = None, base=None) -> periods.Reading:
@@ -289,6 +290,8 @@ def read_period(plan: dict, message: str, through: dt.date, today: dt.date) -> t
     The words decide, not the planner: a date it lost, widened or pooled is put right here, and
     dates that no single period can hold are declined."""
     p, text = dict(plan), scope.asked(message)
+    # "the same month a year before March 2025" is March 2024
+    text = _YEAR_BEFORE_MONTH.sub(lambda m: f"{m['m']} {int(m['y']) - 1}" if m["m"].lower() in dates._WORDS else m[0], text)
     planned = int(p["time_start"][:4]) if re.match(r"\d{4}-", str(p.get("time_start") or "")) else None
     got = dates_in(text, through, today, planned, _base(p))
     year_before = _AFTER_LAST_YEAR.search(text)

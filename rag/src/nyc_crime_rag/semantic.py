@@ -162,7 +162,7 @@ _BY_PERCENT = re.compile(r"\b(?:percent(?:age)?|fastest|rate\s+of\s+(?:change|in
 _SHARE_WORDS = re.compile(r"\b(?:what|which)\s+(?:share|percent(?:age)?|proportion|portion|fraction|%)\s+of\b", re.IGNORECASE)
 _SHARE = re.compile(
     r"\b(?:share|percent(?:age)?|proportion|portion|fraction|%|how\s+much)\s+of\s+(?P<whole>.+?)\s+(?:(?:were|was|are|is|had|"
-    r"have|involved?|c[ao]me\s+from|happen(?:s|ed)?|occur(?:s|red)?|(?:takes?|took)\s+place)\b)\s*"
+    r"have|involved?|(?!(?:report|record|commit|register|log|count|fil|publish|charg)\w*\b)\w{3,}ed(?=\s+(?:in|on|inside)\b)|c[ao]me\s+from|happen(?:s|ed)?|occur(?:s|red)?|(?:takes?|took)\s+place)\b)\s*"
     r"(?P<part>.*)", re.IGNORECASE | re.DOTALL)
 _COMPLETED = re.compile(r"\b(?:attempted|completed|attempts?)\b", re.IGNORECASE)
 _AGE = re.compile(r"\b(?:under\s+18|18\s*(?:to|-|–|and)\s*24|25\s*(?:to|-|–|and)\s*44|45\s*(?:to|-|–|and)\s*64|"
@@ -560,7 +560,7 @@ _LAW = {"felon": "Felony", "misdemeanou?r": "Misdemeanor", "violation": "Violati
 # Crime type words a follow-up can name ("only robberies", "and how many burglaries?").
 CRIME_TYPE_WORDS = {
     "robber": ["Robbery"], "robbed": ["Robbery"], "burgled": ["Burglary"], "burglari": ["Burglary"], "mugging": ["Robbery"], "stickup": ["Robbery"], "stick-up": ["Robbery"], "holdup": ["Robbery"], "hold-up": ["Robbery"], "breaking and entering": ["Burglary"],
-    "housebreaking": ["Burglary"], "aggravated assault": ["Felony Assault"], "simple assault": ["Misdemeanor Assault"], "petty theft": ["Petit Larceny"], "petty larcen": ["Petit Larceny"],
+    "housebreaking": ["Burglary"], "break-in": ["Burglary"], "break in": ["Burglary"], "aggravated assault": ["Felony Assault"], "simple assault": ["Misdemeanor Assault"], "petty theft": ["Petit Larceny"], "petty larcen": ["Petit Larceny"],
     "petit theft": ["Petit Larceny"], "grand theft auto": ["Motor Vehicle Theft"], "grand theft": ["Grand Larceny"], "burglar": ["Burglary"], "murder": ["Murder"],
     "homicide": ["Murder"], "negligent homicide": ["Negligent Homicide"],
     "vehicular homicide": ["Negligent Homicide"], "felony assault": ["Felony Assault"],

@@ -21,7 +21,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from nyc_crime_rag import scope, semantic
+from nyc_crime_rag import meaning, scope, semantic
 
 _WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*|\$?\d[\d,.]*%?|[^\w\s]")
 
@@ -201,13 +201,14 @@ def _tag(text: str, known: Iterable[tuple[int, int]], nouns: Iterable[tuple[int,
 
 
 def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Iterable[str] = (), has_types: bool = False,
-            graph: bool = False) -> Account:
+            graph: bool = False, counted: Iterable[tuple[int, int]] = (), limits: Iterable[tuple[int, int]] = ()) -> Account:
     """Reads `message`. `known`: where the dates, ages and other limits already read stand.
     `names`: places and buildings the plan holds. `has_types`: the plan names a crime type or another
-    set of records, so an unknown counted noun ("muggings") was understood by the planner."""
+    set of records, so an unknown counted noun ("muggings") was understood by the planner.
+    `counted`, `limits`: phrases that meaning.py read against the plan, as the thing counted or as a limit."""
     text = message
     spans = list(known)
-    nouns = [m.span() for rx in (NOUN, _TYPES) for m in rx.finditer(text)]
+    nouns = [*(m.span() for rx in (NOUN, _TYPES) for m in rx.finditer(text)), *counted]
     f = scope.find(text)
     cuts = [(m.start, m.end) for m in (*f.cut, *f.swapped)]  # the plan leaves these areas out
     spans += [(m.start, m.end) for m in (*f.areas, *f.cut, *f.swapped, *f.beside, *f.regions, *f.landmarks)]
@@ -219,7 +220,12 @@ def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Itera
         spans += [m.span() for m in re.finditer(r"[^\W_]+(?:['’]s)?", text)
                   if (w := scope.norm(m[0])) and (w in words or (len(w) > 4 and any(scope.close(w, x) for x in words)))]
     toks = _tag(text, spans, nouns)
-    found: list[tuple[int, int]] = []
+    found: list[tuple[int, int]] = meaning.narrowed(toks, text)
+    if first := meaning.head(toks):
+        found.append(first)
+    for a, b in limits:
+        inside = [i for i, t in enumerate(toks) if a <= t.a < b]
+        found.append((inside[0], inside[-1]))
     subject = any(t.tag == "noun" for t in toks)
     for i, t in enumerate(toks):
         if t.tag == "not":
