@@ -540,7 +540,7 @@ def _count(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
     sem = ResultSemantics({v: ColumnSemantics(v, "additive")})
     names = _dims(plan)
     if len(names) > 2:
-        raise _Unsupported("I can break a figure down by two things at a time, not more")
+        raise _Unsupported("I can break a figure down by two things at a time, not more", "Please choose one or two of them.")
     dims = [_dimension(src, d, scope, b, listed) for d in names]
     sem.columns |= {d.name: ColumnSemantics(d.name, "dimension") for d in dims}
     replaced = any(d.replaces_scope for d in dims)
@@ -650,7 +650,7 @@ def _rate(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
         raise _Unsupported(f"the {src.noun} have no rate per resident")
     dims = _dims(plan)
     if len(dims) > 1:
-        raise _Unsupported("I can break a rate down by one thing at a time")
+        raise _Unsupported("I can break a rate down by one thing at a time", "Please choose one of them.")
     if compares_periods(plan):
         return _rate_change(src, plan, b, start, end, scope, ctx, listed)
     v, rate_col = src.value_name, "per_100k_residents"
@@ -844,7 +844,7 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
     applies to both."""
     dims = _dims(plan)
     if len(dims) > 1:
-        raise _Unsupported("I can break a share down by one thing at a time")
+        raise _Unsupported("I can break a share down by one thing at a time", "Please choose one of them.")
     v = src.value_name
     part = _share_part(plan, scope)
     whole_scope = Scope() if "areas" in part else scope
@@ -1113,6 +1113,12 @@ def _subway(src, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
         b.use("by station")
         if "borough" in dims:
             raise _Unsupported("I can list stations or boroughs, not both at once")
+        if plan.get("metric") != "per_million_riders":  # "the most complaints": the count, not the rate
+            sem = ResultSemantics({"complaints": ColumnSemantics("complaints", "additive"),
+                                   "station_complex": ColumnSemantics("station_complex", "dimension"),
+                                   "year": ColumnSemantics("year", "dimension")}, order_by="complaints")
+            return (f"SELECT station_complex, year, complaints FROM subway_station_stats WHERE {' AND '.join(where)} "
+                    f"ORDER BY complaints {_direction(plan)}, station_complex{_limit(plan, b)}"), sem
         sql = (f"SELECT station_complex, year, complaints, ridership, per_million_riders "
                f"FROM subway_station_stats WHERE {' AND '.join(where)} AND ridership >= 1000000 "
                f"ORDER BY per_million_riders {_direction(plan)}{_limit(plan, b)}")
@@ -1283,7 +1289,8 @@ def _builder(plan: dict):
     metric, ds = plan.get("metric", "count"), plan.get("dataset", "complaints")
     if ds == "subway":
         if metric not in ("per_million_riders", "ranking", "count", "trend"):
-            raise _Unsupported("subway ridership figures are complaints per million riders only")
+            raise _Unsupported("subway ridership figures are complaints per million riders only",
+                               "I can give that figure, or count the complaints recorded in the subway.")
         if compares_periods(plan):
             raise _Unsupported("I can't compare subway ridership figures between periods yet",
                                "I can list them by year.")

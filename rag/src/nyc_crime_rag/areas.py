@@ -8,6 +8,7 @@ district, not the district.
 from __future__ import annotations
 
 Key = tuple[str, object]  # ("precinct", 14), ("borough", "Queens"), ("neighborhood", "QN0103")
+KINDS = ("borough", "precinct", "neighborhood", "council_district")
 BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
 NTA_PREFIX = {"MN": "Manhattan", "BX": "Bronx", "BK": "Brooklyn", "QN": "Queens",
               "SI": "Staten Island"}

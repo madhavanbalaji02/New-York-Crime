@@ -703,6 +703,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
     if p.get("intent") == "data" and not follow_up:
         p["crime_types"], p["types_left_out"] = _named_types(types, message, follow_up)
 
+    p = scope.without_written_out(p, message)
     if len(p.get("places") or []) > MAX_AREAS and not scope.names_range(message):
         return Checked(p, clarification=f"I can compare at most {MAX_AREAS} places at once; "
                                         "which ones matter most?")
@@ -718,6 +719,8 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             continue
         places.append(borough(name) or name.strip())
     p["places"] = list(dict.fromkeys(places))
+    if p.get("intent") == "data":
+        p = scope.other_boroughs(p, message)
     if len(p["places"]) >= 2 and _COMPARE.search(message) and \
             p.get("comparison") in (None, "none"):
         p["comparison"] = "between_areas"

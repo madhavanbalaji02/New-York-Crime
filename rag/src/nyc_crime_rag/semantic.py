@@ -133,7 +133,11 @@ _WHICH_AREAS = re.compile(r"\b(which|what)\s+(\w+\s+){0,3}?(neighbou?rhoods?|pre
                           r"boroughs?|council\s+districts?)\b", re.IGNORECASE)
 _AREA_WORD = {"neighborhood": "neighborhood", "neighbourhood": "neighborhood",
               "precinct": "precinct", "borough": "borough", "council": "council_district"}
-_SUBWAY_RIDERS = re.compile(r"\bper\s+(million\s+)?riders?\b|\bridership\b", re.IGNORECASE)
+_SUBWAY_RIDERS = re.compile(r"\b(?:per|(?:for\s+)?(?:each|every))\s+(?:one\s+)?(?:million\s+)?(?:subway\s+)?(?:riders?|rides|passengers?)\b|"
+                            r"\bridership\b|\bpor\s+(?:cada\s+)?mill[oó]n\s+de\s+(?:viajes|pasajeros)\b", re.IGNORECASE)
+_RESIDENTS = re.compile(r"\bresidents?\b|\bcapita\b|\b100,?000\b|\b100k\b|\bpeople\b|\bpopulation\b", re.IGNORECASE)
+_STATION = re.compile(r"\bstations?\b|\bestaci(?:[oó]n|ones)\b", re.IGNORECASE)
+_BY_STATION = re.compile(r"\b(?:by|each|every|per|which|what|por|cada|qu[eé])\s+(?:\w+\s+){0,2}?(?:stations?|estaci(?:[oó]n|ones))\b", re.IGNORECASE)
 _ARREST_RATE = re.compile(r"\barrests?\s+(rate|per\s+(100\s+)?complaints?)|\barrest\s+rate",
                           re.IGNORECASE)
 
@@ -171,7 +175,7 @@ def limits_in(text: str) -> set[str]:
     from nyc_crime_rag import scope
 
     f, out = scope.find(text), set()
-    if f.areas:
+    if f.areas or f.cut:
         out.add("areas")
     if f.subway:
         out.add("subway_premises")
@@ -245,6 +249,12 @@ def normalize(plan: dict, message: str) -> dict:
             p["shooting_measure"] = "victims"
     elif _SUBWAY_RIDERS.search(text):
         p["dataset"], p["metric"], p["other_dataset"] = "subway", "per_million_riders", True
+    elif _counts_subway_records(p, message, text):
+        # Ridership figures hold complaints per million riders and nothing else. A share, or a count
+        # that is not about stations, is counted from the complaint records in the subway.
+        p["dataset"], p["other_dataset"], p["subway_premises"] = "complaints", False, True
+        if p.get("metric") == "share":
+            p["dimensions"] = [d for d in p.get("dimensions") or [] if d != "station"]
     elif p.get("about_people") and p.get("dataset") not in ("demographics",):
         p["dataset"] = "demographics"
     elif p.get("dataset") in (None, "complaints") and (p.get("about_arrests") or (
@@ -272,9 +282,15 @@ def normalize(plan: dict, message: str) -> dict:
         p["requires_graph_relationships"] = True
     p["with_home"] = bool(p.get("requires_graph_relationships")) and scope.includes_home(message)
     p["language"] = language(message)
+    if p.get("dataset") == "subway" and p.get("metric") == "rate_per_100k" and not _RESIDENTS.search(message):
+        p["metric"] = "per_million_riders"  # the only rate the ridership figures hold
     if p.get("metric") == "share":
-        p["share_part"] = share_part(message) if share_part(message) is not None else \
-            share_part(p.get("standalone_question") or "")
+        part = share_part(message)
+        if part is None:
+            part = share_part(p.get("standalone_question") or "")
+        if part is None and not _SHARE_WORDS.search(message) and limits_in(message) <= {"areas"}:
+            part = plan.get("share_part")  # "what about Brooklyn?": the same share, somewhere else
+        p["share_part"] = part
     elif _SHARE_WORDS.search(message) and not _PCT_CHANGE.search(text) and \
             p.get("metric") in ("count", "ranking", None):
         p["metric"], p["share_part"] = "share", share_part(message)
@@ -318,6 +334,87 @@ def normalize(plan: dict, message: str) -> dict:
     _rate_population(p, text)
     p["ranking_period"] = _ranking_period(p, text)
     return p
+
+
+def _counts_subway_records(p: dict, message: str, text: str) -> bool:
+    """The planner chose the ridership figures for a question they cannot hold and the complaint
+    records can. (Riders in the question were handled before this.)"""
+    if p.get("dataset") != "subway":
+        return False
+    if p.get("metric") == "share":
+        return not _BY_STATION.search(message)
+    return p.get("metric") in ("count", "trend", "ranking", "percent_change") and not _STATION.search(text) \
+        and "station" not in (p.get("dimensions") or [])
+
+
+# ── breakdowns that hold one value ───────────────────────────────────────────────────────
+
+_ROWS_BY = {"year": r"years?|yearly|annual(?:ly)?|año", "month": r"months?|monthly|mes(?:es)?", "borough": r"boroughs?|distritos?",
+             "precinct": r"precincts?|comisar[ií]as?", "neighborhood": r"neighbou?rhoods?|barrios?",
+             "council_district": r"(?:council\s+)?districts?", "crime_type": r"(?:crime\s+)?types?|offen[sc]es?|crimes|kinds?|tipos?|delitos?",
+             "crime_category": r"categor(?:y|ies)|types?|categor[ií]as?", "law_category": r"categor(?:y|ies)|class(?:es)?|severity|levels?|categor[ií]as?",
+             "sex": r"sex(?:es)?|genders?|sexo", "age_group": r"ages?|age\s+groups?|edad(?:es)?"}
+
+
+def asks_by(dim: str, message: str) -> bool:
+    """The words ask for rows of this kind: "by borough", "each precinct", "which month", "monthly"."""
+    word = _ROWS_BY.get(dim)
+    return bool(word and re.search(
+        rf"\b(?:by|each|every|per|across|list|all|separate|por|cada)\s+(?:[\w-]+\s+){{0,3}}?(?:{word})\b|"
+        rf"\b(?:which|what|qu[eé])\s+(?:[\w-]+\s+)?(?:{word})\b", message or "", re.IGNORECASE)
+        or dim in ("year", "month") and re.search(r"\b(?:yearly|annually|monthly)\b(?!\s+average)", message or "", re.IGNORECASE))
+
+
+def _holds_one(dim: str, plan: dict, keys: list, start, end) -> bool:
+    """A limit of the plan leaves this breakdown exactly one value, and the query applies that limit."""
+    from nyc_crime_rag import areas
+
+    types = plan.get("crime_types") or []
+    if dim in AREA_DIMENSIONS:
+        if plan.get("area_mode") == "within":
+            return any(k[0] == dim for k in keys)
+        if len(keys) == 1:
+            return keys[0][0] == dim or dim == "borough" and len(areas.boroughs_of(keys[0])) == 1
+        # each area is a block of its own, with its name on every row
+        return plan.get("area_mode") == "each" and len(keys) > 1 and {k[0] for k in keys} == {dim}
+    if dim == "year":
+        return start.year == end.year
+    if dim == "month":
+        return (start.year, start.month) == (end.year, end.month)
+    if dim == "crime_type":
+        return len(types) == 1 and types[0] not in CATEGORIES
+    if dim == "crime_category":
+        return len(types) == 1 and types[0] in CATEGORIES
+    return dim in ("law_category", "sex", "age_group") and bool(plan.get(dim))
+
+
+def drop_single_values(plan: dict, places: list[dict], message: str, start, end, had: tuple[str, ...] = ()) -> dict:
+    """The plan without breakdowns that can only hold one value ("by borough" for the Bronx alone).
+
+    The planner adds them unasked, and each one counts against how far a figure can be broken down.
+    The limit that leaves the one value stays in the plan, so the figure is the same. A breakdown is
+    kept when the words ask for it, when it was there before this follow-up (`had`), when it can
+    hold more than one value, and when a ranking would be left with nothing to rank."""
+    dims = list(plan.get("dimensions") or [])
+    if plan.get("intent") != "data" or not dims or plan.get("requires_graph_relationships") or plan.get("average_per") \
+            or plan.get("dataset") == "compstat":
+        return plan
+    keys = [(a["area_type"], a["name"] if a["area_type"] == "borough" else a["id"]) for x in places
+            if (a := x.get("primary")) and not x.get("cut")]
+    if len(keys) != len([x for x in places if not x.get("cut")]):
+        return plan  # a place nobody could look up: nothing is known about it
+    comparing = compares_periods(plan)
+    spare = [d for d in dims if d not in had and not asks_by(d, message) and not (comparing and d in PERIOD_DIMENSIONS)
+             and _holds_one(d, plan, keys, start, end)]
+    left = [d for d in dims if d not in spare]
+    if len(keys) > 1 and plan.get("area_mode") == "each" and not left:
+        left = [d for d in dims if d == keys[0][0]]  # one list of the areas, not a block for each
+        if left == ["borough"]:
+            left = []  # boroughs named one by one are compared by name already
+    if left == dims or not left and (plan.get("metric") == "ranking" or plan.get("top_n")):
+        return plan
+    return {**plan, "dimensions": left, **({"time_grain": "none"} if plan.get("time_grain") not in left else {}),
+            **({} if left else {"sort": None})}
 
 
 def _area_dimension(p: dict, text: str) -> None:
@@ -479,7 +576,7 @@ _CUE = (r"(?:\bnon[\s-]?(?=[a-z])|\b(?:but\s+)?not\s+(?!(?:just|only|sure|necess
         r"\b(?:except(?:ing)?(?:\s+for)?|exclud(?:e|es|ing)|other\s+than|besides|apart\s+from|aside\s+from|without|minus|ignor(?:e|ing)|leaving\s+out|leave\s+out|"
         r"omit(?:ting)?|(?:do\s+not|don['’]t)\s+(?:count|include|want)|that\s+(?:are|were)(?:n['’]t|\s+not)|excepto|salvo|sin(?:\s+contar)?)\s+(?:the\s+|any\s+|all\s+|for\s+)*)")
 _LEFT_OUT = re.compile(_CUE + r"(?P<w>[^,.;:?!]{2,60})", re.IGNORECASE)
-_LEFT_END = re.compile(r"\s+(?:in|during|for|from|on|at|were|was|are|is|did|there|en|durante)\b.*$|\s+(?:19|20)\d{2}\b.*$", re.IGNORECASE)
+_LEFT_END = re.compile(r"\s+(?:in|during|for|from|on|at|were|was|are|is|did|had|has|have|saw|recorded|there|en|durante)\b.*$|\s+(?:19|20)\d{2}\b.*$", re.IGNORECASE)
 _LEFT_KIND = re.compile(r"\b(?:violent|violence|property|felon\w*|misdemeanou?rs?|violations?|completed|attempted|arrests?|shootings?|crimes?|"
                         r"wom[ae]n|females?|m[ae]n|males?|minors?|juveniles?|children|teen\w*|seniors?)\b", re.IGNORECASE)
 

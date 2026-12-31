@@ -758,6 +758,51 @@ def _said(n: str, message: str) -> bool:
     return len(initials) > 1 and initials in text
 
 
+_LEFT_OUT = re.compile(r"\b(?:except\w*|exclud\w+|besides|other\s+than|apart\s+from|aside\s+from|leav\w+\s+out|without|outside|"
+                       r"not\s+(?:counting|including))\b", re.IGNORECASE)
+_BOROUGH_WORD = re.compile(r"\bboroughs?\b", re.IGNORECASE)
+_EVERYWHERE = re.compile(r"\b(?:every|all|each|any)\s+(?:\w+\s+){0,2}?(?:boroughs?|precincts?|neighbou?rhoods?|districts?)\b|"
+                         r"\b(?:every|any)where\b|\bboroughs?\s+(?:other\s+than|except|excluding|besides|outside|but)\b", re.IGNORECASE)
+
+
+def without_written_out(plan: dict, message: str) -> dict:
+    """"Every borough except Brooklyn" written out by the planner as the other four: the words name
+    only what is left out, so the list is dropped and the exclusion itself is applied. Only areas
+    nobody named, of the same kind as the one left out; any other addition is still asked about."""
+    f = find(message)
+    kinds = {k[0] for m in f.cut if m.kind == "area" for k in m.keys}
+    if plan.get("intent") != "data" or not kinds:
+        return plan
+
+    def written_out(n) -> bool:
+        m = _raw_mentions(n) if isinstance(n, str) else []
+        return len(m) == 1 and m[0].kind == "area" and bool(m[0].keys) and {k[0] for k in m[0].keys} <= kinds and \
+            not any(named_by(n, x) for x in [*f.areas, *f.cut]) and not _said(n, message)
+
+    return {**plan, "places": [n for n in plan.get("places") or [] if not written_out(n)]}
+
+
+def other_boroughs(plan: dict, message: str) -> dict:
+    """Boroughs left out of the whole city, where the question is about boroughs or needs whole areas.
+
+    A total, a share, a rate or another breakdown of "every borough except Brooklyn" is that of the
+    other four, the same as naming them. A plain count stays the city less the borough left out."""
+    cut = {n for n in plan.get("cut_places") or [] if n in BOROUGHS}
+    if not cut or len(cut) != len(plan["cut_places"]) or plan.get("places") or plan.get("buildings") or \
+            plan.get("requires_graph_relationships"):
+        return plan
+    dims = list(plan.get("dimensions") or [])
+    rate, worded = plan.get("metric") == "rate_per_100k", bool(_BOROUGH_WORD.search(message))
+    if not (worded or rate) or plan.get("top_n") or plan.get("sort") or plan.get("metric") == "ranking":
+        return plan
+    types = plan.get("crime_types") or []
+    more = [d for d in dims if d not in ("borough", "year") and not (d == "crime_type" and len(types) == 1)]
+    if _TOGETHER.search(message) or plan.get("metric") == "share" or more or rate and not worded:
+        return {**plan, "places": [b for b in BOROUGHS if b not in cut], "cut_places": [], "area_mode": "together",
+                "dimensions": [d for d in dims if d != "borough"]}
+    return plan
+
+
 def reconcile(plan: dict, message: str, follow_up: bool = False,
               before: tuple[str, ...] = ()) -> tuple[dict, str | None]:
     """(plan with the constraints the planner dropped put back, or a question to ask).
@@ -790,6 +835,9 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
                    "areas that border it. Which would you like?" if not es else
                    f"No puedo delimitar \"cerca de {n}\". Puedo contar {n}, o las áreas vecinas. "
                    "¿Cuál prefiere?", "place")
+    if f.rest and f.cut and not f.areas and _LEFT_OUT.search(message) and re.search(r"boroughs?$|city$|nyc$|new\s+york$", f.rest, re.IGNORECASE) and \
+            all(k[0] == "borough" for m in f.cut for k in m.keys):
+        f.rest = ""  # "the other boroughs, not counting Brooklyn": said which
     if f.rest or (follow_up and _ELSEWHERE.search(message)):
         return p, Ask("Which boroughs, precincts or neighborhoods do you mean? Please name them: I can't "
                    "work out which ones you mean safely." if not es else
@@ -912,6 +960,19 @@ def _read_cut(p: dict, f: Found, message: str, es: bool) -> str | None:
         return _cut_reply(_join([m.label for m in f.cut], es), es)
     if p.get("requires_graph_relationships"):
         return _cut_reply(_join([m.label for m in f.cut], es), es)
+    said = {x for a in f.areas if (x := _one(a))}
+    cuts = {x for m in f.cut if (x := _one(m))}
+    if both := said & cuts:
+        what = _join([label(k) for k in sorted(both, key=str)], es)
+        return (f"Your question both asks for {what} and leaves it out. Which areas should I count?" if not es else
+                f"La pregunta pide {what} y también lo deja fuera. ¿Qué zonas cuento?")
+    if {("borough", b) for b in BOROUGHS} <= cuts:
+        return ("That leaves out all five boroughs, so there is nothing left to count. Which areas should I count?" if not es else
+                "Eso deja fuera los cinco boroughs. ¿Qué zonas cuento?")
+    if len(said) > 1 and len(said) == len(f.areas) and {k[0] for k in said | cuts} == {"borough"}:
+        p["cut_places"] = []  # "Queens and the Bronx, not Brooklyn": the list leaves it out already
+        p["places"] = [n for n in p.get("places") or [] if not any(named_by(n, m) for m in f.cut)]
+        return None
     for m in f.cut:
         k = _one(m)
         inside = [a for a in f.areas if (x := _one(a)) and k and (
@@ -1069,7 +1130,8 @@ def follow_up(plan: dict, previous: dict, places: list[dict], changed: list[str]
         mark("places")
     elif f.cut and all(m.kind == "area" for m in f.cut):
         cut_keys = [k for m in f.cut if (k := _one(m))]
-        if set(cut_keys) >= set(was):  # leaving out the area just counted leaves the rest of the city
+        # leaving out the area just counted, or "every borough except ...": the rest of the city
+        if set(cut_keys) >= set(was) or _EVERYWHERE.search(message):
             p["places"] = []
         mark("places")
     elif f.beside or f.citywide or (f.city and not f.regions and not f.landmarks):
@@ -1175,8 +1237,9 @@ def gaps(message: str, places: list[dict], subway: bool, cov: Covered, carried: 
         if m not in skip and not m.keys & all_keys and not any(named_by(n, m) for n in named):
             out.append(m.label)
     for m in f.cut:
-        if m.kind == "area" and m.keys and not m.keys & set(cov.cuts) and not m.keys <= _not_residential():
-            out.append(f"leaving out {m.label}")
+        listed = {k[0] for k in cov.keys} == {"borough"} == {k[0] for k in m.keys} and not m.keys & cov.keys
+        if m.kind == "area" and m.keys and not listed and not m.keys & set(cov.cuts) and not m.keys <= _not_residential():
+            out.append(f"leaving out {m.label}")  # (the other boroughs, each named, leave it out too)
     if not carried and not f.areas and (f.citywide or f.city) and cov.keys and not want:
         out.append("the whole city")
     return list(dict.fromkeys(out))
