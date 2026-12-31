@@ -57,7 +57,6 @@ class Settings(BaseSettings):
     # written answer fails validation. Off by default; see diagnostics.py.
     answer_diagnostics: bool = False
     history_turns: int = 5  # earlier turns given to the planner / SQL writer
-    max_query_attempts: int = 3
 
     # Concurrency and backpressure (per process). The free model quota is the real limit:
     # beyond max_active_turns + max_waiting_turns a question is refused with 503 + Retry-After

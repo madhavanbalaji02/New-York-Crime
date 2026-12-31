@@ -26,6 +26,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from nyc_crime_rag import dates
+
 Dataset = Literal["complaints", "arrests", "demographics", "shootings", "subway", "compstat",
                   "forecast", "glossary"]
 Metric = Literal["count", "rate_per_100k", "share", "arrests_per_100_complaints", "trend",
@@ -85,9 +87,14 @@ class DerivedFields(BaseModel):
     # and residential areas only (no parks, cemeteries, airports or Rikers Island).
     min_population: int | None = None
     residential_only: bool = False
-
-
-DERIVED_DEFAULTS = DerivedFields().model_dump()
+    # How several areas combine: each its own figure, together (one total) or within (the part
+    # that lies in all of them). See compiler.Scope.
+    area_mode: Literal["each", "together", "within"] = "each"
+    cut_places: list[str] = Field(default_factory=list)  # areas to leave out
+    with_city: bool = False  # the whole city as one more figure beside the areas
+    # A share: the plan fields that are the part ("... were in the subway"). None: not said.
+    share_part: list[str] | None = None
+    rank_by_percent: bool = False  # a ranking of changes by percent, not by count
 
 
 # ── keyword rules (never left to the model) ─────────────────────────────────────────────
@@ -133,13 +140,63 @@ _HIGH = re.compile(r"\b(most\s+dangerous|highest|most|biggest|largest|busiest|"
                    re.IGNORECASE)
 
 
+_MOVED = re.compile(r"\b(?:increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|r(?:ise|ises|ose|isen|ising)|f(?:all|alls|ell|"
+                    r"allen|alling)(?=\s*(?:$|[?.,]|in|from|the\s+most|most|by|between))|drop(?:s|ped|ping)?|"
+                    r"declin(?:e|es|ed|ing)|gr(?:ew|ow|own|owing|owth)|go(?:ne|ing)?\s+(?:up|down)|went\s+(?:up|down)|"
+                    r"up\s+or\s+down|chang(?:e|es|ed)|worsen(?:ed)?|improv(?:e|ed))\b", re.IGNORECASE)
+_DOWN = re.compile(r"\b(?:decreas|fell\b|fall|drop|declin|down\b|improv|reduc)", re.IGNORECASE)
+_UP = re.compile(r"\b(?:increas|r(?:ise|ose|isen|ising)|grew|grow|up\b|worse)", re.IGNORECASE)
+_BY_PERCENT = re.compile(r"\b(?:percent(?:age)?|fastest|rate\s+of\s+(?:change|increase|decrease))\b|%", re.IGNORECASE)
+_SHARE_WORDS = re.compile(r"\b(?:what|which)\s+(?:share|percent(?:age)?|proportion|fraction|%)\s+of\b", re.IGNORECASE)
+_SHARE = re.compile(
+    r"\b(?:share|percent(?:age)?|proportion|fraction|%)\s+of\s+(?P<whole>.+?)\s+(?:(?:were|was|are|is|had|"
+    r"have|involved?|c[ao]me\s+from|happen(?:s|ed)?|occur(?:s|red)?|(?:takes?|took)\s+place)\b)\s*"
+    r"(?P<part>.*)", re.IGNORECASE | re.DOTALL)
+_COMPLETED = re.compile(r"\b(?:attempted|completed|attempts?)\b", re.IGNORECASE)
+_AGE = re.compile(r"\b(?:under\s+18|18\s*(?:to|-|–|and)\s*24|25\s*(?:to|-|–|and)\s*44|45\s*(?:to|-|–|and)\s*64|"
+                  r"65\s*(?:\+|and\s+(?:over|older|up)|or\s+(?:over|older))|over\s+6[45]|minors?|juveniles?|teen\w*|seniors?)",
+                  re.IGNORECASE)
+_SEX = re.compile(r"\b(?:wom[ae]n|females?|girls?|m[ae]n|males?|boys?|mujer(?:es)?|hombres?)\b", re.IGNORECASE)
+_WOMEN = re.compile(r"\b(?:wom[ae]n|females?|girls?|mujer(?:es)?)\b", re.IGNORECASE)
+
+
+def limits_in(text: str) -> set[str]:
+    """The plan fields a piece of text sets."""
+    from nyc_crime_rag import scope
+
+    f, out = scope.find(text), set()
+    if f.areas:
+        out.add("areas")
+    if f.subway:
+        out.add("subway_premises")
+    if crime_types_in(text) or re.search(r"\b(?:violent|property)\s+crimes?\b", text, re.IGNORECASE):
+        out.add("crime_types")
+    if any(re.search(rf"\b{stem}", text, re.IGNORECASE) for stem in _LAW):
+        out.add("law_category")
+    for rx, key in ((_COMPLETED, "completed"), (_AGE, "age_group"), (_SEX, "sex")):
+        if rx.search(text):
+            out.add(key)
+    return out
+
+
+def share_part(text: str) -> list[str] | None:
+    """"What share of X were Y": the plan fields of Y. None when the sentence has no such shape."""
+    m = _SHARE.search(text or "")
+    if not m:
+        return None
+    whole, part = limits_in(m["whole"]), limits_in(m["part"])
+    if whole & part - {"areas"}:
+        return ["both"]  # two crime types, one inside the other: one list can't hold both
+    return sorted(part - whole)
+
+
 def mentions_safety(text: str) -> bool:
     return bool(_SAFETY_WORDS.search(text or ""))
 
 
 def normalize(plan: dict, message: str) -> dict:
     """Deterministic corrections of the planner's semantic fields (returns a new dict)."""
-    p = {**DERIVED_DEFAULTS, **plan}
+    p = {**DerivedFields().model_dump(), **plan}
     text = f"{message}\n{p.get('standalone_question', '')}"
     intent = p.get("intent")
     if intent == "forecast":
@@ -174,13 +231,19 @@ def normalize(plan: dict, message: str) -> dict:
             p["sort"] = "desc"
     if _GRAPH.search(text):
         p["requires_graph_relationships"] = True
+    if p.get("metric") == "share":
+        p["share_part"] = share_part(message) if share_part(message) is not None else \
+            share_part(p.get("standalone_question") or "")
+    elif _SHARE_WORDS.search(message) and not _PCT_CHANGE.search(text) and \
+            p.get("metric") in ("count", "ranking", None):
+        p["metric"], p["share_part"] = "share", share_part(message)
     if _SAME_PERIOD.search(text):
         p["comparison"] = "same_period_last_year"
     elif _PCT_CHANGE.search(text) or p.get("metric") == "percent_change":
         # A change is a comparison of the measure, not a measure of its own: a rate, share or
         # ratio question keeps its measure ("the percentage change in the rate"); only a count
         # question uses the count-change metric. (The compiler compares rates; for the others
-        # it declines, so the guarded fallback answers instead of a count change.)
+        # it declines instead of answering with a count change.)
         p["include_percent_change"] = True
         if p.get("metric") not in KEPT_UNDER_COMPARISON:
             p["metric"] = "percent_change"
@@ -188,6 +251,19 @@ def normalize(plan: dict, message: str) -> dict:
             p["comparison"] = "between_periods"
     if p.get("time_grain") not in (None, "none") and p["time_grain"] not in p.get("dimensions", []):
         p["dimensions"] = [p["time_grain"], *p.get("dimensions", [])]
+    if _MOVED.search(message) and p.get("metric") in ("count", "ranking", "trend", "percent_change") and \
+            p.get("time_grain") in (None, "none") and "year" not in (p.get("dimensions") or []):
+        # "saw robbery increase": a change, even when the planner made it a count.
+        if not compares_periods(p):
+            several = p.get("time_start") and p.get("time_end") and p["time_start"][:4] != p["time_end"][:4]
+            p["comparison"] = "between_periods" if several else "previous_year"
+            p["include_percent_change"] = True
+        if p.get("dimensions"):
+            p["sort"] = "asc" if _DOWN.search(message) and not _UP.search(message) else "desc"
+    if compares_periods(p) and p.get("metric") == "percent_change" and p.get("dimensions"):
+        p["sort"] = p.get("sort") or "desc"
+    if compares_periods(p) and p.get("dimensions") and p.get("metric") in ("percent_change", "ranking", "count"):
+        p["rank_by_percent"] = bool(_BY_PERCENT.search(message))
     _area_dimension(p, text)
     _rate_population(p, text)
     p["ranking_period"] = _ranking_period(p, text)
@@ -247,10 +323,12 @@ def _ranking_period(p: dict, text: str) -> int | None:
 
 
 def route(plan: dict, ctx: dict) -> str:
-    """graph | compiled | sql | forecast | visit | knowledge | clarify | none.
+    """graph | compiled | forecast | visit | knowledge | clarify | none.
 
-    `compiled` means "PostgreSQL, deterministic compiler first"; the agent falls back to the
-    guarded LLM SQL writer (`sql`) only when the compiler declines the plan.
+    `compiled` is PostgreSQL through the deterministic compiler, which answers or says what it
+    can't apply. `graph` reads which areas share a border from the graph with one fixed query
+    and has the compiler count them: never answered without that limit, whatever the graph's
+    state. No model writes a query on any route.
     """
     intent = plan.get("intent")
     if intent in ("greeting", "off_topic"):
@@ -263,7 +341,7 @@ def route(plan: dict, ctx: dict) -> str:
         return "forecast"
     if intent == "visit":
         return "visit"
-    if plan.get("requires_graph_relationships") and ctx.get("graph_ok", True):
+    if plan.get("requires_graph_relationships"):
         return "graph"
     return "compiled"
 
@@ -275,7 +353,6 @@ _FOLLOW_UP = re.compile(
     r"plot\s+(that|it)|show\s+(that|it)|break\s+(that|it)\s+down|compare\s+(that|it)|"
     r"and\s+for|vs\.?|versus|by\s+(month|year|hour|day|borough|precinct|neighbou?rhood))\b",
     re.IGNORECASE)
-_YEAR = re.compile(r"\b(20\d{2}|19\d{2})\b")
 _TIME_WORDS = re.compile(r"\b(last\s+year|this\s+year|so\s+far|last\s+\d+\s+(days|weeks|months)|"
                          r"january|february|march|april|may|june|july|august|september|"
                          r"october|november|december|since|between|from\s+\d{4})\b", re.IGNORECASE)
@@ -291,6 +368,10 @@ _AREA_DIM = [
     (re.compile(r"\bby\s+neighbou?rhood", re.IGNORECASE), "neighborhood"),
     (re.compile(r"\bby\s+(council\s+)?district", re.IGNORECASE), "council_district"),
     (re.compile(r"\bby\s+(crime\s+)?type", re.IGNORECASE), "crime_type"),
+    (re.compile(r"\bby\s+category", re.IGNORECASE), "crime_category"),
+    (re.compile(r"\bby\s+age", re.IGNORECASE), "age_group"),
+    (re.compile(r"\bby\s+(sex|gender)", re.IGNORECASE), "sex"),
+    (re.compile(r"\bby\s+race", re.IGNORECASE), "race"),
 ]
 _LAST_YEAR_CMP = re.compile(r"\b(compare|compared|vs\.?|versus|against)\b.*\b(last|previous|"
                             r"prior)\s+year\b|\byear[\s-]over[\s-]year\b", re.IGNORECASE)
@@ -348,6 +429,136 @@ def _year_range(years: list[int]) -> tuple[str, str]:
     return f"{min(years)}-01-01", f"{max(years)}-12-31"
 
 
+_ALL_CRIMES = re.compile(r"\b(?:all|any|total|every)\s+(?:the\s+)?(?:reported\s+)?(?:crimes?|complaints?|offenses|types)\b|"
+                         r"\b(?:all|every)\s+(?:crime\s+)?types?\b|\btodos\s+los\s+delitos\b", re.IGNORECASE)
+_WHICH_DIM = re.compile(r"\b(?:which|what(?!\s+about)|each|every|per)\s+(?:\w+\s+){0,2}?(neighbou?rhood|precinct|borough|council\s+district|"
+                        r"district|month|year|hour|crime\s+type|crime)s?\b", re.IGNORECASE)
+_DIM_WORD = {"neighborhood": "neighborhood", "neighbourhood": "neighborhood", "precinct": "precinct",
+             "borough": "borough", "council": "council_district", "district": "council_district", "month": "month",
+             "year": "year", "hour": "hour", "crime": "crime_type"}
+
+
+def _follow_up_dates(merged: dict, previous: dict, plan: dict, message: str, changed: list[str]) -> bool:
+    """The period the message names, over the previous one. True when it set or compared dates."""
+    years, before = sorted(set(dates.years(message))), previous.get("time_start")
+    last = int(before[:4]) if before else None
+    compare = re.search(r"\b(?:compare[ds]?|comparison|vs\.?|versus|against|than|change[ds]?)\b", message, re.IGNORECASE)
+    if len(years) == 1 and compare and last and last == int((previous.get("time_end") or before)[:4]) and \
+            years[0] != last and dates.whole_years(before, previous.get("time_end")):
+        merged["time_start"], merged["time_end"] = _year_range([years[0], last])
+        merged |= {"comparison": "between_periods", "include_percent_change": True}
+        if merged.get("metric") not in KEPT_UNDER_COMPARISON:
+            merged["metric"] = "percent_change"
+        changed += ["period", "comparison"]
+        return True
+    step = dates.shift(message)
+    if step is not None and not years and last and not _LAST_YEAR_CMP.search(message):
+        merged["time_start"] = shift_year(before, step)
+        merged["time_end"] = shift_year(previous.get("time_end") or before, step)
+        changed.append("period")
+        return True
+    if _LAST_YEAR_CMP.search(message):
+        return False
+    if not years and not dates.months(message):
+        if dates.PARTIAL.search(message) and plan.get("time_start") and (
+                plan.get("time_start"), plan.get("time_end")) != (before, previous.get("time_end")):
+            merged["time_start"], merged["time_end"] = plan["time_start"], plan["time_end"]
+            changed.append("period")
+            return True
+        return False
+    year = years[0] if len(years) == 1 else last if not years else None
+    if dates.months(message) and year:
+        span = dates.month_span(message, year)
+        if span:
+            merged["time_start"], merged["time_end"] = span
+            changed.append("period")
+            return True
+        if plan.get("time_start") and plan["time_start"][:4] == str(year):
+            merged["time_start"], merged["time_end"] = plan["time_start"], plan.get("time_end")
+            changed.append("period")
+            return True
+    if years:
+        merged["time_start"], merged["time_end"] = _year_range(years)
+        same = plan.get("time_start") and plan.get("time_end") and not dates.whole_years(
+            plan["time_start"], plan["time_end"])
+        if same and (dates.months(message) or dates.PARTIAL.search(message)):
+            merged["time_start"], merged["time_end"] = plan["time_start"], plan["time_end"]
+        changed.append("period")
+        return True
+    return False
+
+
+def _follow_up_people(merged: dict, plan: dict, message: str, changed: list[str]) -> None:
+    """Which records and whose: arrests, shootings, victims, age, sex, attempted or completed."""
+    def dataset(name: str, **more) -> None:
+        if merged.get("dataset") != name or more:
+            merged.update({"dataset": name, "about_arrests": name == "arrests",
+                           "about_people": name == "demographics", "other_dataset": name == "shootings", **more})
+        changed.append("dataset")
+
+    if _ARREST_RATE.search(message):
+        dataset("arrests", metric="arrests_per_100_complaints")
+    elif re.search(r"\barrest|\barrestos?\b|\bdeten", message, re.IGNORECASE):
+        dataset("arrests")
+    elif _SHOOTING.search(message):
+        dataset("shootings", crime_types=[],
+                shooting_measure="victims" if _PEOPLE_SHOT.search(message) else "incidents")
+    elif re.search(r"\b(?:victims?|suspects?)\b", message, re.IGNORECASE) and merged.get("dataset") != "shootings":
+        dataset("demographics", role="suspect" if re.search(r"\bsuspects?\b", message, re.IGNORECASE) else "victim")
+    elif re.search(r"\b(?:complaints|reports)\b", message, re.IGNORECASE) and merged.get("dataset") in (
+            "arrests", "demographics"):
+        dataset("complaints", role=None, age_group=None, sex=None)
+    if _AGE.search(message) and plan.get("age_group"):
+        merged["age_group"] = plan["age_group"]
+        changed.append("age_group")
+    if _SEX.search(message):
+        merged["sex"] = "Female" if _WOMEN.search(message) else "Male"
+        changed.append("sex")
+    m = _COMPLETED.search(message)
+    if m:
+        merged["completed"] = m[0].lower().startswith("complet")
+        changed.append("completed")
+
+
+def _follow_up_measure(merged: dict, plan: dict, message: str, changed: list[str]) -> None:
+    """"Which precinct there had the most?", "per capita?", "what share were in the subway?"."""
+    if _RATE.search(message) and merged.get("metric") != "arrests_per_100_complaints":
+        merged["metric"] = "rate_per_100k"
+        changed.append("metric")
+    elif _SHARE_WORDS.search(message) or plan.get("metric") == "share" and re.search(
+            r"\b(?:share|percent(?:age)?|proportion|fraction)\b|%", message, re.IGNORECASE):
+        merged["metric"], merged["share_part"] = "share", share_part(message)
+        changed.append("metric")
+    elif re.search(r"\bhow\s+many\b", message, re.IGNORECASE) and merged.get("metric") in (
+            "rate_per_100k", "share", "percent_change"):
+        merged |= {"metric": "count", "comparison": "none", "include_percent_change": False}
+        changed.append("metric")
+    m = _WHICH_DIM.search(message)
+    ranks = _LOW.search(message) or _HIGH.search(message)
+    if m:
+        dim = _DIM_WORD[m[1].lower().split()[0]]
+        merged["dimensions"] = [dim]
+        merged["time_grain"] = dim if dim in PERIOD_DIMENSIONS else "none"
+        if ranks and merged.get("metric") in ("count", "trend", "ranking"):
+            merged["metric"] = "ranking"
+        elif merged.get("metric") == "trend" and dim not in PERIOD_DIMENSIONS:
+            merged["metric"] = "count"
+        merged["top_n"] = plan.get("top_n")
+        changed.append("dimensions")
+    if ranks and (m or merged.get("dimensions")):
+        merged["sort"] = "asc" if _LOW.search(message) else "desc"
+        changed.append("sort")
+
+
+_REPEAT = re.compile(r"\b(?:again|repeat|once\s+more|show\s+(?:me\s+)?(?:that|it|the\s+(?:table|query|chart))|"
+                     r"table|otra\s+vez)\b", re.IGNORECASE)
+
+
+def repeats(message: str) -> bool:
+    """The message asks for the same result again."""
+    return bool(_REPEAT.search(message))
+
+
 def merge_follow_up(previous: dict, plan: dict, message: str,
                     types_in=None) -> tuple[dict, list[str]]:
     """Apply the latest message to the previous structured plan.
@@ -362,11 +573,8 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
     merged["refers_to_previous_result"] = True
     merged["clarification"] = None
 
-    years = [int(y) for y in _YEAR.findall(message)]
-    if years and not _LAST_YEAR_CMP.search(message):
-        merged["time_start"], merged["time_end"] = _year_range(years)
-        changed.append("period")
-    elif _TIME_WORDS.search(message) and plan.get("time_start"):
+    if not _follow_up_dates(merged, previous, plan, message, changed) and \
+            _TIME_WORDS.search(message) and plan.get("time_start") and not _LAST_YEAR_CMP.search(message):
         merged["time_start"], merged["time_end"] = plan.get("time_start"), plan.get("time_end")
         changed.append("period")
 
@@ -376,13 +584,25 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
         changed.append("places")
 
     types = (types_in or crime_types_in)(message)
+    narrow = bool(re.search(r"\b(?:only|just)\b", message, re.IGNORECASE))
+    law = next((v for stem, v in _LAW.items() if re.search(rf"\b{stem}", message, re.IGNORECASE)
+                and not re.search(rf"\b{stem}\w*\s+assault", message, re.IGNORECASE)), None)
     if types:
         merged["crime_types"] = types
+        if not narrow and not law:
+            merged["law_category"] = None
         changed.append("crime_types")
-    for stem, law in _LAW.items():
-        if re.search(rf"\b{stem}", message, re.IGNORECASE):
-            merged["law_category"] = law
-            changed.append("law_category")
+    elif _ALL_CRIMES.search(message):
+        merged["crime_types"], merged["law_category"] = [], None
+        changed.append("crime_types")
+    if law:
+        merged["law_category"] = law
+        if not types and not narrow:
+            merged["crime_types"] = []  # "what about felonies?" is all felonies
+        changed.append("law_category")
+    if merged["intent"] == "data":
+        _follow_up_people(merged, plan, message, changed)
+        _follow_up_measure(merged, plan, message, changed)
 
     for rx, grain in _GRAIN:
         if rx.search(message):
@@ -400,6 +620,7 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
 
     if _LAST_YEAR_CMP.search(message):
         merged["comparison"] = "previous_year"
+        merged["include_percent_change"] = True
         changed.append("comparison")
     if _CHART.search(message):
         merged["wants_chart"] = "yes"

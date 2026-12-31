@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass, field
 
 from nyc_crime_rag import claims as claim_rules
+from nyc_crime_rag import scope
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
 _BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
@@ -95,6 +96,9 @@ class Evidence:
     # typed results (operation, source field, source rows and dates, n, unrounded value,
     # display value, unit). Kept out of `extra` so their figures are never claim-free context.
     derived: list[dict] = field(default_factory=list)
+    # What the compiled query covered (areas, areas left out, how they combine, subway), from the
+    # compiler's own record. An answer may name only what is here (scope.answer_problems).
+    scope: dict = field(default_factory=dict)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
@@ -156,6 +160,7 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         m = rx.search(answer)
         if m:
             problems.append(f"'{m.group(0)}': {why}")
+    problems += scope.answer_problems(answer, ev)
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -254,8 +259,12 @@ def data_only_answer(ev: Evidence) -> str:
         default = (" (default: the next 7 days; no period was named)"
                    if ev.period_source == "deterministic_default" else "")
         head.append(f"Period: {ev.period}{default}")
-    if ev.entities:
+    if ev.entities == [scope.WHOLE_CITY]:
+        head.insert(0, "Area: " + scope.WHOLE_CITY)
+    elif ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
+    if (ev.scope.get("filters") or {}).get("subway_premises"):
+        head.append("Location: subway only")
     if ev.crime_types:
         head.append("Crime types: " + ", ".join(ev.crime_types))
     lines = [("Here are the figures from the data (a written summary could not be verified, so "

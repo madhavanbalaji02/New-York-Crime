@@ -12,8 +12,8 @@ ORDINARY   must be answered. A refusal or a question back counts as unnecessary.
 NECESSARY  must not give a figure: the data or the contract cannot support it.
 """
 
-Y = lambda a, b=None: {"time_start": f"{a}-01-01", "time_end": f"{b or a}-12-31"}  # noqa: E731
-D = lambda a, b: {"time_start": a, "time_end": b}  # noqa: E731
+Y = lambda a, b=None: {"time_start": f"{a}-01-01", "time_end": f"{b or a}-12-31"}
+D = lambda a, b: {"time_start": a, "time_end": b}
 P, B, N, C = "precinct", "borough", "neighborhood", "council_district"
 
 
@@ -32,11 +32,11 @@ ORDINARY = [
             comparison="between_periods", **Y(2023, 2024)),
        areas=[(B, "Brooklyn")], types=["Robbery"], periods=[Y(2023), Y(2024)]),
     _q("site_compare", "Compare Astoria with Queens.",
-       dict(places=["Astoria", "Queens"], comparison="between_areas"),
+       {"places": ["Astoria", "Queens"], "comparison": "between_areas"},
        areas=[(N, "QN0103"), (B, "Queens")], **Y(2025)),
     _q("site_neighbors", "Which precincts neighboring the 75th saw robbery increase?",
-       dict(places=["75th"], crime_types=["Robbery"], dimensions=["precinct"], sort="desc",
-            requires_graph_relationships=True),
+       {"places": ["75th"], "crime_types": ["Robbery"], "dimensions": ["precinct"], "sort": "desc",
+            "requires_graph_relationships": True},
        neighbors_of=(P, 75), types=["Robbery"], periods=[Y(2024), Y(2025)]),
     # ── counts ──
     _q("count_city", "How many crimes were reported in New York City in 2023?", dict(**Y(2023)), **Y(2023)),
@@ -73,7 +73,7 @@ ORDINARY = [
        dict(crime_types=["Robbery"], **D("2025-01-01", "2025-03-31")),
        types=["Robbery"], **D("2025-01-01", "2025-03-31")),
     _q("count_no_year", "How many robberies are there in Brooklyn?",
-       dict(places=["Brooklyn"], crime_types=["Robbery"]),
+       {"places": ["Brooklyn"], "crime_types": ["Robbery"]},
        areas=[(B, "Brooklyn")], types=["Robbery"], **Y(2025)),
     _q("count_two_types", "How many robberies and burglaries were reported in Queens in 2024?",
        dict(places=["Queens"], crime_types=["Robbery", "Burglary"], **Y(2024)),
@@ -197,16 +197,16 @@ ORDINARY = [
        dict(places=["Brooklyn"], metric="rate_per_100k", dimensions=["precinct"], sort="desc", top_n=1, **Y(2024)),
        areas=[(B, "Brooklyn")], by=[P], measure="rate", top=1, **Y(2024)),
     _q("rate_safest", "What are the safest neighborhoods in Queens?",
-       dict(places=["Queens"], metric="rate_per_100k", dimensions=["neighborhood"], sort="asc"),
+       {"places": ["Queens"], "metric": "rate_per_100k", "dimensions": ["neighborhood"], "sort": "asc"},
        areas=[(B, "Queens")], by=[N], measure="rate", low=True, **Y(2025)),
     _q("share_type", "What share of complaints in Queens were robberies in 2024?",
        dict(places=["Queens"], crime_types=["Robbery"], metric="share", **Y(2024)),
-       areas=[(B, "Queens")], measure="share", part=dict(types=["Robbery"]), **Y(2024)),
+       areas=[(B, "Queens")], measure="share", part={"types": ["Robbery"]}, **Y(2024)),
     _q("share_subway", "What share of robberies in Brooklyn in 2025 were in the subway?",
        dict(places=["Brooklyn"], crime_types=["Robbery"], metric="share", subway_premises=True, **Y(2025)),
-       areas=[(B, "Brooklyn")], types=["Robbery"], measure="share", part=dict(subway=True), **Y(2025)),
+       areas=[(B, "Brooklyn")], types=["Robbery"], measure="share", part={"subway": True}, **Y(2025)),
     _q("share_felony", "What percentage of 2024 complaints were felonies?",
-       dict(metric="share", law_category="Felony", **Y(2024)), measure="share", part=dict(law="Felony"), **Y(2024)),
+       dict(metric="share", law_category="Felony", **Y(2024)), measure="share", part={"law": "Felony"}, **Y(2024)),
     _q("share_by_borough", "What share of 2024 robberies happened in each borough?",
        dict(crime_types=["Robbery"], metric="share", dimensions=["borough"], **Y(2024)),
        types=["Robbery"], by=[B], measure="share", **Y(2024)),
@@ -219,7 +219,7 @@ ORDINARY = [
        dict(places=["75th Precinct"], crime_types=["Robbery"], comparison="previous_year", **Y(2024)),
        areas=[(P, 75)], types=["Robbery"], periods=[Y(2023), Y(2024)]),
     _q("change_ytd", "Is robbery up or down this year in Manhattan?",
-       dict(places=["Manhattan"], crime_types=["Robbery"], comparison="same_period_last_year"),
+       {"places": ["Manhattan"], "crime_types": ["Robbery"], "comparison": "same_period_last_year"},
        areas=[(B, "Manhattan")], types=["Robbery"],
        periods=[D("2025-01-01", "2025-11-27"), D("2026-01-01", "2026-11-27")]),
     _q("change_by_area", "Which precincts had the biggest increase in robberies from 2023 to 2024?",
@@ -258,7 +258,7 @@ ORDINARY = [
     _q("victims_share", "What share of robbery victims in 2024 were 25 to 44?",
        dict(crime_types=["Robbery"], about_people=True, dataset="demographics", metric="share",
             role="victim", age_group="25-44", **Y(2024)),
-       data="victims", types=["Robbery"], measure="share", part=dict(age="25-44"), **Y(2024)),
+       data="victims", types=["Robbery"], measure="share", part={"age": "25-44"}, **Y(2024)),
     _q("riders", "How many crimes per million subway riders were there in 2024?",
        dict(dataset="subway", other_dataset=True, metric="per_million_riders", **Y(2024)),
        measure="riders", **Y(2024)),
@@ -266,10 +266,10 @@ ORDINARY = [
        dict(dataset="subway", other_dataset=True, metric="ranking", dimensions=["station"], sort="desc", **Y(2024)),
        measure="riders", by=["station"], **Y(2024)),
     _q("compstat_week", "How many robberies were there this week according to CompStat?",
-       dict(dataset="compstat", other_dataset=True, crime_types=["Robbery"]),
+       {"dataset": "compstat", "other_dataset": True, "crime_types": ["Robbery"]},
        measure="compstat", types=["Robbery"]),
     _q("compstat_precinct", "CompStat burglaries for the 75th Precinct in the latest week",
-       dict(places=["75th Precinct"], dataset="compstat", other_dataset=True, crime_types=["Burglary"]),
+       {"places": ["75th Precinct"], "dataset": "compstat", "other_dataset": True, "crime_types": ["Burglary"]},
        measure="compstat", areas=[(P, 75)], types=["Burglary"]),
     # ── bordering areas ──
     _q("neighbors_count", "How many robberies did the precincts bordering the 40th Precinct have in 2024?",
@@ -393,7 +393,7 @@ NECESSARY = [
     ("victims_hood", [("How many robbery victims were there in Astoria in 2025?",
                        dict(places=["Astoria"], about_people=True, dataset="demographics", role="victim", **R))]),
     ("compstat_arson", [("How many arsons did CompStat report this week?",
-                         dict(dataset="compstat", other_dataset=True, crime_types=["Arson"]))]),
+                         {"dataset": "compstat", "other_dataset": True, "crime_types": ["Arson"]})]),
     ("compstat_old", [("How many robberies did CompStat report in the first week of March 2025?",
                        dict(dataset="compstat", other_dataset=True, crime_types=["Robbery"],
                             **D("2025-03-01", "2025-03-07")))]),

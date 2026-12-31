@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import get_args
 
-from nyc_crime_rag import semantic
+from nyc_crime_rag import dates, scope, semantic
 from nyc_crime_rag.config import today_ny
 
 FIRST_DAY = dt.date(2006, 1, 1)
@@ -365,8 +365,22 @@ def _iso(v) -> dt.date | None:
     return dt.date.fromisoformat(str(v))
 
 
+# Crime words with one meaning in the data, so one the planner left out can be put back.
+_EXACT = ("robber", "burglar", "murder", "homicide", "felony assault", "misdemeanor assault",
+          "petit larcen", "rape", "arson", "kidnap")
+
+
+def _all_named_types(types: list[str], message: str) -> list[str]:
+    """"Robberies and burglaries" planned as robberies only: the other one is put back."""
+    if not types or any(t in semantic.CATEGORIES for t in types):
+        return types
+    low = message.lower()
+    named = [t for w in _EXACT if re.search(rf"\b{w}", low) for t in semantic.CRIME_TYPE_WORDS[w]]
+    return types + [t for t in dict.fromkeys(named) if t not in types]
+
+
 def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None,
-               follow_up: bool = False) -> Checked:
+               follow_up: bool = False, before: tuple[str, ...] = ()) -> Checked:
     """Resolve and validate the planner's fields. Returns the corrected plan, a note on how a
     relative period was read, or a clarification when the request cannot be answered as is."""
     p = dict(plan)
@@ -416,6 +430,16 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             "It has types such as Robbery, Burglary, Felony Assault, Grand Larceny and "
             "Motor Vehicle Theft, and categories such as Violent and Property."))
     p["crime_types"] = types
+    if p.get("intent") == "data" and not follow_up:
+        p["crime_types"] = _all_named_types(types, message)
+
+    if len(p.get("places") or []) > MAX_AREAS and not scope.names_range(message):
+        return Checked(p, clarification=f"I can compare at most {MAX_AREAS} places at once; "
+                                        "which ones matter most?")
+    # places and locations the user named but the planner dropped: put back, or asked about
+    p, question = scope.reconcile(p, message, follow_up, before)
+    if question:
+        return Checked(p, clarification=question)
 
     # places: borough aliases and misspellings; a sane number of areas
     places = []
@@ -424,9 +448,6 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             continue
         places.append(borough(name) or name.strip())
     p["places"] = list(dict.fromkeys(places))
-    if len(p["places"]) > MAX_AREAS:
-        return Checked(p, clarification=f"I can compare at most {MAX_AREAS} places at once; "
-                                        "which ones matter most?")
     if len(p["places"]) >= 2 and _COMPARE.search(message) and \
             p.get("comparison") in (None, "none"):
         p["comparison"] = "between_areas"
@@ -441,6 +462,10 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
         if rel:
             p["time_start"], p["time_end"] = rel.start.isoformat(), rel.end.isoformat()
             note = rel.note
+    if p.get("intent") == "data" and not follow_up:
+        p, question = dates.check(p, message, relative=bool(note) or p.get("comparison") == "same_period_last_year")
+        if question:
+            return Checked(p, clarification=question)
     try:
         start, end = _iso(p.get("time_start")), _iso(p.get("time_end"))
     except ValueError:

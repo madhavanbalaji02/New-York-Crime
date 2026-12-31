@@ -1,15 +1,9 @@
 """Prompts. Kept compact on purpose: Groq's free tier allows 8K tokens/minute (DESIGN.md s.2).
 
-`sql_system_prompt.txt` follows the structure of the Chicago project's SQL prompt (itself copied
-from sql_chatbot), rewritten for the NYC tables: precinct / council district / neighborhood
-lookups, complaints vs arrests.
+A model plans (which fields the question sets) and writes the answer. No model writes a query.
 """
 
 from __future__ import annotations
-
-from pathlib import Path
-
-SQL_SYSTEM_PROMPT = (Path(__file__).parent / "sql_system_prompt.txt").read_text()
 
 # Clean crime type names (airflow/nyc_crime_scripts/taxonomy.py, clean_type_names()).
 CRIME_TYPES = (
@@ -104,54 +98,6 @@ Fields:
 - clarification: a short question to ask back ONLY when the request cannot be answered without
   it (e.g. an ambiguous place with no way to choose); otherwise null.
 - reason: at most 12 words."""
-
-# ── graph analyst (Cypher) ───────────────────────────────────────────────────────────────
-
-GRAPH_SCHEMA = f"""Neo4j graph of NYPD crime complaints in New York City from {{window_start}} through {{data_through}}.
-Nodes:
-(:Crime {{{{id, datetime, date, year, month (1-12), hour (0-23),
-  day_of_week ('Monday'..'Sunday'), law_category ('Felony'|'Misdemeanor'|'Violation'),
-  completed (bool; false = attempted), description, premises ('STREET', 'RESIDENCE - APT. HOUSE',
-  'TRANSIT - NYC SUBWAY', ...), location_of_occurrence ('INSIDE', 'FRONT OF', ...),
-  jurisdiction ('N.Y. POLICE DEPT', 'N.Y. HOUSING POLICE', 'N.Y. TRANSIT POLICE', ...),
-  latitude, longitude}}}})   no arrest flag: arrests are a separate dataset (SQL only)
-(:CrimeType {{{{name}}}}) names: {CRIME_TYPES}
-(:CrimeCategory {{{{name}}}}) names: {CATEGORIES}
-(:Date {{{{date, year, month, day_of_week, is_weekend}}}})
-(:Neighborhood {{{{id 'BK0101', name, borough, population, nta_type ('residential'|'park'|'cemetery'|'airport'|...)}}}})
-(:Precinct {{{{id 1-123, name ('75th Precinct', 'Midtown South Precinct'), borough, population}}}})
-(:CouncilDistrict {{{{id 1-51, name, borough, population}}}})
-population = 2020 Census residents; per-resident rates: 100000.0 * count / a.population, only
-where a.population >= 1000 (and, for neighborhoods, nta_type = 'residential')  (:Borough {{{{name}}}}) names: Manhattan, Bronx, Brooklyn, Queens, Staten Island
-Relationships:
-(Crime)-[:OF_TYPE]->(CrimeType)-[:IN_CATEGORY]->(CrimeCategory)
-(Crime)-[:ON_DATE]->(Date)
-(Crime)-[:IN_NEIGHBORHOOD]->(Neighborhood)  (Crime)-[:IN_PRECINCT]->(Precinct)
-(Crime)-[:IN_COUNCIL_DISTRICT]->(CouncilDistrict)
-(Neighborhood|Precinct|CouncilDistrict)-[:IN_BOROUGH]->(Borough)
-(Neighborhood|Precinct|CouncilDistrict)-[:ADJACENT_TO]-(same label)   undirected neighbours"""
-
-CYPHER_SYSTEM = """You write ONE read-only Cypher query that answers the question on the graph below.
-
-{schema}
-
-Rules:
-- Use the exact stored names or ids given under "Resolved places". Precincts and council
-  districts are matched by number ((:Precinct {{id: 75}}), (:CouncilDistrict {{id: 33}})),
-  neighborhoods by name or NTA code, boroughs through IN_BOROUGH from the precinct:
-  (c)-[:IN_PRECINCT]->(:Precinct)-[:IN_BOROUGH]->(:Borough {{name: 'Brooklyn'}}).
-  Crime type names are Title Case exactly as listed.
-- Filter years with c.year and date ranges with c.date (Date values: date('2024-01-01')).
-- "Recent"/"last N days" is relative to the latest data date: MATCH (d:Date) WITH max(d.date) AS latest.
-- Aggregate in Cypher; return clearly named columns; ORDER BY and LIMIT for rankings.
-  For listings of individual crimes return at most 50 rows (date, crime type, description,
-  premises), never coordinates or personal data.
-- Counts only: there is no population data, so never compute per-capita rates.
-- There is no arrest data in the graph; never invent an arrest property.
-- Read-only: never CREATE, MERGE, SET, DELETE, REMOVE, DROP or CALL procedures.
-- Never RETURN c.latitude / c.longitude or whole Crime nodes: the locations of individual
-  crimes are not shared. Return counts by area or time (you may filter on coordinates).
-- Reply with ONLY the Cypher query: no explanation, no markdown fences."""
 
 # ── ③ answer ─────────────────────────────────────────────────────────────────────────────
 
