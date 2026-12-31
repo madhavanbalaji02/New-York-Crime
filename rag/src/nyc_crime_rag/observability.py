@@ -97,6 +97,7 @@ def problem_kinds(problems: list[str]) -> list[str]:
         kind = ("unbound_number" if p.startswith("numbers not bound") else
                 "wrong_row" if p.startswith("figures attached") else
                 "invalid_claim" if p.startswith(("claim ", "claims ", "too many claims")) else
+                "internal_data" if p.startswith("internal data") else
                 "contract" if p.startswith(("the reply", "the claims block")) else
                 "truncation_unstated" if p.startswith("the result was truncated") else
                 "wrong_area" if p.startswith("mentions ") and "crime types" not in p else

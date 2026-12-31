@@ -364,7 +364,8 @@ def test_a_right_number_with_a_wrong_label_is_never_shown(cur, turn, good, wrong
 def test_an_area_left_out_never_gets_the_figure(cur):
     turn = ("How many robberies were there in Brooklyn except the 75th Precinct in 2025?", {**ROB, "places": ["Brooklyn"]})
     r = pipeline.converse(cur, [turn], writer=_all_claims("The 75th Precinct in Brooklyn had {0} robberies in 2025."))[-1]
-    assert r.status == "data_only" and any("left out" in p for p in r.problems)
+    # The validator's findings stay inside the turn (response.InternalRecord), so the outcome is what is checked.
+    assert r.status == "data_only" and "The 75th Precinct in Brooklyn had" not in r.answer and r.problems is None
 
 
 def test_attribution_reads_lists_without_mixing_the_rows():

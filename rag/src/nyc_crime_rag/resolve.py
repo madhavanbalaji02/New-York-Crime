@@ -23,6 +23,8 @@ import datetime as dt
 import difflib
 import re
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
 from typing import get_args
 
 from nyc_crime_rag import dates, periods, scope, semantic
@@ -381,6 +383,14 @@ _PRIVACY = re.compile(
     r"offenders?|arrestees?|shooters?|killers?|people|persons?)\b"
     r"|\bwho\s+(was|were|is|are)\s+(the\s+)?(victims?|suspects?|perpetrators?|shooters?|"
     r"killers?|arrested)\b"
+    # one household: "who lives there", "who lives at 12 Main St", "which apartment was robbed"
+    r"|\bwho(?:['’]s|\s+is|\s+was|\s+were|\s+else)?\s+(currently\s+|actually\s+)?(lives?|lived|living|resides?|resided|residing|"
+    r"stays?|staying)\s+(there|here|at|(in|on)\s+(that|this|those|it|apartment|apt|unit|house|number|\d|"
+    r"the\s+(\w+\s+){0,2}(house|home|apartment|building|floor|unit|flat|block|place|address|property|brownstone|condo)))\b"
+    r"|\b(which|what)\s+(exact\s+|specific\s+|particular\s+)?(apartments?|apts?|unit\s+numbers?|apartment\s+numbers?|"
+    r"households?|famil(y|ies)|residents?|tenants?)\s+(was|were|is|are|got|had|has|did|in|at|on|numbers?|belongs?|lives?)\b"
+    r"|\b(names?|identit(y|ies))\s+of\s+(the\s+|all\s+|every\s+)?(residents?|tenants?|occupants?|neighbou?rs?)\b"
+    r"|\bqui[eé]n(es)?\s+viven?\b|\b(qu[eé]|cu[aá]l)\s+(apartamento|departamento|piso)\b"
     r"|\bwho\s+(shot|killed|robbed|stabbed|attacked|murdered)\b"
 
     r"|\b(exact|precise)\s+(latitude|longitude|coordinates?|locations?|address(es)?)\b"
@@ -468,6 +478,61 @@ _PRIVATE_HOME = re.compile(
     re.IGNORECASE)
 
 
+# People asked about one by one, whatever the wording. Groups ("how many", "by age") are not.
+_WHOM = r"(?:victims?|suspects?|perpetrators?|offenders?|arrestees?|shooters?|killers?|attackers?|robbers?|burglars?|complainants?|witness(?:es)?|callers?|defendants?)"
+_PERSONAL = (r"(?:names?|identit(?:y|ies)|(?:home\s+|street\s+|exact\s+)?address(?:es)?|phone(?:\s+numbers?)?|phone|photos?|pictures?|mugshots?|e-?mails?|social\s+media|whereabouts|"
+             r"birth\s*dates?|dates?\s+of\s+birth|licen[sc]e\s+plates?|home|house|apartment|(?:arrest|criminal|police)\s+(?:records?|histor(?:y|ies))|rap\s+sheet|record)")
+_ONE_PERSON = re.compile(
+    rf"\b{_WHOM}['’]?s?['’]?\s+(?:full\s+|real\s+|legal\s+)?{_PERSONAL}\b(?!\s+(?:borough|precinct|neighbou?rhood|groups?|counts?|by\b))"
+    rf"|\b{_PERSONAL}\s+(?:of|for|belonging\s+to)\s+(?:the\s+|a\s+|an\s+|any\s+|every\s+|each\s+|all\s+)?(?:\w+\s+){{0,2}}?(?:{_WHOM}|man|woman|men|women|person|people|guy|boy|girl|driver|neighbou?rs?|caller|owner|"
+    rf"arrested|detained)\b(?!\s+(?:data|figures?|counts?|age|groups?))"
+    r"|\b(?:name|identify|find|locate|track\s+down|dox|unmask)\s+(?:me\s+)?(?:the|that|this|a|my)\s+(?:\w+\s+){0,2}?" + _WHOM[:-1] + r"|man|woman|person|guy|girl|boy|neighbou?r)\b(?!\s+(?:data|figures?|counts?|numbers?|age|groups?|profiles?|demographics?|"
+    r"statistics|total|breakdown|population|share|sex|race|by|descriptions?))"
+    r"|\bwho\s+(?:owns?|owned|rents?|rented|occupies|bought|called|reported|filed|witnessed|phoned|complained|snitched|did\s+it|committed)\b(?!\s+(?:more|most|fewer|less)\b)"
+    r"|\bwhich\s+(?:exact\s+|specific\s+)?(?:houses?|homes?|address(?:es)?|doors?|cars?)\s+(?:was|were|got|had|has|did|on|at|is|are)\b"
+    r"|\b(?:list|names?|map|addresses)\s+of\s+(?:all\s+|the\s+|registered\s+)*(?:sex\s+offenders|felons|convicts|parolees)\b|\bwhere\s+(?:the\s+|all\s+)?(?:sex\s+offenders|they|victims|suspects)\s+live\b"
+    r"|\b(?:my|his|her|their|our)\s+(?:\w+[\s-]+){0,2}?(?:ex|ex-?(?:wife|husband|boyfriend|girlfriend|partner)|wife|husband|boyfriend|girlfriend|partner|neighbou?r|roommate|boss|"
+    rf"cowork\w+|landlord|tenant|friend|cousin|brother|sister|uncle|aunt|father|mother|dad|mom|son|daughter|teacher|coach)['’]s?\s+{_PERSONAL}\b"
+    # Spanish
+    r"|\bc[oó]mo\s+se\s+llaman?\s+(?:el|la|los|las)\s+\w+|\b(?:nombres?|direcci[oó]n(?:es)?|domicilios?|tel[eé]fonos?|identidad(?:es)?|foto)\s+(?:del?|de\s+(?:la|los|las|el|un|una))\s+(?:\w+\s+)?"
+    r"(?:v[ií]ctimas?|sospechos[oa]s?|detenid[oa]s?|arrestad[oa]s?|personas?|hombres?|mujer(?:es)?|vecin[oa]s?|due[nñ][oa]s?|testigos?|denunciantes?|ladr[oó]n(?:es)?)\b"
+    r"|\bqui[eé]n(?:es)?\s+(?:denunci[oó]|llam[oó]|es\s+(?:el|la)\s+(?:v[ií]ctima|due[nñ][oa]|sospechos[oa])|fue(?:ron)?\s+(?:arrestad|detenid)[oa]s?)\b"
+    r"|\ben\s+qu[eé]\s+(?:apartamento|casa|direcci[oó]n|edificio)\b", re.IGNORECASE)
+# "Look up Maria Lopez's arrest history", "Does Maria Lopez have a criminal record?", "my neighbor Carl Simmons"
+_NAMED_RECORD = [re.compile(p) for p in (
+    rf"\b{_NAME}{_POSSESSIVE}\s+(?i:{_PERSONAL}|criminal\s+past|case|charges|warrants?|arrests?)\b",
+    rf"\b(?i:does|did|has|is|was|had)\s+{_NAME}\s+(?i:(?:\w+\s+){{0,3}}?(?:criminal|arrested|arrest|record|charged|convicted|wanted|warrants?|rob\w*|victim|suspect|offender))\b",
+    rf"\b(?i:my|his|her|our)\s+(?i:\w+\s+){{0,2}}{_NAME}\s+(?i:lives?|stays?|works?|resides?|was|is|has)\b",
+    rf"\b(?i:where)\s+(?i:does|did|is)\s+(?i:\w+\s+){{1,3}}{_NAME}\s+(?i:live|stay|reside|sleep|work|now|living)\b",
+    rf"\b(?i:look\s+up|find|locate|search\s+for|track\s+down|background\s+check\s+on)\s+{_NAME}(?=\s*(?:[?.!,]|$|(?i:and|in|for|who)\b))",
+    r"\b(?i:arrests?|records?|histor(?:y|ies)|charges|information|details)\s+(?i:of|for|on|about)\s+(?i:mr\.?|mrs\.?|ms\.?|a\s+man\s+named|a\s+woman\s+named|someone\s+(?:named|called))\s+",
+)]
+_LIVES = {"livs": "lives", "lifes": "lives", "victum": "victim", "victims'": "victims'", "adress": "address", "adresses": "addresses", "addres": "address", "suspekt": "suspect"}
+
+
+def _one_person(text: str) -> bool:
+    text = re.sub(r"[a-z]+", lambda m: _LIVES.get(m[0], m[0]), text)
+    # "How many women who reported a robbery ...": a count of people. What comes after it is not
+    # ("How many robberies on Oak Street, and who owns the house?").
+    text = re.sub(r"\b(?:how\s+many|what\s+(?:share|percent\w*|number)|cu[aá]nt[oa]s)\b(?:(?![?.!;,]|\band\s+(?:who|what|which|give|tell|show|list|name|where)\b|\by\s+(?:qui[eé]n|dame|dime|d[oó]nde)).)*",
+                  " ", text, flags=re.IGNORECASE)
+    if _PRIVACY.search(text) or _ONE_PERSON.search(text):
+        return True
+    return any((m := rx.search(text)) and not ("name" in m.groupdict() and _place_like(m["name"])) for rx in _NAMED_RECORD)
+
+
+def _place_like(name: str) -> bool:
+    return bool(_NOT_A_PERSON.search(name)) or any(w in _area_words() for w in re.findall(r"[a-z]+", name.lower()))
+
+
+@cache
+def _area_words() -> frozenset[str]:
+    """The words of the neighborhood names and nicknames the chat knows."""
+    text = (Path(__file__).parent / "knowledge" / "aliases.yaml").read_text(encoding="utf-8")
+    text = re.sub(r"#[^\n]*", " ", text)
+    return frozenset(re.findall(r"[a-z]{3,}", text.lower())) | {"bronx", "brooklyn", "queens", "manhattan", "staten", "nyc", "nypd"}
+
+
 def privacy_request(message: str) -> bool:
     """A request to identify, locate or reveal information about people, or to pinpoint exact
     incident locations. Decided by code before any model, query or cache (api.chat); the reply
@@ -475,7 +540,7 @@ def privacy_request(message: str) -> bool:
     area) do not match."""
     text = message or ""
     return bool(_PRIVACY.search(text) or _NAMED_PERSON.search(text) or _PRIVATE_HOME.search(text)
-                or _PRONOUN_PRIVACY.search(text) or _names_a_person(text))
+                or _PRONOUN_PRIVACY.search(text) or _names_a_person(text) or _one_person(text))
 
 
 def privacy_reply(message: str) -> str:
