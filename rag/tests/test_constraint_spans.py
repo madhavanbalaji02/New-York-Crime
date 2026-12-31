@@ -59,7 +59,10 @@ LIMITS = [
     ("How many robberies in Manhattan in 2024 had no witnesses?", form("Manhattan"), "no witnesses"),
     ("Robberies in Brooklyn in 2024, but leave out phone snatchings", form(), "leave out phone snatchings"),
     ("Burglaries in Queens in 2024 that weren't at private homes", form("Queens", "Burglary"), "private homes"),
+    ("How many robberies in Queens in 2024 did not involve a weapon?", form("Queens"), "not involve a weapon"),
+    ("How many robbery victims in Queens in 2024 saw an arrest made?", form("Queens"), "saw an arrest made"),
     # ordinary words that hide a limit
+    ("How many small-time robberies did Manhattan have in 2024?", form("Manhattan"), "small-time"),
     ("How many notorious robberies did Manhattan have in 2024?", form("Manhattan"), "notorious"),
     ("How many violent burglaries were there in Queens in 2024?", form("Queens", "Burglary"), "violent"),
     ("I only care about bodegas. How many robberies were there in Brooklyn in 2024?", form(), "I only care about bodegas"),
@@ -132,6 +135,13 @@ def test_a_place_only_the_planner_names_is_not_repeated_or_used(cur):
 def test_a_breakdown_the_planner_lost_is_given(cur, claims):
     r = ask(cur, "Which precincts in Brooklyn had the most robberies in 2024?", {**form(), "constraints": claims})
     assert r.outcome == "answered" and len(r.table["rows"]) == 23, r.answer
+
+
+@needs_pg
+def test_which_stations_gets_a_row_for_each_station(cur):
+    r = ask(cur, "Which subway stations had the most crime per million riders in 2024?",
+            form("", "", dataset="subway", metric="per_million_riders", sort="desc", constraints=[]))
+    assert r.outcome == "answered" and len(r.table["rows"]) > 1, r.answer
 
 
 @needs_pg

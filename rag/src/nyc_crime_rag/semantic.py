@@ -331,6 +331,9 @@ def normalize(plan: dict, message: str) -> dict:
         p["sort"] = p.get("sort") or "desc"
     if compares_periods(p) and p.get("dimensions") and p.get("metric") in ("percent_change", "ranking", "count"):
         p["rank_by_percent"] = bool(_BY_PERCENT.search(message))
+    if p.get("dataset") == "subway" and p.get("metric") == "per_million_riders" and not p.get("dimensions") and \
+            re.search(r"\b(?:which|what)\s+(?:subway\s+|train\s+)?stations\b", message, re.IGNORECASE):
+        p["dimensions"] = ["station"]  # one row for each station, whatever the planner left out
     _area_dimension(p, text)
     _rate_population(p, text)
     p["ranking_period"] = _ranking_period(p, text)

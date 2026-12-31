@@ -125,8 +125,8 @@ _ASKED_ROWS = {k: re.compile(rf"\b(?:by|per|each|every|for\s+each|(?:which|what)
 def rows_missing(plan: dict, message: str) -> list[Open]:
     """Breakdowns the words ask for ("which precincts", "by station") that the plan does not have."""
     dims = set(plan.get("dimensions") or []) | {plan.get("time_grain")}
-    if plan.get("dataset") == "subway" and plan.get("metric") == "per_million_riders":
-        dims.add("station")  # the compiler gives one row for each station
+    if plan.get("dataset") == "subway" and plan.get("metric") == "per_million_riders" and plan.get("top_n"):
+        dims.add("station")
     if plan.get("requires_graph_relationships"):
         dims |= {"precinct", "neighborhood"}  # one row for each area next to the one named
     if plan.get("cut_places"):
@@ -134,7 +134,8 @@ def rows_missing(plan: dict, message: str) -> list[Open]:
     return [Open(m[0], "unplaced") for k, rx in _ASKED_ROWS.items() if k not in dims and (m := rx.search(message))]
 
 
-def check(message: str, claims: list[dict], toks: list, material: Callable[[int], bool], plan: dict | None = None, named: list[str] | None = None) -> list[Open]:
+def check(message: str, claims: list[dict], toks: list, material: Callable[[int], bool], plan: dict | None = None, named: list[str] | None = None,
+          arrests: bool = False) -> list[Open]:
     """`toks`: the question's words with what the code's own readers made of them ("known", "noun", ...).
     `material(i)`: does word `i` stand where a limit stands, whatever word it is?"""
     placed = [(span, c["kind"]) for c in claims if (span := locate(c["text"], message))]
@@ -172,7 +173,7 @@ def check(message: str, claims: list[dict], toks: list, material: Callable[[int]
             j += 1
         out.append(Open(message[toks[left[k][0]].a:toks[left[j][0]].b], left[k][1]))
         k = j + 1
-    return list(dict.fromkeys(out + rows_missing(plan, message) + unused(plan, message, named or [])))
+    return list(dict.fromkeys(out + rows_missing(plan, message) + unused(plan, message, named or []) + unapplied(plan, message, toks, material, arrests)))
 
 
 # A filter of the plan, the words that can ask for it, and what to call it. A filter with no such words
@@ -230,11 +231,37 @@ def unused(plan: dict, message: str, named: list[str]) -> list[Open]:
     return out
 
 
+_WEAPON_CRIME = re.compile(r"\b(?:dangerous\s+weapons?|weapons?\s+(?:charges?|possession|offen[sc]es?|crimes?|complaints?))\b", re.IGNORECASE)
+_COMPOUND = re.compile(r"\b(?!(?:year|month|week|day|hour|non|per)-)(?![a-z]+-(?:by|to|over|on|year|month)\b)[a-z]{2,}-[a-z]{2,}\b", re.IGNORECASE)
+
+
+def unapplied(plan: dict, message: str, toks: list, material: Callable[[int], bool], arrests: bool) -> list[Open]:
+    """Words the readers know, used in a way the plan does not hold: something left out ("did not
+    involve a weapon"), an arrest in a question about complaints, a described noun ("small-time")."""
+    out = []
+    excludes = plan.get("cut_places") or plan.get("types_left_out") or plan.get("completed") is not None or plan.get("area_mode") == "within"
+    if not excludes:
+        for i, t in enumerate(toks):
+            if t.tag == "not" and t.text.lower() not in ("but", "only", "just") and material(i) and (
+                    j := next((j for j in range(i + 1, min(i + 6, len(toks))) if toks[j].tag in ("noun", "stop", "known")), None)) and toks[j].tag == "noun":
+                out.append(Open(message[t.a:toks[j].b], "unplaced"))
+    counted, gone = set(plan.get("crime_types") or []), set(plan.get("types_left_out") or [])
+    if counted and "Dangerous Weapons" in gone and not counted & {"Dangerous Weapons", "Weapons"} and not _WEAPON_CRIME.search(message):
+        out.append(Open("weapon", "unplaced"))  # leaving possession charges out of robberies leaves nothing out
+    if arrests and plan.get("dataset") in (None, "complaints", "demographics") and plan.get("metric") != "arrests_per_100_complaints":
+        out.append(Open("arrest", "unplaced"))
+    for m in _COMPOUND.finditer(message):
+        after = next((t for t in toks if t.a >= m.end()), None)
+        if after is not None and after.tag == "noun" and not any(t.tag in ("known", "noun") and t.a < m.end() and m.start() < t.b for t in toks):
+            out.append(Open(m[0], "unplaced"))
+    return out
+
+
 _PERSON = _w("i me my we us our you your myself i'm im we're i've i'd")
 _BACK = _w("they them their these those ones one it its such leave leaves skip ignore drop omit exclude without")
 _GOES_ON = _BACK | _w("only just but and or with if even also plus where when who which that y o pero sin solo")
 # "I only care about bodegas": the asker's own sentence, and still a limit
-_NARROWS = _w("only just care cares mean focus focused focusing limit limited interested except want need looking solely strictly especially particularly")
+_NARROWS = _w("only care cares mean focus focused focusing limit limited interested except want need looking solely strictly especially particularly")
 _BREAK = frozenset(",;:.?!()-–")
 
 
@@ -251,7 +278,7 @@ def asides(toks: list) -> frozenset[int]:
         counts = [i for i in part if toks[i].tag in ("noun", "known", "not") and toks[i].text.lower() != "nobody"]
         said = [toks[i].text.lower().replace("’", "'") for i in part]
         purpose = len(said) > 2 and (said[0] in ("it's", "that's") or said[0] in ("it", "this", "that") and said[1] in ("is", "was")) and "for" in said[1:4]
-        if not counts and not purpose and part and (said[0] in _GOES_ON or any(w in _BACK | _NARROWS for w in said)):
+        if not counts and not purpose and part and (said[0] in _GOES_ON or any(w in _BACK | _NARROWS and said[k + 1:k + 2] != ["to"] for k, w in enumerate(said))):
             pass  # ", but leave out phone snatchings", "They wore masks.": still about what is counted
         elif not counts:
             if len(part) > 3 or any(toks[i].text.lower() in _PERSON for i in part):

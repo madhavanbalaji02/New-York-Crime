@@ -466,7 +466,8 @@ def unsupported(plan: dict, message: str, claims: list[dict] | None = None) -> l
             continue  # "excluding December": periods.py ends the period before it, or asks
         out.append(Declined("words", f'I have no filter for "{phrase}"', "I can give the figure without it.", ambiguous=True))
     if claims is not None and not out:
-        for o in constraints.check(message, claims, got.toks, got.strict.__contains__, plan, semantic.crime_types_in(message)):
+        for o in constraints.check(message, claims, got.toks, got.strict.__contains__, plan, semantic.crime_types_in(message),
+                                   bool(re.search(r"\barrest(?:s|ed|ees?)?\b", re.sub(r"\bnot\s+(?:just|only)\s+(?:the\s+)?arrests\b", " ", semantic.positive(message), flags=re.IGNORECASE), re.IGNORECASE))):
             if _DATE_WORDS.fullmatch(o.phrase):
                 continue
             out.append(Declined("words", f'I have no filter for "{o.phrase}"', "I can give the figure without it.", ambiguous=True))
