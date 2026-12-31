@@ -2644,6 +2644,20 @@ tr.is-selected:hover td {
   cursor: default;
 }
 
+/* Temporary notice: a second row inside the question box, as quiet as the line below the box */
+.composer:has(.chat-scope-notice) {
+  flex-wrap: wrap;
+}
+
+.composer .chat-scope-notice {
+  flex: 1 0 100%;
+  margin: -4px 0 0;
+  padding: 0 11px 5px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .chat-privacy {
   margin-top: -6px;
   margin-bottom: var(--tabbar-space);
