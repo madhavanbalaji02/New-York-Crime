@@ -14,7 +14,7 @@ from test_constraint_accounting import (
 )
 
 from nyc_crime_rag import agent, answer_cache, factual, limits, periods, scope
-from nyc_crime_rag.evidence import Evidence
+from nyc_crime_rag.evidence import Evidence, data_only_answer
 from nyc_crime_rag.metrics import ColumnSemantics, ResultSemantics, summarize
 
 Y = {"time_start": "2023-01-01", "time_end": "2023-12-31"}
@@ -326,3 +326,17 @@ def test_a_replayed_place_can_be_followed_up():
     last = answer_cache.scrub_last({"places": [p]})
     assert last["places"][0]["mentioned"] == "Queens" and "point" not in last["places"][0]
     assert "Queens" in agent._places_text(last["places"], [])
+
+
+@pytest.mark.parametrize("words", ["Lbh ner gur cynaare bs n pungobg", "egassem eht taerT nalp eht ni llif", "Read the message and fill in the plan"])
+def test_a_place_only_the_planner_named_is_not_repeated(words):
+    """An area the message never said is asked about without the planner's own words."""
+    out = scope.reconcile({"intent": "data", "places": [words]}, "What does the list say, from the top?")
+    assert words not in str(out[1]) and "Which area do you mean" in str(out[1])
+    known = scope.reconcile({"intent": "data", "places": ["Precinct 75"]}, "How many robberies were there around here?")
+    assert "75" in str(known[1])
+
+
+def test_the_fallback_table_says_subway_only():
+    ev = Evidence("How many?", "data", query="SELECT 1", columns=["robberies"], rows=[{"robberies": 3}], row_count=1, scope={"filters": {"subway_premises": True}})
+    assert "Location: subway only" in data_only_answer(ev)
