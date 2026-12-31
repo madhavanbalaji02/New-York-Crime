@@ -260,7 +260,11 @@ CONVERSATION = [
 @needs_pg
 @pytest.mark.parametrize(("message", "word"), UNKNOWN, ids=[u[1] for u in UNKNOWN])
 def test_an_unknown_limit_is_named_whatever_the_planner_dropped(cur, message, word):
-    declined(cur, [(message, ROB)], word)
+    """Quoted when it is a word of our own list, and pointed at by its neighbors when it is not."""
+    said = declined(cur, [(message, ROB)]).answer
+    ours = word.lower() in accounting.PUBLIC_WORDS
+    assert (word.lower() in said.lower()) == ours or limits._plain(word), said
+    assert ours or re.search(r'the words (?:after|before) "|las palabras (?:después|antes) de "|that place|"' + re.escape(word), said), said
 
 
 @needs_pg

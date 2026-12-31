@@ -19,7 +19,7 @@ _CLOCK = r"\d{1,2}(?::\d{2})?\s*(?:[ap]\.?\s?m\b\.?|o['’]?clock)"
 _WEEKDAY = r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?)"
 _TIME, _DAYS, _MEANS = "I can't limit a figure to a time of day", "I can't limit a figure to certain days", "I can't work out averages"
 _GUN, _DEAD = "the complaint records here do not say whether a weapon was used", "the records here do not say whether anyone was hurt or killed"
-_NOT_SAID = "the complaint records here do not say \"{}\""
+_NOT_SAID = "the complaint records here have no field for {}"
 _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in (
     ((rf"\b(?:(?:over|mid)?nights?|night[\s-]?time|midnight|dark|dawn|dusk|noon|mornings?|afternoons?|evenings?|day\s?time|"
      rf"during\s+the\s+day(?!s)|rush\s+hour|(?:school|business|work(?:ing)?|office)\s+hours|after\s+hours|{_CLOCK}|"
@@ -196,6 +196,41 @@ class Declined:
     yes: bool = True  # the figure without it can be given
 
 
+# What a phrase is pointed out by: words of ours that stand next to it in the question.
+_LANDMARKS = re.compile(rf"\b(?:{'|'.join(b for b in ('Manhattan', 'the Bronx', 'Bronx', 'Brooklyn', 'Queens', 'Staten Island'))}|(?:19|20)\d\d)\b", re.IGNORECASE)
+
+
+def _plain(words: str) -> bool:
+    """Only words this service knows itself: nothing a visitor made up is in them."""
+    if len(words.split()) > 6:
+        return False
+    left = accounting._LAW.sub(" ", accounting._TYPES.sub(" ", accounting.NOUN.sub(" ", _LANDMARKS.sub(" ", words))))
+    return all(w.lower() in accounting.PUBLIC_WORDS for w in re.findall(r"[^\W_]+(?:['’][^\W_]+)*", left)) and not re.search(r"[^\w\s'’,.-]", words)
+
+
+def pointed(message: str, phrase: str) -> str:
+    """How a reply refers to words it can't apply. They are quoted only when every one is a word on
+    our own list; otherwise by where they stand, next to a word that is. What a visitor typed is
+    never repeated for being in the question: it can be an instruction, a secret or a name."""
+    if _plain(phrase):
+        return f'"{phrase}"'
+    at = message.lower().find(phrase.lower())
+    if at >= 0:
+        ours = [m for rx in (accounting._TYPES, accounting.NOUN, _LANDMARKS) for m in rx.finditer(message) if m[0].strip() and _plain(m[0])]
+        before = max((m for m in ours if m.end() <= at), key=lambda m: m.end(), default=None)
+        if before:
+            return f'the words after "{before[0].strip()}"'
+        after = min((m for m in ours if m.start() >= at + len(phrase)), key=lambda m: m.start(), default=None)
+        if after:
+            return f'the words before "{after[0].strip()}"'
+    return "part of your question"
+
+
+def _en_espanol(said: str) -> str:
+    return said.replace("the words after", "las palabras después de").replace("the words before", "las palabras antes de").replace(
+        "part of your question", "una parte de su pregunta")
+
+
 def reply(declined: list[Declined], message: str, again: bool = False) -> str:
     """The limits that could not be applied, by name, and what can be given instead."""
     first = declined[0]
@@ -203,8 +238,8 @@ def reply(declined: list[Declined], message: str, again: bool = False) -> str:
     if not first.offer:  # a question of its own, asked before and still open
         return first.what
     if es:
-        named = [d.what.split('"')[1] for d in declined if d.ambiguous and d.what.count('"') > 1]
-        what = f" No tengo un filtro para \"{named[0]}\"." if named else ""
+        named = [d.what.removeprefix("I have no filter for ") for d in declined if d.ambiguous]
+        what = f" No tengo un filtro para {_en_espanol(named[0])}." if named else ""
         return Unsupported([first.what], first.offer).reply_es + what
     unknown = list(dict.fromkeys(d.what.removeprefix("I have no filter for ") for d in declined if d.ambiguous))
     whats = [d.what for d in declined if d.offer and not d.ambiguous]
@@ -314,11 +349,15 @@ _NUMBERED = re.compile(r"^\s*\d+[\w-]*\s+(?!(?:st|street|ave|avenue)\b)\w", re.I
 _STREET = re.compile(r"\b(?:street|st|avenue|ave|boulevard|blvd|road|rd|parkway|pkwy|expressway|broadway|highway|drive|lane|calle|avenida)\b\.?", re.IGNORECASE)
 
 
-def no_such_place(name: str, spot: dict | None, es: bool) -> tuple[str, dict | None]:
+def no_such_place(name: str | None, typed: str, spot: dict | None, es: bool) -> tuple[str, dict | None]:
     """(the refusal for a street, address or building, the neighborhood offered instead). A whole
     street runs through several neighborhoods, so none is offered for it."""
-    name = re.sub(r"\s+", " ", name).strip()[:80]
-    whole_street = bool(_STREET.search(name)) and not (_NUMBERED.match(name) and len(name.split()) > 2)
+    typed = re.sub(r"\s+", " ", typed).strip()
+    address = bool(_NUMBERED.match(typed) and len(typed.split()) > 2)
+    whole_street = bool(_STREET.search(typed)) and not address
+    # `name` is the official label, once the place was found; the words as typed are not repeated.
+    name = name or (("esa calle" if es else "that street") if whole_street else ("esa dirección" if es else "that address") if address
+                    else ("ese lugar" if es else "that place"))
     said = (f"No tengo una cifra para {name}: los datos llegan hasta barrios y comisarías, no hasta una calle, una dirección o un edificio." if es else
             f"I can't give a figure for {name}: the data goes down to neighborhoods and police precincts, not to a street, an address or a building.")
     if whole_street or not spot:
@@ -391,12 +430,12 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
                                     "I can give arrests per 100 complaints."))
                 taken.append((a, b))
                 continue
-            out.append(Declined("left out", f"I can't leave {what.strip()} out of a figure", "I can give the full figure, or that part on its own."))
+            out.append(Declined("left out", f"I can't leave {pointed(message, what.strip())} out of a figure", "I can give the full figure, or that part on its own."))
             taken.append((a, b))
     if plan.get("dataset") == "arrests":
         taken += [m.span() for m in _NOT_REPORTS.finditer(message)]
         if m := _DONE_TO.search(message):
-            out.append(Declined("arrest link", f'the arrest records do not say who the crime was against ("{m[0]}")', "I can give all arrests for it, or its recorded victims."))
+            out.append(Declined("arrest link", "the arrest records do not say who the crime was against", "I can give all arrests for it, or its recorded victims."))
     taken += [m.span() for m in scope._REST.finditer(message) if plan.get("cut_places") or len(plan.get("places") or []) > 1]
     if plan.get("types_left_out"):
         taken += [x[0] for x in left_out]
@@ -450,7 +489,7 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
                     r"\b(?:compare|vs\.?|versus|than|or|by\s+hour|each\s+hour|(?:which|what)\s+(?:hour|time|day))\b", message, re.IGNORECASE):
                 continue  # "are weekends worse than weekdays?" shown for each day of the week
             if not any(d.kind == what for d in out):
-                out.append(Declined(what, what.format(m[0].strip()) if what == _NOT_SAID else what, offer))
+                out.append(Declined(what, what.format(pointed(message, m[0].strip())) if what == _NOT_SAID else what, offer))
     if plan.get("area_mode") == "within":  # "the Brooklyn side of Council District 37": the overlap is counted
         known += [m.span() for m in re.finditer(r"\bside\s+of\b", message, re.IGNORECASE)]
     if (mixed := records_mixed(plan, message)) and not any(d.kind == "arrest link" for d in out):
@@ -462,7 +501,7 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
     for phrase in got.ambiguous:
         if _DATE_WORDS.fullmatch(phrase):
             continue  # "excluding December": periods.py ends the period before it, or asks
-        out.append(Declined("words", f'I have no filter for "{phrase}"', "I can give the figure without it.", ambiguous=True))
+        out.append(Declined("words", f"I have no filter for {pointed(message, phrase)}", "I can give the figure without it.", ambiguous=True))
     return out
 
 

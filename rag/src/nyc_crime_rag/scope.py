@@ -29,6 +29,7 @@ from pathlib import Path
 
 import yaml
 
+from nyc_crime_rag import labels
 from nyc_crime_rag.areas import (
     BOROUGHS,
     Key,
@@ -282,6 +283,12 @@ def label(key: Key) -> str:
     if kind == "neighborhood":
         return hoods().get(str(v), str(v))
     return "the Bronx" if v == "Bronx" else str(v)
+
+
+def _called(m: Mention) -> str | None:
+    """What a reply may call a place without exact figures: a listed name, or a region's own words
+    ("Patrol Borough Brooklyn North"), which only match a closed pattern. A street is not named."""
+    return m.text if m.kind == "region" else labels.known(m.text)
 
 
 def name(m: Mention) -> str:
@@ -908,9 +915,9 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
             continue
         wide = [n for n in kept if norm(n) != norm(m.text) and (_BOROUGH.fullmatch(n.strip()) or m.kind == "region")]
         if not kept or wide or (m.kind == "region" and not _BOROUGH.search(m.text)):
-            return p, Ask(f"No tengo cifras exactas para \"{m.text}\". ¿Puede dar un barrio, un número de "
+            return p, Ask(f"No tengo cifras exactas para {_called(m) or 'ese lugar'}. ¿Puede dar un barrio, un número de "
                        "comisaría (precinct), un distrito del consejo o un borough?" if es else
-                       f"I don't have exact figures for \"{m.text}\". Could you give a neighborhood, a "
+                       f"I don't have exact figures for {_called(m) or 'that place'}. Could you give a neighborhood, a "
                        "precinct number, a council district or a borough?", "place")
     if data:
         strange = odd(message, f.areas)

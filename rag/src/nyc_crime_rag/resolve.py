@@ -667,7 +667,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
     # allowlists: a value outside them is a planner error, not something to pass on
     for key, allowed in _ALLOWED.items():
         if p.get(key) is not None and p[key] not in allowed:
-            return Checked(p, clarification=f"I can't answer for {key} '{p[key]}'.")
+            return Checked(p, clarification=standing.QUESTION["en"])
     p["dimensions"] = [d for d in p.get("dimensions") or [] if d in _DIMENSIONS]
     if p.get("sort") not in (None, "asc", "desc"):
         p["sort"] = None
@@ -696,7 +696,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
         types = crime_types_in_text(semantic.positive(message))  # the planner missed a misspelled type
     if unknown:
         return Checked(p, clarification=(
-            f"The data doesn't record {', '.join(dict.fromkeys(standing.named(u, message) for u in unknown[:3]))} as a crime type. "
+            f"The data doesn't record {'that' if len(unknown) == 1 else 'those'} as a crime type. "
             "It has types such as Robbery, Burglary, Felony Assault, Grand Larceny and "
             "Motor Vehicle Theft, and categories such as Violent and Property."))
     p["crime_types"] = types

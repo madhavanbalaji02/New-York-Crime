@@ -135,7 +135,8 @@ async def test_unresolved_place_asks_instead_of_answering_for_fewer_places(monke
     plan = {**CASES["followup_type"][0], "places": ["Queens", "Atlantis"]}
     out = await agent.route_node({"plan": plan, "context": CTX,
                                   "message": "Robberies in Queens and Atlantis"})
-    assert out["route"] == "clarify" and "Atlantis" in out["plan"]["clarification"]
+    assert out["route"] == "clarify" and "I found Queens, but not the other place" in out["plan"]["clarification"]
+    assert "Atlantis" not in out["plan"]["clarification"]
 
 
 # ── multi-area forecasts ──

@@ -92,6 +92,14 @@ teacher teachers student students lawyer lawyers realtor reporter reporters jour
 commute commuting visit visiting visitors rent renting income money cash phone phones apartment apartments police government private public witness witnesses witnessed book paper picture walk walking running living alone together sleep sleeping
 hard fast quick long big small little happy fun good bad single unique random stand buy buying entrance entrances platform exit exits party meeting job jobs lunch dinner nothing nobody somebody someone anybody mental policy presentation newsletter
 """)
+# Words a reply may quote back. Ours, not the visitor's: a word that is not here is pointed at, not repeated.
+_LIMITING = _w("""
+flood flooded flooding zone zones random targeted gang gangs related domestic hate bias tourist tourists homeless immigrant immigrants teenager teenagers teen teens elderly senior seniors delivery worker workers driver drivers
+passenger passengers taxi cab bus buses car cars vehicle vehicles truck trucks bike bikes bicycle bicycles scooter scooters motorcycle motorcycles store stores shop shops bank banks bodega bodegas restaurant restaurants bar bars
+hotel hotels hospital hospitals church churches park parks playground playgrounds campus campuses bridge bridges tunnel tunnels beach beaches garage garages street streets corner corners building buildings weapon weapons gun guns
+knife knives alcohol drug drugs unsolved solved investigation investigations square mile miles vacant abandoned public housing employee employees owner owners pedestrian pedestrians cyclist cyclists nurse nurses doctor doctors
+""")
+PUBLIC_WORDS = _ORDINARY_ALL | _TIES | _NOT | _SITUATED | _LIMITING
 _PRONOUN = _w("it they he she i we you someone somebody anyone nobody everybody victim victims person people suspect suspects")
 # Whole phrases that limit nothing though a word in them might look like it.
 _TALK = [re.compile(rx, re.IGNORECASE) for rx in (

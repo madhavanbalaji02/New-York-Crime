@@ -82,10 +82,3 @@ def definition(message: str, entries: list[dict], language: str) -> str:
     best = [e for s, _, e in ranked if s == ranked[0][0]][:2]
     parts = [f"**{e['title']}**\n\n{e['text']}" if e.get("title") else str(e["text"]) for e in best]
     return "\n\n".join(([_GLOSSARY_ES] if _lang(language) == "es" else []) + parts)
-
-
-def named(name: str, message: str) -> str:
-    """A place or crime name for a reply: only as the person wrote it, never a planner's own words."""
-    low = re.sub(r"\W+", " ", message.lower())
-    word = re.sub(r"\W+", " ", name.lower()).strip()
-    return f'"{name}"' if word and word in low else "that name"

@@ -561,8 +561,7 @@ async def _safety_follow_up(message: str, pending: dict, config: dict,
     await channel.send({"event": "status", "data": {"step": "locating"}})
     resolved = await agent.place_for_pattern(place)
     if not resolved:
-        return await say(safety.t(lang, "not_found").format(place=safety.display_place(place)),
-                         "safety", "clarify")
+        return await say(safety.t(lang, "not_found"), "safety", "clarify")
     await channel.send({"event": "resolved", "data": agent.resolved_event(resolved)})
     ctx = await agent.data_context()
     area, point = resolved["primary"], resolved.get("point")
