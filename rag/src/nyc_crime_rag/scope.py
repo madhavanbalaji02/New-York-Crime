@@ -162,12 +162,14 @@ _BOROUGH = re.compile(
     r"\b(?:(?P<Manhattan>manhattan|new\s+york\s+county)|(?P<Bronx>(?:the\s+)?bronx(?:\s+county)?)|"
     r"(?P<Brooklyn>brooklyn|kings\s+county)|(?P<Queens>queens(?:\s+county)?)|"
     r"(?P<Staten>staten\s+island|richmond\s+county))\b", re.IGNORECASE)
-_BOROUGH_ABBR = re.compile(r"\b(?:(?P<Brooklyn>BK)|(?P<Bronx>BX)|(?P<Queens>QNS))\b")
+_BOROUGH_ABBR = re.compile(r"\b(?:(?P<Brooklyn>BK|bk|bklyn)|(?P<Bronx>BX|bx)|(?P<Queens>QNS|qns))\b")
 # Areas the data is not published by, or that have no exact boundary here.
 _REGION = re.compile(
     r"\b(?:(?:north(?:ern)?|south(?:ern)?|east(?:ern)?|west(?:ern)?|upper|lower|central|downtown|"
     r"uptown|outer|inner|(?:north|south)[\s-]?(?:east|west)(?:ern)?)\s+(?:part\s+of\s+)?(?:the\s+)?"
     r"(?:manhattan|bronx|brooklyn|queens|staten\s+island)|outer\s+boroughs?|"
+    # NYPD patrol boroughs and compass halves: "Brooklyn North", "Manhattan South"
+    r"(?:manhattan|bronx|brooklyn|queens|staten\s+island)\s+(?:north|south|east|west)\b(?!\s+(?:of|side|end)\b)|"
     r"(?:community|school|congressional|assembly|senate|police|fire|transit|business\s+improvement)"
     r"\s+(?:boards?|districts?)(?:\s*#?\s*\d{1,3})?|patrol\s+boroughs?(?:\s+\w+){0,3}|"
     r"(?:police\s+service\s+area|psa)\s*#?\s*\d+|"
@@ -575,7 +577,7 @@ _PLAIN_BEFORE = re.compile(
     r"crimes|complaints?|incidents?|cases?|reports?|arrests?|shootings?|felon(?:y|ies)|misdemeanors?|"
     r"violations?|victims?|suspects?|ones?|there|area|areas|borough|boroughs|county|nyc|city|york|"
     r"citywide|please|hey|hi|ok|okay|and\/or|bordering|borders?|overlaps?|adjacent|neighbou?ring|surrounding|"
-    r"touch(?:es|ing)?|tell|safest|safe|dangerous|near|nearby|around|beside|"
+    r"touch(?:es|ing)?|tell|mean|above\s+or\s+below|over\s+or\s+under|safest|safe|dangerous|near|nearby|around|beside|"
     r"january|february|march|april|may|june|july|august|september|october|november|december|"
     r"en|de|del|la|el|los|las|y|o|hubo|entre|para|por|con|a[nñ]o|\d[\w,.%]*)\s*$|^\W*$|[,;:(?.!/&\"“-]\s*$",
     re.IGNORECASE)
@@ -592,6 +594,8 @@ _DISTANCE = re.compile(
     r"distance|radius|distance|vicinity|proximity|steps)\s+(?:of|from|to|around)\s+(?:the\s+)?$", re.IGNORECASE)
 _WITHIN_WORD = re.compile(r"\b(?:the\s+)?(?:part|parts|portion|portions|section|share)\s+of\s+(?:the\s+)?$",
                           re.IGNORECASE)
+_OF_CRIME = re.compile(r"^['’]s?\s+(?:\w+\s+)?(?:crimes?|complaints?|arrests?|offen[sc]es|robber\w+|burglar\w+|"
+                       r"assaults?|larcen\w+|thefts?|murders?|felonies|shootings?)\b", re.IGNORECASE)  # "a portion of Brooklyn's crime"
 _ITS_PART = re.compile(r"^(?:['’]s)?\s+(?:part|portion|section|side|half|piece)\b", re.IGNORECASE)
 _IN_BETWEEN = re.compile(r"^\s*(?:,|\(|that\s+(?:is|are|lies?|falls?)\s+(?:in|inside|within)|(?:that\s+)?overlap(?:s|ping)?(?:\s+with)?|in|inside|within|"
                          r"of|,\s*in|,?\s*located\s+in|en)\s*(?:the\s+)?$", re.IGNORECASE)
@@ -614,6 +618,32 @@ def _one(m: Mention) -> Key | None:
     return next(iter(m.keys)) if len(m.keys) == 1 else None
 
 
+_ABOUT_ME = re.compile(r"^(?:I|I['’](?:m|ve)|We|We['’](?:re|ve)|My|Our)\b", re.IGNORECASE)
+_ASKING = re.compile(r"\b(?:need|want|like|look\w*|interested|mean|only|just|car(?:e|es|ing)|focus\w*|limit\w*|includ\w*|"
+                     r"exclud\w*|ignor\w*|count\w*|skip\w*|leav\w*|questions?|talking|after|figures?|numbers?|data|stat\w*|"
+                     r"compar\w*|show|tell|give|know|wonder\w*|curious|about|crimes?|except|without)\b|\d", re.IGNORECASE)
+_BACK = re.compile(r"\b(?:that|those|these|this|such|similar|same|like|it|them|then|also)\b", re.IGNORECASE)
+_LEAD = re.compile(r"^(?:As\s+an?\s+(?!percent|share|proportion|fraction|ratio|rate)[^,.?!\d]{3,60},|"
+                   r"(?:Due\s+to|Because\s+of)\s+[^,.?!\d]{3,60}?(?:,|(?=\s+I\s+(?:need|want|would))))", re.IGNORECASE)
+_BECAUSE_ME = re.compile(r"\bbecause\s+(?:I|I['’]m|we|we['’]re|my|our)\b[^.?!,;:\d]*", re.IGNORECASE)
+
+
+def asked(text: str) -> str:
+    """The message without what its writer says about themselves ("My kids go to school in Queens.
+    How many robberies ...?"). Used only for limits and dates: a place named there still counts.
+    A sentence stays whenever it could be part of the request."""
+    out = _BECAUSE_ME.sub(" ", _LEAD.sub(" ", text.strip()))
+    parts = re.split(r"(?<=[.!:;])\s+", out)
+    if len(parts) < 2:
+        return out
+    kept = [s for s in parts if not _ABOUT_ME.match(s) or s.endswith("?")
+            or (_ASKING.search(s) and not re.match(r"I['’]?\s?a?m\s+asking\s*:?$", s.strip(), re.IGNORECASE))
+            or any(_names_crime(w) for w in re.findall(r"[A-Za-z]+", s))]
+    rest = " ".join(kept)
+    said = any(_names_crime(w) for w in re.findall(r"[A-Za-z]+", rest)) or re.search(r"\bcrimes?\b", rest, re.IGNORECASE)
+    return rest if kept and said and not _BACK.search(rest) else out
+
+
 def odd(text: str, areas: list[Mention]) -> tuple[str, Mention] | None:
     """("part" | "distance" | "word", area): a limit written beside an area that no filter here
     applies ("the northern half of", "a mile from", "bar", "knocked off")."""
@@ -623,7 +653,7 @@ def odd(text: str, areas: list[Mention]) -> tuple[str, Mention] | None:
         before, after = text[:m.start], text[m.end:]
         if _DISTANCE.search(before):
             return "distance", m
-        if _PART_OF.search(before) and not (_WITHIN_WORD.search(before)
+        if _PART_OF.search(before) and not _OF_CRIME.match(after) and not (_WITHIN_WORD.search(before)
                                             and _IN_BETWEEN.match(_gap(text, m, areas))):
             return "part", m
         if _AFTER_ODD.match(after):
@@ -734,6 +764,8 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
                 re.search(r"\b(?:exclud|except|leav|omit)", message, re.IGNORECASE):
             # those rankings hold residential areas only, so leaving out parks and airports is met
             f.premises = [k for k in f.premises if not re.match(r"park|airport", k)]
+        if f.premises and not find(asked(message)).premises:
+            f.premises = []  # "My kids go to school in Queens" is not a limit
         if f.premises and not all(any(k in norm(b) for b in known) for k in f.premises):
             return p, _premises_reply(f.premises[0], es)
         if f.transit or f.subway_near:
@@ -1121,6 +1153,37 @@ def answer_problems(answer: str, ev) -> list[str]:
                 out.append("names one area for a figure that " + (
                     "adds several together" if cov.mode == "together" else "covers only the part in both"))
     return list(dict.fromkeys(out))
+
+
+LIMIT_KEYS = ("law_category", "completed", "age_group", "sex", "role")
+_AGE_WORDS = {"<18": "under 18", "65+": "65 and over"}
+_LIMIT_SAID = {
+    ("completed", False): r"\battempt", ("completed", True): r"\bcompleted\b",
+    ("sex", "Female"): r"\b(?:wom[ae]n|females?|girls?)\b", ("sex", "Male"): r"\b(?:m[ae]n|males?|boys?)\b",
+    ("age_group", "<18"): r"\b(?:under|younger\s+than|below)\s+(?:18|the\s+age\s+of\s+18)\b|<\s?18|\bminors?\b|\bjuvenile|\bteen",
+    ("age_group", "65+"): r"\b65\b", ("age_group", "18-24"): r"\b18\b.{1,8}\b24\b",
+    ("age_group", "25-44"): r"\b25\b.{1,8}\b44\b", ("age_group", "45-64"): r"\b45\b.{1,8}\b64\b",
+    ("law_category", "Felony"): r"\bfelon", ("law_category", "Misdemeanor"): r"\bmisdemeanou?r",
+    ("law_category", "Violation"): r"\bviolation", ("role", "suspect"): r"\bsuspect",
+}
+
+
+def limit_words(limits: dict) -> list[str]:
+    """The limits of a figure in plain words, for the header of a code-built answer."""
+    words = {("completed", False): "attempted crimes", ("completed", True): "completed crimes",
+             ("sex", "Female"): "women and girls", ("sex", "Male"): "men and boys",
+             ("law_category", "Felony"): "felonies", ("law_category", "Misdemeanor"): "misdemeanors",
+             ("law_category", "Violation"): "violations"}
+    return [words.get((k, v)) or (f"ages {_AGE_WORDS.get(v, v)}" if k == "age_group" else f"{v}s")
+            for k, v in limits.items() if v is not None]
+
+
+def unsaid_limits(answer: str, limits: dict) -> list[str]:
+    """A figure for women, minors or attempted crimes only must be called that."""
+    if not limits or not _FIGURE.search(answer) or spanish(answer):
+        return []
+    return [f"does not say the figures cover only {limit_words({k: v})[0]}" for k, v in limits.items()
+            if (rx := _LIMIT_SAID.get((k, v))) and not re.search(rx, answer, re.IGNORECASE)]
 
 
 def replayable(message: str, last: dict) -> bool:

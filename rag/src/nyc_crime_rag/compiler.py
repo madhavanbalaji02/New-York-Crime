@@ -800,13 +800,15 @@ def _share_part(plan: dict, scope: Scope) -> list[str]:
                if plan.get(k) not in (None, []) and (k == "completed" or plan.get(k) is not False)]
     if named and named != ["both"]:
         part = [k for k in named if k in present or (k == "areas" and scope.areas)]
+        if {"areas", "crime_types"} <= set(part):
+            raise _Ask("A share of what: of all crime in that area, or of the whole city's crime?")
         if len(part) == len(named):
             return part
         raise _Ask("A share of what? For example: what share of robberies were in the subway.")
     if _dims(plan):
         return []  # the distribution over the breakdown
-    if len(present) == 1 and named != ["both"]:
-        return present
+    if len(present) == 1 and named != ["both"] and not scope.areas:
+        return present  # with an area too, either could be the part: ask
     if not present:
         raise _Ask("A share of what? For example: what share of robberies were in the subway.")
     if named == ["both"]:
@@ -814,6 +816,26 @@ def _share_part(plan: dict, scope: Scope) -> list[str]:
                    "separately. Would that help?")
     raise _Ask("Which is the whole and which is the part? For example: what share of robberies in "
                "Brooklyn were in the subway.")
+
+
+def _share_words(src: Source, plan: dict, scope: Scope, part: list[str]) -> str:
+    """"Part: in Brooklyn. Whole: all complaint records (Robbery).", so neither is guessed at."""
+    def words(keys) -> str:
+        out = []
+        if "crime_types" in keys and plan.get("crime_types"):
+            out.append(_join(list(plan["crime_types"])))
+        for key, text in (("law_category", plan.get("law_category")),
+                          ("completed", "completed" if plan.get("completed") else "attempted"),
+                          ("sex", plan.get("sex")), ("age_group", f"ages {plan.get('age_group')}"),
+                          ("subway_premises", "in the subway")):
+            if key in keys and plan.get(key) is not None and (plan.get(key) or key == "completed"):
+                out.append(str(text))
+        if "areas" in keys and (scope.areas or scope.cuts):
+            out.append(f"in {scope.label()}")
+        return ", ".join(out)
+
+    rest = words([k for k in (*FILTERS, "areas") if k not in part])
+    return f"Part: {words(part)}. Whole: all {src.noun}{f' ({rest})' if rest else ' citywide'}."
 
 
 def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
@@ -839,6 +861,7 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
             conds += _scope_filters(src, b, scope)
         cond = " AND ".join(conds)
         b.use("share_part")
+        b.note(_share_words(src, plan, scope, part))
         key = f"{d.key} AS k, " if d else ""
         inner = (f"SELECT {key}coalesce({src.value_sql} FILTER (WHERE {cond}), 0) AS matching, "
                  f"{src.value_sql} AS whole FROM {src.table} {src.alias} "
@@ -1196,8 +1219,8 @@ def _required(plan: dict, scope: Scope, listed: list[dict] | None) -> set[str]:
         need.add("top_n")
     if dims and plan.get("sort") and plan.get("metric") != "trend":
         need.add("sort")
-    if compares_periods(plan):
-        need.add("comparison")
+    if compares_periods(plan) or (plan.get("comparison") == "between_periods" and "year" not in dims):
+        need.add("comparison")  # two periods asked for: one total over both is not an answer
     if plan.get("metric") == "share" and plan.get("share_part"):
         need.add("share_part")
     if plan.get("rank_by_percent"):
@@ -1208,6 +1231,24 @@ def _required(plan: dict, scope: Scope, listed: list[dict] | None) -> set[str]:
             (plan.get("min_population") or 0) > MIN_RATE_POPULATION:
         need.add("min_population")
     return need
+
+
+def _note_partial(plan: dict, b: _Builder, start: dt.date, end: dt.date, ds: str,
+                  ctx: dict) -> None:
+    """A row for part of a year or month says so: it is not that year's or month's total."""
+    if ds in ("subway", "compstat") or compares_periods(plan):
+        return
+    dims = _dims(plan)
+    if "month" in dims and ((start.year, start.month) != (end.year, end.month)) and start.year == end.year:
+        if start.day != 1:
+            b.note(f"{start:%B} {start.year} is counted from {start.isoformat()} only, not the whole month.")
+        if (end + dt.timedelta(days=1)).day != 1:
+            b.note(f"{end:%B} {end.year} is counted up to {end.isoformat()} only, not the whole month.")
+    if "year" in dims:
+        if (start.month, start.day) != (1, 1):
+            b.note(f"{start.year} is counted from {start.isoformat()} only, not the whole year.")
+        if (end.month, end.day) != (12, 31) and end.isoformat() != str(ctx["data_through"]):
+            b.note(f"{end.year} is counted up to {end.isoformat()} only, not the whole year.")
 
 
 def _output_columns(sql: str) -> list[str]:
@@ -1315,6 +1356,7 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict,
         if cuts and not areas and "borough" not in _dims(plan):
             b.note("Records with no published location are included, because the data does not say "
                    "they were in the area left out.")
+        _note_partial(plan, b, start, end, ds, ctx)
         missing = _required(plan, Scope(tuple(areas), tuple(cuts)), listed) - b.used
         if missing:
             raise _Unsupported("I can't apply " + _join(sorted(
@@ -1366,7 +1408,8 @@ def _describe(plan, b: _Builder, scopes: list[Scope], ds, metric, start, end, ct
         "dimensions": _dims(plan),
         "filters": {k: plan[k] for k in ("law_category", "completed", "age_group", "sex",
                                          "shooting_measure")
-                    if k in used and plan.get(k) not in (None, False, "incidents")},
+                    if k in used and (plan.get(k) not in (None, False, "incidents")
+                                      or (k == "completed" and plan.get(k) is False))},
         "comparison": plan.get("comparison", "none"),
         "applied": sorted(used),
     }

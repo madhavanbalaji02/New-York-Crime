@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from contract import pipeline, reference, score, world
 from contract.amendments import expected
+from contract.everyday import ROUNDS, UNANSWERED
 from contract.ordinary import EITHER as CUT_WORDINGS
 from contract.ordinary import NECESSARY, ORDINARY
 from contract.regressions import CASES, EITHER, EVERYDAY
@@ -95,6 +96,31 @@ def test_reviewed_failure(cur, case):
         assert r.table is None
     else:
         assert _wrong(r, e) is None
+
+
+@needs_pg
+@pytest.mark.parametrize("message,plan", [q for r in ROUNDS for q in r], ids=lambda x: x if isinstance(x, str) else "")
+def test_everyday_question_is_answered(cur, message, plan):
+    r = pipeline.converse(cur, [(message, plan)])[-1]
+    if message in UNANSWERED:
+        assert r.outcome != "answered" and r.table is None
+    else:
+        assert r.outcome == "answered" and r.table and r.table["rows"], r.answer[:200]
+
+
+@needs_pg
+@pytest.mark.parametrize("message,plan,want", [
+    ("Total crime in NYC 2024 vs 2023", {"comparison": "between_periods", "time_start": "2023-01-01",
+                                             "time_end": "2024-12-31"},
+     {"periods": [{"time_start": "2023-01-01", "time_end": "2023-12-31"},
+                   {"time_start": "2024-01-01", "time_end": "2024-12-31"}]}),
+    ("Of all robberies in 2025, what percentage were in Brooklyn?",
+     {"places": ["Brooklyn"], "crime_types": ["Robbery"], "metric": "share", "time_start": "2025-01-01", "time_end": "2025-12-31"},
+     {"types": ["Robbery"], "measure": "share", "part": {"areas": [("borough", "Brooklyn")]},
+          "time_start": "2025-01-01", "time_end": "2025-12-31"}),
+])
+def test_wrong_answers_the_everyday_rounds_found(cur, message, plan, want):
+    assert _wrong(pipeline.converse(cur, [(message, plan)])[-1], want) is None
 
 
 @needs_pg

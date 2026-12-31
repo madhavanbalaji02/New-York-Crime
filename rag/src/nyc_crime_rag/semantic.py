@@ -100,13 +100,13 @@ class DerivedFields(BaseModel):
 # ── keyword rules (never left to the model) ─────────────────────────────────────────────
 
 _RATE = re.compile(r"\b(per\s*capita|per\s+(100,?000|100k|resident|person|head)|crime\s+rate|"
-                   r"rates?\b|safest|most\s+dangerous|least\s+dangerous|dangerous|"
+                   r"rates?\b|safest|(?:(?:most|least)\s+)?dangerous(?!\s+(?:weapons?|drugs?))|"
                    r"lowest\s+crime|highest\s+crime\s+rate|"
                    # Spanish: "más seguro", "más peligroso", "tasa de criminalidad", "por cada 100.000"
                    r"m[aá]s\s+segur|menos\s+segur|peligros|tasa\s+de\s+(criminalidad|delitos?|"
                    r"cr[ií]menes?|delincuencia)|por\s+cada\s+100|per\s+c[aá]pita)",
                    re.IGNORECASE)
-_SAFETY_WORDS = re.compile(r"\b(safest|safe|safer|most\s+dangerous|dangerous|unsafe|"
+_SAFETY_WORDS = re.compile(r"\b(safest|safe|safer|(?:most\s+)?dangerous(?!\s+(?:weapons?|drugs?))|unsafe|"
                            r"segur[oa]s?|insegur[oa]s?|peligros[oa]s?)\b", re.IGNORECASE)
 _SHOOTING = re.compile(r"\bshoot|\bshot\b|\bgunfire\b|\bgunshot", re.IGNORECASE)
 _PEOPLE_SHOT = re.compile(r"\b(people|persons?|victims?)\s+(were\s+)?shot\b|\bshooting\s+victims?",
@@ -140,16 +140,16 @@ _HIGH = re.compile(r"\b(most\s+dangerous|highest|most|biggest|largest|busiest|"
                    re.IGNORECASE)
 
 
-_MOVED = re.compile(r"\b(?:increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|r(?:ise|ises|ose|isen|ising)|f(?:all|alls|ell|"
+_MOVED = re.compile(r"\b(?:increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|r(?:ise|ises|ose|isen|ising)|(?<!next )(?<!last )(?<!this )f(?:all|alls|ell|"
                     r"allen|alling)(?=\s*(?:$|[?.,]|in|from|the\s+most|most|by|between))|drop(?:s|ped|ping)?|"
                     r"declin(?:e|es|ed|ing)|gr(?:ew|ow|own|owing|owth)|go(?:ne|ing)?\s+(?:up|down)|went\s+(?:up|down)|"
                     r"up\s+or\s+down|chang(?:e|es|ed)|worsen(?:ed)?|improv(?:e|ed))\b", re.IGNORECASE)
 _DOWN = re.compile(r"\b(?:decreas|fell\b|fall|drop|declin|down\b|improv|reduc)", re.IGNORECASE)
 _UP = re.compile(r"\b(?:increas|r(?:ise|ose|isen|ising)|grew|grow|up\b|worse)", re.IGNORECASE)
 _BY_PERCENT = re.compile(r"\b(?:percent(?:age)?|fastest|rate\s+of\s+(?:change|increase|decrease))\b|%", re.IGNORECASE)
-_SHARE_WORDS = re.compile(r"\b(?:what|which)\s+(?:share|percent(?:age)?|proportion|fraction|%)\s+of\b", re.IGNORECASE)
+_SHARE_WORDS = re.compile(r"\b(?:what|which)\s+(?:share|percent(?:age)?|proportion|portion|fraction|%)\s+of\b", re.IGNORECASE)
 _SHARE = re.compile(
-    r"\b(?:share|percent(?:age)?|proportion|fraction|%)\s+of\s+(?P<whole>.+?)\s+(?:(?:were|was|are|is|had|"
+    r"\b(?:share|percent(?:age)?|proportion|portion|fraction|%|how\s+much)\s+of\s+(?P<whole>.+?)\s+(?:(?:were|was|are|is|had|"
     r"have|involved?|c[ao]me\s+from|happen(?:s|ed)?|occur(?:s|red)?|(?:takes?|took)\s+place)\b)\s*"
     r"(?P<part>.*)", re.IGNORECASE | re.DOTALL)
 _COMPLETED = re.compile(r"\b(?:attempted|completed|attempts?)\b", re.IGNORECASE)
@@ -179,9 +179,23 @@ def limits_in(text: str) -> set[str]:
     return out
 
 
+_PCT = r"(?:share|percent(?:age)?|proportion|portion|fraction|%)"
+_SHARE_FORMS = (
+    # "Of all robberies in 2025, what percentage were in Brooklyn?"
+    re.compile(rf"\b(?:out\s+)?of\s+(?P<whole>[^?]+?),?\s+(?:what|which)\s+{_PCT}\s+"
+               r"(?:(?:were|was|are|is|had|have|happened|occurred|took\s+place|came\s+from)\b)?\s*(?P<part>.*)",
+               re.IGNORECASE | re.DOTALL),
+    _SHARE,
+    # "robberies as a share of crime in Brooklyn", "robbery's share of crime in Brooklyn"
+    re.compile(rf"(?P<part>[^?.,]+?)(?:['’]s?)?\s+(?:as\s+an?\s+)?{_PCT}\s+of\s+(?P<whole>.+)", re.IGNORECASE | re.DOTALL),
+    # "the robbery share in Brooklyn"
+    re.compile(rf"(?P<part>[^?.,]+?)\s+{_PCT}\s+(?:in|for)\s+(?P<whole>.+)", re.IGNORECASE | re.DOTALL),
+)
+
+
 def share_part(text: str) -> list[str] | None:
     """"What share of X were Y": the plan fields of Y. None when the sentence has no such shape."""
-    m = _SHARE.search(text or "")
+    m = next((m for rx in _SHARE_FORMS if (m := rx.search(text or ""))), None)
     if not m:
         return None
     whole, part = limits_in(m["whole"]), limits_in(m["part"])
@@ -249,6 +263,15 @@ def normalize(plan: dict, message: str) -> dict:
             p["metric"] = "percent_change"
         if p.get("comparison") in (None, "none"):
             p["comparison"] = "between_periods"
+    if p.get("comparison") == "between_periods" and not compares_periods(p) and \
+            "year" not in (p.get("dimensions") or []) and p.get("time_grain") in (None, "none") and \
+            str(p.get("time_start"))[:4] != str(p.get("time_end"))[:4]:
+        # "2024 vs 2023": two figures, never the two years added together.
+        named = {m for m in re.findall(r"\b(?:19|20)\d{2}\b", message)}
+        if len(named) == 2 or p.get("metric") == "rate_per_100k":
+            p["include_percent_change"] = True
+        else:
+            p["dimensions"] = [*(p.get("dimensions") or []), "year"]
     if p.get("time_grain") not in (None, "none") and p["time_grain"] not in p.get("dimensions", []):
         p["dimensions"] = [p["time_grain"], *p.get("dimensions", [])]
     if _MOVED.search(message) and p.get("metric") in ("count", "ranking", "trend", "percent_change") and \

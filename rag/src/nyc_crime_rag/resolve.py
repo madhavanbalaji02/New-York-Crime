@@ -455,7 +455,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
     # periods: relative phrases in New York time; nonexistent periods rejected
     if p.get("intent") == "data" and not (follow_up and re.search(r"\b(19|20)\d{2}\b", message)):
         try:
-            rel = relative_period(message, through, today)
+            rel = relative_period(scope.asked(message), through, today)
         except PeriodUnavailable as e:
             return Checked(p, clarification=(
                 f"Sorry, {e}. Records start on 2006-01-01. Would an earlier period work?"))

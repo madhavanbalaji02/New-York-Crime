@@ -62,9 +62,22 @@ _SINGLE = re.compile(r"\b(?:which|what)\s+(?:\w+\s+){0,2}?(?:neighbou?rhood|prec
                      r"(?:\w+\s+){0,2}?(?:had|has|saw|was|is|recorded|reported)\s+the\s+(?:most|highest|fewest|lowest|least)\b", re.IGNORECASE)
 
 
+_HOLIDAY = (("christmas eve", "12-24"), ("christmas", "12-25"), ("halloween", "10-31"),
+            ("new year's eve", "12-31"), ("new year", "01-01"))
+
+
+def _one_day(found: str, text: str, day: str) -> bool:
+    if re.search(r"day$|days$|week", found, re.IGNORECASE) and not re.search("holiday", found, re.IGNORECASE):
+        return False
+    low = text.lower().replace("’", "'")
+    name = next(((n, d) for n, d in _HOLIDAY if n in low), None)
+    return bool(name) and day[5:] == name[1]
+
+
 def unsupported(plan: dict, message: str) -> tuple[str, str] | None:
     """(what can't be applied, what can be offered) for a limit no plan field can hold."""
     text = message
+    dims = set(plan.get("dimensions") or [])
     for t in ("average rate", "dangerous weapons", "weapons charges", "weapon possession"):
         text = re.sub(t, " ", text, flags=re.IGNORECASE)
     shown = {"I can't limit a figure to certain days": "day_of_week", "I can't limit a figure to a time of day": "hour"}
@@ -74,6 +87,11 @@ def unsupported(plan: dict, message: str) -> tuple[str, str] | None:
             continue
         if plan.get("dataset") == "compstat" and re.search("week|day", m[0], re.IGNORECASE):
             continue  # its own period is the week
+        if plan.get("time_start") and plan.get("time_start") == plan.get("time_end") and \
+                _one_day(m[0], text, plan["time_start"]):
+            continue  # "on Christmas Day 2024" is one date, and the plan holds it
+        if m[0].lower().startswith("where") and dims & set(semantic.AREA_DIMENSIONS):
+            continue  # "where do most robberies happen": answered by area
         if shown.get(what) in (plan.get("dimensions") or []) and not re.search(
                 r"\bon(?:ly)?\b|" + _CLOCK, m[0], re.IGNORECASE) and re.search(
                 r"\b(?:compare|vs\.?|versus|than|or)\b", text, re.IGNORECASE):

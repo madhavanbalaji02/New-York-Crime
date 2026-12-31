@@ -513,7 +513,7 @@ async def plan_node(state: State) -> dict:
     if planned.get("intent") == "data" and not clarification and \
             not safety.historical_pattern_request(message):
         planned = planned if follow_up else limits.restore(planned, message)
-        cannot = limits.unsupported(planned, message)
+        cannot = limits.unsupported(planned, scope.asked(message))
         if cannot:
             clarification = Unsupported([cannot[0]], cannot[1])
             clarification = clarification.reply_es if scope.spanish(message) else clarification.reply
@@ -1328,6 +1328,8 @@ def build_evidence(state: State) -> Evidence:
         derived=derived,
         extra={},
         scope=scope.Covered.of(desc).as_dict() if desc.get("area_keys") is not None else {},
+        limits={k: v for k, v in (desc.get("filters") or {}).items() if k in scope.LIMIT_KEYS}
+        if desc.get("area_keys") is not None else {},
         comparison=comparison,
     )
 

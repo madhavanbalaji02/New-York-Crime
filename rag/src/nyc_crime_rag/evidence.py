@@ -99,12 +99,16 @@ class Evidence:
     # What the compiled query covered (areas, areas left out, how they combine, subway), from the
     # compiler's own record. An answer may name only what is here (scope.answer_problems).
     scope: dict = field(default_factory=dict)
+    # Who or what the figures are limited to besides crime types and places (sex, age, law
+    # category, attempted only, victims or suspects), from the same record.
+    limits: dict = field(default_factory=dict)
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
         packet = {
             "dataset": self.dataset, "data_version": self.data_version,
             "entities": self.entities, "period": self.period,
+            **({"only_counts": scope.limit_words(self.limits)} if self.limits else {}),
             **({"period_source": self.period_source} if self.period_source else {}),
             **({"comparison_periods": self.comparison} if self.comparison else {}),
             "query": {"query_id": claim_rules.query_id(self.query, self.params),
@@ -161,6 +165,7 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         if m:
             problems.append(f"'{m.group(0)}': {why}")
     problems += scope.answer_problems(answer, ev)
+    problems += scope.unsaid_limits(answer, ev.limits)
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -265,6 +270,9 @@ def data_only_answer(ev: Evidence) -> str:
         head.append("Area: " + "; ".join(ev.entities))
     if (ev.scope.get("filters") or {}).get("subway_premises"):
         head.append("Location: subway only")
+    if ev.limits:
+        head.append(("Part counted: " if "share_pct" in ev.columns else "Only: ")
+                    + "; ".join(scope.limit_words(ev.limits)))
     if ev.crime_types:
         head.append("Crime types: " + ", ".join(ev.crime_types))
     lines = [("Here are the figures from the data (a written summary could not be verified, so "
