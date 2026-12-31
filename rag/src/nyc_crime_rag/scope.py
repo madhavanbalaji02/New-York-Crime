@@ -617,7 +617,7 @@ def limitation(what: list[str], message: str = "", covered: str = "") -> str:
 # Words that may stand directly before an area without changing what is counted. Any other word
 # there may be a limit nobody listed ("skipping", "bar", "shy of"), so it is asked about.
 _PLAIN_BEFORE = re.compile(
-    r"(?:^|[\s(\"'“¿¡,;:/&.?!-])(?:in|at|from|for|of|on|across|within|inside|into|to|through|between|"
+    r"(?:^|[\s(\"'“¿¡,;:/&.?!-])(?:need|want|in|at|from|for|of|on|across|within|inside|into|to|through|between|"
     r"among|and|or|nor|vs\.?|versus|than|with|against|by|plus|is|was|are|were|did|does|do|has|had|have|"
     r"will|would|can|could|the|a|two|three|four|five|six|seven|eight|nine|ten|all|both|each|every|only|just|also|then|now|same|that|this|which|what|"
     r"where|how|when|if|as|like|see|show|chart|plot|map|graph|give|me|get|list|compare|compared|about|"
@@ -672,10 +672,12 @@ def _one(m: Mention) -> Key | None:
     return next(iter(m.keys)) if len(m.keys) == 1 else None
 
 
-_ABOUT_ME = re.compile(r"^(?:I|I['’](?:m|ve)|We|We['’](?:re|ve)|My|Our)\b", re.IGNORECASE)
+_ABOUT_ME = re.compile(r"^(?:I|I['’](?:m|ve)|We|We['’](?:re|ve)|My|Our)\b|^(?:It['’]?s|It\s+is|This\s+is|That['’]?s)\s+(?:just\s+)?for\s+(?:an?|my|our|the)\b(?!.*\b(?:ones?|cases?|victims?|suspects?)\b)", re.IGNORECASE)
 _ASKING = re.compile(r"\b(?:need|want|like|look\w*|interested|mean|only|just|car(?:e|es|ing)|focus\w*|limit\w*|includ\w*|"
                      r"exclud\w*|ignor\w*|count\w*|skip\w*|leav\w*|questions?|talking|after|figures?|numbers?|data|stat\w*|"
                      r"compar\w*|show|tell|give|know|wonder\w*|curious|about|crimes?|except|without)\b|\d", re.IGNORECASE)
+# "My landlord swears crime is up.": what somebody says about crime as a whole, not a part of the question
+_HEARSAY = re.compile(r"^(?!.*\b(?:only|just|except|but|mean|care)\b)[^.?!,;:\d]{0,60}\bcrime\s+(?:is|was|has\s+been|keeps|went|got)\s+(?:\w+\s+){0,2}\w+[.!]$", re.IGNORECASE)
 _BACK = re.compile(r"\b(?:that|those|these|this|such|similar|same|like|it|them|then|also)\b", re.IGNORECASE)
 _LEAD = re.compile(r"^(?:As\s+an?\s+(?!percent|share|proportion|fraction|ratio|rate)[^,.?!\d]{3,60},|"
                    r"(?:Due\s+to|Because\s+of)\s+[^,.?!\d]{3,60}?(?:,|(?=\s+I\s+(?:need|want|would))))", re.IGNORECASE)
@@ -687,11 +689,11 @@ def asked(text: str) -> str:
     How many robberies ...?"). Used only for limits and dates: a place named there still counts.
     A sentence stays whenever it could be part of the request."""
     out = _BECAUSE_ME.sub(" ", _LEAD.sub(" ", text.strip()))
-    parts = re.split(r"(?<=[.!:;])\s+", out)
+    parts = re.split(r"(?<=[.!:;?])\s+", out)
     if len(parts) < 2:
         return out
-    kept = [s for s in parts if not _ABOUT_ME.match(s) or s.endswith("?")
-            or (_ASKING.search(s) and not re.match(r"I['’]?\s?a?m\s+asking\s*:?$", s.strip(), re.IGNORECASE))
+    kept = [s for s in parts if not _HEARSAY.match(s) and not _ABOUT_ME.match(s) or s.endswith("?")
+            or not _HEARSAY.match(s) and (_ASKING.search(s) and not re.match(r"I['’]?\s?a?m\s+asking\s*:?$", s.strip(), re.IGNORECASE))
             or any(_names_crime(w) for w in re.findall(r"[A-Za-z]+", s))]
     rest = " ".join(kept)
     said = any(_names_crime(w) for w in re.findall(r"[A-Za-z]+", rest)) or re.search(r"\bcrimes?\b", rest, re.IGNORECASE)
@@ -734,6 +736,9 @@ def joined(text: str, areas: list[Mention]) -> str:
         gap = text[areas[0].end:areas[1].start]
         if _ITS_PART.match(gap):  # "the Manhattan part of Council District 8"
             return "within"
+        if b[0] == "borough" and crosses(b, a) and (after := _ITS_PART.match(text[areas[1].end:])) and (
+                re.match(r"\s+of\s+(?:it|that|this)\b", text[areas[1].end + after.end():], re.IGNORECASE) or re.search(r"\bits\s+$", gap, re.IGNORECASE)):
+            return "within"  # "Council District 8 ... the Manhattan side of it", "its Queens side"
         if _IN_BETWEEN.match(gap) and not contains(b, a) and (
                 crosses(b, a) or a[0] != b[0] and b[0] != "borough"):
             return "within"

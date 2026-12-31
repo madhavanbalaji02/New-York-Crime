@@ -192,7 +192,7 @@ def test_every_neighborhood_an_everyday_name_points_to_is_official():
 # Every version of the stored answers there has been, on the site or in a candidate. A new version is
 # added to the end when CACHE_SCHEMA is raised; going back to any of them would replay old answers.
 CACHE_VERSIONS = ["1", "2", "3", "4", "5", "5-public", "5-public-2", "5-public-3", "5-public-4", "5-public-5",
-                  "6", "7", "7-2", "8-2", "9", "10", "11", "12", "13"]
+                  "6", "7", "7-2", "8-2", "9", "10", "11", "12", "13", "14", "15"]
 
 
 def test_answers_stored_before_this_version_are_never_replayed():

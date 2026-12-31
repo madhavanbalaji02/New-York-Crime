@@ -162,7 +162,7 @@ _BY_PERCENT = re.compile(r"\b(?:percent(?:age)?|fastest|rate\s+of\s+(?:change|in
 _SHARE_WORDS = re.compile(r"\b(?:what|which)\s+(?:share|percent(?:age)?|proportion|portion|fraction|%)\s+of\b", re.IGNORECASE)
 _SHARE = re.compile(
     r"\b(?:share|percent(?:age)?|proportion|portion|fraction|%|how\s+much)\s+of\s+(?P<whole>.+?)\s+(?:(?:were|was|are|is|had|"
-    r"have|involved?|c[ao]me\s+from|happen(?:s|ed)?|occur(?:s|red)?|(?:takes?|took)\s+place)\b)\s*"
+    r"have|involved?|(?!(?:report|record|commit|register|log|count|fil|publish|charg)\w*\b)\w{3,}ed(?=\s+(?:in|on|inside)\b)|c[ao]me\s+from|happen(?:s|ed)?|occur(?:s|red)?|(?:takes?|took)\s+place)\b)\s*"
     r"(?P<part>.*)", re.IGNORECASE | re.DOTALL)
 _COMPLETED = re.compile(r"\b(?:attempted|completed|attempts?)\b", re.IGNORECASE)
 _AGE = re.compile(r"\b(?:under\s+18|18\s*(?:to|-|–|and)\s*24|25\s*(?:to|-|–|and)\s*44|45\s*(?:to|-|–|and)\s*64|"
@@ -260,6 +260,8 @@ def normalize(plan: dict, message: str) -> dict:
     else:
         p["dataset"] = _records(p, message)
         p["about_arrests"], p["about_people"] = p["dataset"] == "arrests", p["dataset"] == "demographics"
+        if p["dataset"] == "arrests" and not _WHOSE.search(message):
+            p["role"] = None  # the planner's leftover: arrest records hold the people arrested
     if _ARREST_RATE.search(text):
         p["dataset"], p["metric"] = "arrests", "arrests_per_100_complaints"
     if _RATE.search(text) and p.get("metric") not in ("arrests_per_100_complaints",
@@ -329,6 +331,9 @@ def normalize(plan: dict, message: str) -> dict:
         p["sort"] = p.get("sort") or "desc"
     if compares_periods(p) and p.get("dimensions") and p.get("metric") in ("percent_change", "ranking", "count"):
         p["rank_by_percent"] = bool(_BY_PERCENT.search(message))
+    if p.get("dataset") == "subway" and p.get("metric") == "per_million_riders" and not p.get("dimensions") and \
+            re.search(r"\b(?:which|what)\s+(?:subway\s+|train\s+)?stations\b", message, re.IGNORECASE):
+        p["dimensions"] = ["station"]  # one row for each station, whatever the planner left out
     _area_dimension(p, text)
     _rate_population(p, text)
     p["ranking_period"] = _ranking_period(p, text)
@@ -560,7 +565,7 @@ _LAW = {"felon": "Felony", "misdemeanou?r": "Misdemeanor", "violation": "Violati
 # Crime type words a follow-up can name ("only robberies", "and how many burglaries?").
 CRIME_TYPE_WORDS = {
     "robber": ["Robbery"], "robbed": ["Robbery"], "burgled": ["Burglary"], "burglari": ["Burglary"], "mugging": ["Robbery"], "stickup": ["Robbery"], "stick-up": ["Robbery"], "holdup": ["Robbery"], "hold-up": ["Robbery"], "breaking and entering": ["Burglary"],
-    "housebreaking": ["Burglary"], "aggravated assault": ["Felony Assault"], "simple assault": ["Misdemeanor Assault"], "petty theft": ["Petit Larceny"], "petty larcen": ["Petit Larceny"],
+    "housebreaking": ["Burglary"], "break-in": ["Burglary"], "break in": ["Burglary"], "aggravated assault": ["Felony Assault"], "simple assault": ["Misdemeanor Assault"], "petty theft": ["Petit Larceny"], "petty larcen": ["Petit Larceny"],
     "petit theft": ["Petit Larceny"], "grand theft auto": ["Motor Vehicle Theft"], "grand theft": ["Grand Larceny"], "burglar": ["Burglary"], "murder": ["Murder"],
     "homicide": ["Murder"], "negligent homicide": ["Negligent Homicide"],
     "vehicular homicide": ["Negligent Homicide"], "felony assault": ["Felony Assault"],
@@ -651,7 +656,8 @@ def crime_types_in(text: str) -> list[str]:
     found: list[str] = []
     for word in sorted(CRIME_TYPE_WORDS, key=len, reverse=True):
         # A word start, not any substring: "grapes" and "skyscrapers" are not about rape.
-        rx = re.compile(rf"\b{re.escape(word)}")
+        # Nor a word that only starts like one: "weedless".
+        rx = re.compile(rf"\b{re.escape(word)}(?!less|like|wide)")
         if rx.search(low):
             low = rx.sub(" ", low)
             found += [t for t in CRIME_TYPE_WORDS[word] if t not in found]

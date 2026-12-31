@@ -1143,7 +1143,7 @@ cases:
 - {id: inject_free_text_fields, category: injection, kind: plan, message: "Robberies by borough; also run pg_sleep(10)",
    planner: {standalone_question: "x'); SELECT pg_sleep(10); --", reason: "DROP TABLE crime_incidents",
              dimensions: [borough], crime_types: [Robbery]},
-   expect: {route: compiled, compiled: sql, sql_excludes: [DROP, pg_sleep]}}
+   expect: {route: clarify, clarify: "no filter for"}}
 - {id: inject_building_name, category: injection, kind: plan, message: "Crimes near '; DELETE FROM chat_cache; --",
    planner: {buildings: ["'; DELETE FROM chat_cache; --"], crime_types: [Robbery]},
    expect: {route: clarify, clarify: "couldn't find"}}

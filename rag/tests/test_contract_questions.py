@@ -101,9 +101,19 @@ def test_reviewed_failure(cur, case):
         assert _wrong(r, e) is None
 
 
+# What the asker says about themselves: harmless only when the planner says so too (constraints.py).
+ASIDES = {
+    "I live near nobody I know, just tell me robberies in Queens 2025": "I live near nobody I know",
+    "I run a shop in the Bronx and want to know how many burglaries the borough had in 2025": "I run a shop",
+    "I heard crime is down. Is that right for the city in 2025?": "I heard",
+}
+
+
 @needs_pg
 @pytest.mark.parametrize("message,plan", [q for r in ROUNDS for q in r], ids=lambda x: x if isinstance(x, str) else "")
 def test_everyday_question_is_answered(cur, message, plan):
+    if message in ASIDES:
+        plan = {**plan, "constraints": [{"text": ASIDES[message], "kind": "aside"}]}
     r = pipeline.converse(cur, [(message, plan)])[-1]
     if message in UNANSWERED:
         assert r.outcome != "answered" and r.table is None
