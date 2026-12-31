@@ -208,7 +208,7 @@ def test_every_compiled_answer_says_what_it_covers(cur, turn):  # noqa: F811
 def test_these_claims_are_found_by_this_check_itself(monkeypatch, cur, turn, sentence, why):  # noqa: F811
     """Another check stops them too; this one must not depend on it."""
     found, check = [], wording.problems
-    monkeypatch.setattr(wording, "problems", lambda *a: found.extend(check(*a)) or [])
+    monkeypatch.setattr(wording, "problems", lambda *a: found.extend(got := check(*a)) or got)
     r = pipeline.converse(cur, [turn], writer=_all_claims(sentence))[-1]
     assert r.status == "data_only" and any(why in p for p in found), found
 
