@@ -630,8 +630,9 @@ _TOGETHER = re.compile(r"\b(?:combined|together(?!\s+with)|altogether|in\s+total
                        r"added\s+(?:up|together)|sum\s+of|total\s+(?:for|of|across|in)\s+(?:both|all)|"
                        r"collectively|juntos|en\s+total|sumados)\b", re.IGNORECASE)
 _BORDER = re.compile(r"\b(?:adjacent(?:\s+to)?|neighbou?ring|neighbou?rs?|bordering|borders?|next\s+to|"
-                     r"surrounding|surrounds?|touch(?:es|ing)?|vecin[oa]s?|colindantes?)\b", re.IGNORECASE)
-_FAR_BORDER = re.compile(r"\bwithin\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)\b|"
+                     r"surrounding|surrounds?|touch(?:es|ing)?|adjoin(?:s|ing)?|abut(?:s|ting)?|shar(?:e|es|ing)\s+(?:an?\s+)?(?:border|boundary|edge|line)s?|contiguous|vecin[oa]s?|colindantes?)\b", re.IGNORECASE)
+_FAR_BORDER = re.compile(r"\b(?:closest|nearest)\b|\b(?:one|two|three|four|five|[2-9])\s+(?:over|away|out|removed)\b|\b(?:two|three|four|five|[2-9])\s+(?:\w+\s+)?(?:nearest|closest)\b|"
+                         r"\bwithin\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)\b|"
                          r"\b(?:within\s+)?(?:two|three|four|five|[2-9])\s+(?:borders?|hops?|steps?|"
                          r"(?:precincts?|neighbou?rhoods?|districts?)\s+(?:away|over))\b|"
                          r"\bneighbou?rs?\s+of\s+(?:its\s+|the\s+|their\s+)?neighbou?rs?\b", re.IGNORECASE)
@@ -694,7 +695,7 @@ def odd(text: str, areas: list[Mention]) -> tuple[str, Mention] | None:
         if not _PLAIN_BEFORE.search(bare) and not _names_crime(bare[-30:].split()[-1] if bare.split() else ""):
             word = bare.split()[-1].strip("'’s") if bare.split() else ""
             if not any(a.end >= len(bare.rstrip("'’s ")) - 1 and a.start < len(bare) for a in areas if a is not m):
-                return ("word", m) if word else None
+                return ("word", m) if word and word.lower() not in ("add", "adding", "include", "now", "show", "try") else None
     return None
 
 
@@ -727,7 +728,7 @@ _THERE = re.compile(r"\b(?:there|that\s+(?:area|precinct|borough|neighbou?rhood|
                     r"(?:area|precinct|borough|neighbou?rhood|district)|(?:the\s+)?same\s+(?:area|place|"
                     r"precinct|borough|neighbou?rhood|district)|of\s+(?:those|these|them)|those|allí|ahí)\b",
                     re.IGNORECASE)
-_ADD = re.compile(r"\b(?:add|also|plus|as\s+well|too|compare[ds]?|vs\.?|versus|against|along\s+with|"
+_ADD = re.compile(r"\b(?:add(?:ing)?|also|plus|as\s+well|too|compare[ds]?|vs\.?|versus|against|along\s+with|"
                   r"together\s+with|both|include|también)\b", re.IGNORECASE)
 _WIDEN = re.compile(r"\b(?:not\s+(?:just|only)|all\s+locations|every\s+location|anywhere|"
                     r"any\s+location|everywhere)\b", re.IGNORECASE)
@@ -978,6 +979,40 @@ def shown_area(previous: dict, top: dict | None, message: str, planned: list[str
     return None, None
 
 
+_PLACES = r"(?:precincts|boroughs|neighbou?rhoods|(?:council\s+)?districts|areas|places|ones)"
+_COUNT_WORD = {w: i for i, w in enumerate(["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"], 2)}
+_ROW_WORD = {w: i for i, ws in enumerate(("first top 1st one", "second 2nd two", "third 3rd three", "fourth 4th four", "fifth 5th five", "sixth 6th six", "seventh 7th", "eighth 8th", "ninth 9th", "tenth 10th"), 1) for w in ws.split()} | \
+    {"last": -1, "bottom": -1, "final": -1}
+_NTH_ROW = "|".join(w for w in _ROW_WORD if w not in ("one", "two", "three", "four", "five", "six"))
+_ROW = re.compile(rf"\b(?:the\s+|that\s+)?(?P<a>{_NTH_ROW})[\s-]+(?:one|place|highest|most|lowest|fewest|worst|ranked|(?:on|in)\s+(?:the|that|this|your)\s+list)\b|\bthe\s+(?P<b>{_NTH_ROW})\s*(?:\?|$|,)|"
+                  rf"\b(?:number|no\.?|\#)\s*(?P<c>one|two|three|four|five|six|\d{{1,2}})\b(?=\W*(?:$|\?|in\b|on\b|have|had|do|did))", re.IGNORECASE)
+_ROWS = re.compile(rf"\b(?:those|these|the\s+same|same|all)\s+(?:(?P<n>\d{{1,2}}|{'|'.join(_COUNT_WORD)})\s+)?(?:\w+\s+)?{_PLACES}\b|\b(?:those|these|all|the\s+same)\s+(?P<n2>\d{{1,2}}|{'|'.join(_COUNT_WORD)})\b(?!\s+(?:years?|months?|days?|weeks?))|"
+                   r"\b(?:of|for|in|among|between|across)\s+(?:those|these)\b(?!\s+\w*(?:ies|crimes?|arrests?|complaints?|thefts?|murders?|assaults?|years?|months?|days?|dates?))|\b(?:which|highest|lowest|most|fewest|best|worst)\s+of\s+them\b|"
+                   r"\b(?:how|what)\s+(?:did|do|about|were|are)\s+(?:those|these|they)\b(?=\s*(?:do|look|compare|rank|in\b|\?|$|for\b))", re.IGNORECASE)
+
+
+def shown_rows(shown: dict | None, message: str) -> tuple[list[str] | None, str | None]:
+    """(the areas of the last ranking or list that the message points at, a question when they can't
+    be told). (None, None) when it points at none. The rows are the ones on the page, never a new ranking."""
+    if not shown or find(message).areas:
+        return None, None
+    rows, kind = shown["names"], shown["kind"].replace("_", " ")
+    many = _ROWS.search(message)
+    if many:
+        n = (many["n"] or many["n2"] or "").lower()
+        if n and (_COUNT_WORD.get(n) or int(n)) != len(rows) or len(rows) > 6 or shown.get("more"):
+            return None, f"Which {kind}s do you mean? Please name them, up to six."
+        return (rows, None) if len(rows) > 1 else (None, None)
+    m = _ROW.search(message)
+    if m:
+        w = (m["a"] or m["b"] or m["c"]).lower()
+        n = _ROW_WORD.get(w) or int(w)
+        if n > len(rows) or n == -1 and (len(rows) < 2 or shown.get("more")):
+            return None, f"Which {kind} do you mean? Please name it."
+        return [rows[n - 1] if n > 0 else rows[-1]], None
+    return None, None
+
+
 def follow_up(plan: dict, previous: dict, places: list[dict], changed: list[str],
               message: str) -> tuple[dict, list[str], str | None]:
     """The place and location part of a follow-up: what the message names replaces, narrows or
@@ -1035,7 +1070,7 @@ def follow_up(plan: dict, previous: dict, places: list[dict], changed: list[str]
     elif f.beside or f.citywide or (f.city and not f.regions and not f.landmarks):
         p["places"], p["buildings"], p["cut_places"], p["area_mode"] = [], [], [], "each"
         mark("places")
-    elif _TOGETHER.search(message) and len(had) > 1:
+    elif (_TOGETHER.search(message) or re.search(r"\b(?:total|sum)\s+(?:for|of|across|in|from)\s+(?:the|those|these|all)\s+(?:two|three|four|five|six)\b", message, re.IGNORECASE)) and len(had) > 1:
         p["area_mode"] = "together"
         mark("places")
     if f.subway:

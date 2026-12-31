@@ -261,7 +261,7 @@ def follow_up_period(previous: dict, message: str, through: dt.date, today: dt.d
         return None, None, None  # "compare that with 2023"
     start = str(previous.get("time_start") or "")
     got = dates_in(message, through, today, int(start[:4]) if start else None, _base(previous))
-    if got.kind in ("none", "loose"):
+    if got.kind in ("none", "loose", "cut"):
         return None, None, None
     try:
         p, note, question = read_period(previous, message, through, today)
@@ -277,6 +277,7 @@ def _base(plan: dict) -> tuple[dt.date, dt.date] | None:
     except (KeyError, TypeError, ValueError):
         return None
 
+_ERA = re.compile(r"\b(?:during|in|before|after|since)\s+(?:the\s+)?(?:lockdown|pandemic|covid\w*|quarantine|curfew)\b", re.IGNORECASE)
 _AS_OF = re.compile(r"\b(?:as\s+of|up\s+to|until|through|hasta)\s+(?:today|now|hoy|ahora)\b|\b(?:so\s+far|to\s+date|hasta\s+la\s+fecha)\b", re.IGNORECASE)
 
 
@@ -307,6 +308,20 @@ def read_period(plan: dict, message: str, through: dt.date, today: dt.date) -> t
     if p.get("comparison") == "same_period_last_year" and got.kind in ("none", "years"):
         return {**p, "time_start": None, "time_end": None}, None, None
     if got.kind == "none":
+        if _ERA.search(text) and not str(p.get("time_start") or "").startswith(("2020", "2021")):
+            return p, None, scope.Ask("Which dates do you mean? Please give the first and last date.", "period")
+        return p, None, None
+    if got.kind in ("cut", "loose") and p.get("dataset") == "compstat":
+        return p, None, None  # its own period is the latest week
+    if got.kind in ("cut", "loose"):
+        relative_period(text, through, today)  # "yesterday": says that there is no data for it yet
+    if got.kind == "cut":
+        # Something beside the dates was not read. The planner's dates count only if it read that too.
+        s, e = p.get("time_start"), p.get("time_end")
+        passed_over = not (s and e) or any(s <= x.start.isoformat() and e >= min(x.end, through).isoformat() for x in got.spans)
+        inside = all(s and e and s >= "2006" and s[:4] <= str(x.end.year) and e[:4] >= str(x.start.year) for x in got.spans)
+        if passed_over or not inside:
+            return p, None, scope.Ask("Which dates do you mean? Please give the first and last date.", "period")
         return p, None, None
     if got.kind == "loose":
         q, question = dates.check(p, text)
@@ -518,7 +533,10 @@ _FAMILIES = ({"Felony Assault", "Misdemeanor Assault"},
              {"Petit Larceny", "Grand Larceny", "Motor Vehicle Theft", "Theft Of Services", "Theft Fraud"})
 
 
-def _named_types(types: list[str], message: str) -> tuple[list[str], list[str]]:
+_ANY_CRIME = re.compile(r"^(?=.*\bhow\s+(?:many|much)\s+(?:total\s+|reported\s+)?(?:crimes?|complaints?|offen[sc]es|incidents)\b)(?!.*\b(?:such\s+as|like|related|type|kind|involving|of|with|by|that)\b)", re.IGNORECASE | re.DOTALL)
+
+
+def _named_types(types: list[str], message: str, follow_up: bool = False) -> tuple[list[str], list[str]]:
     """(the types the message asks for, the types it leaves out). A type the planner lost is put
     back, a wider reading of an exact name is narrowed ("felony assaults" planned as both kinds),
     and "thefts but not grand larcenies" is what is left."""
@@ -534,6 +552,11 @@ def _named_types(types: list[str], message: str) -> tuple[list[str], list[str]]:
     exact = [t for w, ts in semantic.CRIME_TYPE_WORDS.items() if w not in _BROAD and re.search(rf"\b{re.escape(w)}", said, re.IGNORECASE)
              for t in ts if t in named]
     types = types + [t for t in dict.fromkeys(exact) if t not in types]
+    if out == [] and not named and types and _ANY_CRIME.search(said) and not follow_up:
+        return [], []  # "How many crimes": nobody named a type
+    broad = [w for w in ("assault", "larcen", "theft", "hurto", "agresi") if re.search(rf"\b{w}", said, re.IGNORECASE)]
+    if broad and named and set(types) < set(named) and set(named) in _FAMILIES[:1]:
+        types = list(named)  # "assaults" are both kinds
     if named and not re.search(r"\b(?:and|or|plus|versus|vs|than|y|o)\b|[,&/]", said, re.IGNORECASE):
         types = [t for t in types if t in named] or types  # "burglaries": robberies are nobody's words
     for family in _FAMILIES:
@@ -594,7 +617,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             "Motor Vehicle Theft, and categories such as Violent and Property."))
     p["crime_types"] = types
     if p.get("intent") == "data" and not follow_up:
-        p["crime_types"], p["types_left_out"] = _named_types(types, message)
+        p["crime_types"], p["types_left_out"] = _named_types(types, message, follow_up)
 
     if len(p.get("places") or []) > MAX_AREAS and not scope.names_range(message):
         return Checked(p, clarification=f"I can compare at most {MAX_AREAS} places at once; "

@@ -118,7 +118,7 @@ _PEOPLE_SHOT = re.compile(r"\b(people|persons?|victims?)\s+(were\s+)?shot\b|\bsh
 _GRAPH = re.compile(r"\b(adjacent|neighbou?ring|bordering|borders?|next\s+to|surround(?:ing|s)?|touch(?:es|ing)?|"
                     r"(?:precincts?|neighbou?rhoods?|districts?)\s+(?:that\s+are\s+|right\s+|just\s+)?(?:around|close\s+(?:by|to)|near|nearest|beside)|"
                     r"within\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)|"
-                    r"within\s+(one|two|three|\d)\s+(borders?|hops?)|nearby\s+(precincts|"
+                    r"adjoin(?:s|ing)?|abut(?:s|ting)?|shar(?:e|es|ing)\s+(?:an?\s+)?(?:border|boundary|edge|line)s?|contiguous|closest\s+to|nearest(?:\s+to)?|within\s+(one|two|three|\d)\s+(borders?|hops?)|nearby\s+(precincts|"
                     r"neighbou?rhoods|districts))\b", re.IGNORECASE)
 _PCT_CHANGE = re.compile(r"\b(percent(age)?\s+change|by\s+what\s+percent|how\s+much\s+did\b.*"
                          r"\b(change|rise|fall|drop|increase|decrease)|change\s+from\s+\d{4}\s+to)",
@@ -430,11 +430,15 @@ _AREA_DIM = [
 _LAST_YEAR_CMP = re.compile(r"\b(compare|compared|vs\.?|versus|against)\b.*\b(last|previous|"
                             r"prior)\s+year\b|\byear[\s-]over[\s-]year\b", re.IGNORECASE)
 _CHART = re.compile(r"\b(chart|plot|graph|visuali[sz]e)\b", re.IGNORECASE)
+# The seven major felonies of the NYPD's own reports.
+MAJOR_SEVEN = ("Murder", "Rape", "Robbery", "Felony Assault", "Burglary", "Grand Larceny", "Motor Vehicle Theft")
 _LAW = {"felon": "Felony", "misdemeanou?r": "Misdemeanor", "violation": "Violation"}
 
 # Crime type words a follow-up can name ("only robberies", "and how many burglaries?").
 CRIME_TYPE_WORDS = {
-    "robber": ["Robbery"], "mugging": ["Robbery"], "burglar": ["Burglary"], "murder": ["Murder"],
+    "robber": ["Robbery"], "robbed": ["Robbery"], "burgled": ["Burglary"], "burglari": ["Burglary"], "mugging": ["Robbery"], "stickup": ["Robbery"], "stick-up": ["Robbery"], "holdup": ["Robbery"], "hold-up": ["Robbery"], "breaking and entering": ["Burglary"],
+    "housebreaking": ["Burglary"], "aggravated assault": ["Felony Assault"], "simple assault": ["Misdemeanor Assault"], "petty theft": ["Petit Larceny"], "petty larcen": ["Petit Larceny"],
+    "petit theft": ["Petit Larceny"], "grand theft auto": ["Motor Vehicle Theft"], "grand theft": ["Grand Larceny"], "burglar": ["Burglary"], "murder": ["Murder"],
     "homicide": ["Murder"], "negligent homicide": ["Negligent Homicide"],
     "vehicular homicide": ["Negligent Homicide"], "felony assault": ["Felony Assault"],
     "misdemeanor assault": ["Misdemeanor Assault"],
@@ -499,9 +503,10 @@ def positive(text: str) -> str:
 
 
 def categories_in(text: str) -> list[str]:
+    """Violent or property crime, also "violent felonies" (the felony part is a field of its own)."""
     return [cat for word, cat in (("violent", "Violent"), ("property", "Property"))
-            if re.search(rf"\b{word}\s+(?:crimes?|offen[sc]es|complaints|incidents|arrests)\b|\bcr[ií]menes\s+violentos\b" if cat == "Violent" else
-                         rf"\b{word}\s+(?:crimes?|offen[sc]es|complaints|incidents|arrests)\b", text, re.IGNORECASE)]
+            if re.search(rf"\b{word}\s+(?:crimes?|offen[sc]es|complaints|incidents|arrests|felon(?:y|ies)|misdemeanou?rs?)\b|\bcr[ií]menes\s+violentos\b" if cat == "Violent" else
+                         rf"\b{word}\s+(?:crimes?|offen[sc]es|complaints|incidents|arrests|felon(?:y|ies)|misdemeanou?rs?)\b", text, re.IGNORECASE)]
 
 
 _FAMILIES = ({"Felony Assault", "Misdemeanor Assault"}, {"Petit Larceny", "Grand Larceny"})
@@ -632,7 +637,10 @@ def _follow_up_people(merged: dict, plan: dict, message: str, changed: list[str]
         merged["sex"] = "Female" if _WOMEN.search(message) else "Male"
         changed.append("sex")
     m = _COMPLETED.search(message)
-    if m:
+    if m and re.search(r"\b(?:include|also|too|as\s+well|add|both|plus|with)\b", message, re.IGNORECASE):
+        merged["completed"] = None  # "now include the completed ones too": all of them
+        changed.append("completed")
+    elif m:
         merged["completed"] = m[0].lower().startswith("complet")
         changed.append("completed")
 
