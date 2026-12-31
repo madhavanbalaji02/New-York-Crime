@@ -115,7 +115,7 @@ _SAFETY_WORDS = re.compile(r"\b(safest|safe|safer|(?:most\s+)?dangerous(?!\s+(?:
 _SHOOTING = re.compile(r"\bshoot|\bshot\b|\bgunfire\b|\bgunshot", re.IGNORECASE)
 _PEOPLE_SHOT = re.compile(r"\b(people|persons?|victims?)\s+(were\s+)?shot\b|\bshooting\s+victims?",
                           re.IGNORECASE)
-_GRAPH = re.compile(r"\b(adjacent|neighbou?ring|bordering|borders?|next\s+to|surround(?:ing|s)?|touch(?:es|ing)?|"
+_GRAPH = re.compile(r"\b(adjacent|neighbou?ring|bordering|borders?|next\s+to(?!\s+(?:the\s+|each\s+)?(?:city\w*|overall|average|total|other|figure|number|rate))|surround(?:ing|s)?|touch(?:es|ing)?|"
                     r"(?:precincts?|neighbou?rhoods?|districts?)\s+(?:that\s+are\s+|right\s+|just\s+)?(?:around|close\s+(?:by|to)|near|nearest|beside)|"
                     r"within\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)|"
                     r"adjoin(?:s|ing)?|abut(?:s|ting)?|shar(?:e|es|ing)\s+(?:an?\s+)?(?:border|boundary|edge|line)s?|contiguous|closest\s+to|nearest(?:\s+to)?|within\s+(one|two|three|\d)\s+(borders?|hops?)|nearby\s+(precincts|"
@@ -453,7 +453,7 @@ CRIME_TYPE_WORDS = {
     "stolen property": ["Possession Of Stolen Property"],
     "unauthorized use of a vehicle": ["Unauthorized Use Of A Vehicle"],
     "prostitution": ["Prostitution"], "gambling": ["Gambling"], "cannabis": ["Cannabis"],
-    "marijuana": ["Cannabis"], "impaired driving": ["Impaired Driving"], "drunk driving": ["Impaired Driving"],
+    "marijuana": ["Cannabis"], "weed": ["Cannabis"], "impaired driving": ["Impaired Driving"], "drunk driving": ["Impaired Driving"],
     "drunken driving": ["Impaired Driving"], "dwi": ["Impaired Driving"], "dui": ["Impaired Driving"],
     "disorderly conduct": ["Disorderly Conduct"], "loitering": ["Loitering"], "jostling": ["Jostling"],
     "alcohol law": ["Alcohol Law Violation"], "health code": ["Health Code"],
@@ -629,7 +629,7 @@ def _follow_up_people(merged: dict, plan: dict, message: str, changed: list[str]
         dataset("demographics", role="suspect" if re.search(r"\bsuspects?\b", message, re.IGNORECASE) else "victim")
     elif re.search(r"\b(?:complaints|reports)\b", message, re.IGNORECASE) and merged.get("dataset") in (
             "arrests", "demographics"):
-        dataset("complaints", role=None, age_group=None, sex=None)
+        dataset("complaints", role=None)  # an age or sex limit stays, and is declined if it can't be applied
     if _AGE.search(message) and plan.get("age_group"):
         merged["age_group"] = plan["age_group"]
         changed.append("age_group")
@@ -670,6 +670,9 @@ def _follow_up_measure(merged: dict, plan: dict, message: str, changed: list[str
             merged["metric"] = "count"
         merged["top_n"] = plan.get("top_n")
         changed.append("dimensions")
+    elif ranks and merged.get("dimensions") and (n := _FEW.search(message)):
+        words = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+        merged["top_n"] = int(n[1]) if n[1].isdigit() else words.index(n[1].lower()) + 1  # "just the lowest two"
     if ranks and (m or merged.get("dimensions")):
         merged["sort"] = "asc" if _LOW.search(message) else "desc"
         changed.append("sort")
@@ -677,6 +680,10 @@ def _follow_up_measure(merged: dict, plan: dict, message: str, changed: list[str
 
 _REPEAT = re.compile(r"\b(?:again|repeat|once\s+more|show\s+(?:me\s+)?(?:that|it|the\s+(?:table|query|chart))|"
                      r"table|otra\s+vez)\b", re.IGNORECASE)
+
+
+_FEW = re.compile(r"\b(?:lowest|highest|top|bottom|least|most|fewest)\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b", re.IGNORECASE)
+_ITSELF = re.compile(r"\b(?:just|only|itself|alone|solo|s[oó]lo|mism[oa])\b", re.IGNORECASE)
 
 
 def repeats(message: str) -> bool:
@@ -707,6 +714,10 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
         changed.append("period")
 
     named = [p for p in plan.get("places", []) if p and p.lower() in message.lower()]
+    if merged.get("requires_graph_relationships") and _ITSELF.search(message) and (named or plan.get("places")):
+        # "just the 75th itself": the area named, no longer the ones around it
+        named = named or list(plan["places"])
+        merged |= {"requires_graph_relationships": False, "dimensions": [d for d in merged.get("dimensions") or [] if d not in AREA_DIMENSIONS]}
     if named:
         merged["places"], merged["buildings"] = named, []
         changed.append("places")

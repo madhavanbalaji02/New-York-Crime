@@ -114,7 +114,7 @@ def cacheable(outcome: str, validation: dict | None, events: list[dict],
             v not in ("answered", "unavailable_by_design") for v in parts.values()):
         return False
     return (outcome == "answered" and bool(turn)
-            and (validation or {}).get("status") in ("passed", "regenerated")
+            and (validation or {}).get("status") in ("passed", "regenerated", "composed")
             and any(e["event"] == "token" for e in events))
 
 

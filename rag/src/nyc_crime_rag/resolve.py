@@ -280,6 +280,8 @@ def _base(plan: dict) -> tuple[dt.date, dt.date] | None:
         return None
 
 _ERA = re.compile(r"\b(?:during|in|before|after|since)\s+(?:the\s+)?(?:lockdown|pandemic|covid\w*|quarantine|curfew)\b", re.IGNORECASE)
+_AROUND = re.compile(r"\b(?:weeks?|days?|weekend)\s+(?:of|around|surrounding|before|after|following|leading\s+up\s+to|containing|either\s+side\s+of)\s+(?:the\s+)?"
+                     r"(?=(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+\d{1,2}\b|\d{1,2}[/-]\d|\d{4}-\d)", re.IGNORECASE)
 _AS_OF = re.compile(r"\b(?:as\s+of|up\s+to|until|through|hasta)\s+(?:today|now|hoy|ahora)\b|\b(?:so\s+far|to\s+date|hasta\s+la\s+fecha)\b", re.IGNORECASE)
 
 
@@ -309,6 +311,14 @@ def read_period(plan: dict, message: str, through: dt.date, today: dt.date) -> t
                 p["comparison"] = "previous_year"
     if p.get("comparison") == "same_period_last_year" and got.kind in ("none", "years"):
         return {**p, "time_start": None, "time_end": None}, None, None
+    if got.kind == "no such date":
+        return p, None, scope.Ask("I couldn't read that period: the date is not in the calendar. Which date do you mean?", "period")
+    if got.kind != "none" and _AROUND.search(text):
+        # "the week of July 4": more than the day named. Only a planner that read more counts.
+        s, e = p.get("time_start"), p.get("time_end")
+        if s and e and s < e and got.spans and s <= got.spans[0].start.isoformat() <= e:
+            return p, f"The period was read as {s} to {e}.", None
+        return p, None, scope.Ask("Which days do you mean? Please give the first and last date.", "period")
     if got.kind == "none":
         if _ERA.search(text) and not str(p.get("time_start") or "").startswith(("2020", "2021")):
             return p, None, scope.Ask("Which dates do you mean? Please give the first and last date.", "period")
@@ -361,6 +371,8 @@ def read_period(plan: dict, message: str, through: dt.date, today: dt.date) -> t
         elif unit not in dims and not any(d in semantic.PERIOD_DIMENSIONS for d in dims) and (
                 got.kind == "years" or all(x.kind == "month" for x in got.spans)):
             p["dimensions"] = [unit, *dims]
+    if p.get("comparison") == "previous_year" and end.year - start.year == 1 and got.kind in ("years", "run", "pair") and len(got.spans) == 2 and got.spans[0].kind == "year":
+        p = _change({**p, "comparison": "between_periods"})  # "2025 compared with 2024": the two years are both named
     if start > through:
         with_since = _SINCE.search(text)
         raise PeriodUnavailable(f"there is no data {f'since {start.year}' if with_since else f'from {start}'} yet: NYPD data currently "

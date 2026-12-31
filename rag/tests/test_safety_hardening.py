@@ -245,6 +245,7 @@ async def test_a_model_written_recommendation_never_reaches_the_user(r, message,
 @pytest.mark.parametrize("status", ["passed", "data_only", "fallback", "repaired"])
 @pytest.mark.parametrize("route", ["sql", "graph", "forecast", "visit", "compiled"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("model_writes")
 async def test_forced_routes_and_fallbacks_cannot_return_a_recommendation(r, monkeypatch, route,
                                                                           status):
     """Any route and any validation status (model-written, data-only, fallback): the answer

@@ -64,6 +64,8 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
       r"\baverage\s+(?:number|count|daily|weekly|monthly|yearly|annual)\b|"
      r"\b(?:average|mean|median)\s+(?:\w+\s+){1,4}(?:per|an?|each|every|by)\b"),
      _MEANS, "I can give the totals."),
+    ((r"\b(?:standard\s+deviations?|std\.?\s*dev\w*|variances?|percentiles?|quartiles?|deciles?|interquartile|(?:the|a)\s+range\s+(?:of|in|for|between)|correlat\w+|regression)\b"),
+     "I can't work out a spread, a percentile or a correlation", "I can show the figure for each month or area."),
     ((r"\b(?:cumulative(?:ly)?|running\s+(?:total|sum|count)s?|rolling|moving\s+average|year[\s-]over[\s-]year\s+average)\b"),
      "I can't add a figure up from month to month", "I can show each month on its own, or the total."),
     ((r"\b(?:an?|one|the\s+(?:typical|usual|normal|average))\s+(?:(?:typical|usual|normal|given|single|average)\s+)?(?:day|night|week)\b(?!\s+(?:ago|before|after|earlier|later|of|with|by|in\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)))|"
@@ -220,12 +222,21 @@ _REMOVE = re.compile(r"\b(?:without|drop|ignor(?:e|ing)|remove|forget|skip|never
                      r"(?P<o>it|that|this|them|those|eso|esto|(?:[\w'’-]+\s*){1,5})|\b(?:for\s+)?(?:any|all)\s+(?:times?|hours|day|days|of\s+(?:them|it)|locations?|places)\b|\bregardless\b", re.IGNORECASE)
 
 
+# "everything, not just knives", "any weapon is fine", "no knife then", "all robberies"
+_WIDEN = re.compile(r"\b(?:everything|all\s+of\s+them|every\s+one)\b(?:\W+not\s+(?:just|only)\s+(?:the\s+)?\w+)?|\bnot\s+(?:just|only)\s+(?:the\s+|with\s+|by\s+|a\s+)*(?P<what>[\w'’-]+(?:\s+[\w'’-]+){0,1})|"
+                    r"\bany\s+(?:kind\s+of\s+)?(?:weapon|time|day|kind|type|weather)s?\b(?:\s+(?:is|are)\s+(?:fine|ok(?:ay)?|good))?|"
+                    r"^\W*(?:ok(?:ay)?\W+)?no\s+(?P<no>[\w'’-]+)(?:\s+then)?\W*$|^\W*(?:ok(?:ay)?\W+)?(?:just\s+)?all\s+(?:the\s+)?[a-z]+\W*$", re.IGNORECASE)
+
+
 def accepts_only(message: str) -> bool:
     return bool(_ACCEPT.match(message))
 
 
 def removes(message: str, declined: list[Declined]) -> bool:
     """"Without that", "forget the night part": the open limit is taken back."""
+    if w := _WIDEN.search(message):
+        said = w["what"] or w["no"]
+        return not said or any(_about(said, d) for d in declined)
     m = _REMOVE.search(message)
     if not m:
         return False
@@ -234,7 +245,7 @@ def removes(message: str, declined: list[Declined]) -> bool:
     return any(_about(m["o"], d) for d in declined)
 
 
-_ABOUT = {_GUN: r"kni(?:fe|ves)|guns?|weapons?|armed|pistols?|firearms?", _TIME: r"times?|nights?|hours?|mornings?|evenings?|afternoons?|dark|late", _DAYS: r"days?|week\w*|holidays?",
+_ABOUT = {_GUN: r"kni(?:fe|ves)|guns?|weapons?|armed|pistols?|firearms?", _TIME: r"times?|nights?|hours?|mornings?|evenings?|afternoons?|dark|late", _DAYS: r"days?|week\w*|holidays?|weather|rain\w*|snow\w*",
           _DEAD: r"fatal\w*|kill\w*|death\w*|injur\w*|dead"}
 
 
@@ -247,7 +258,9 @@ def _about(words: str, d: Declined) -> bool:
 
 def _taken_back(message: str, declined: list[Declined]) -> list[Declined]:
     """The limits "forget the knife" takes back: that one only. "Without that" takes back all."""
-    m = _REMOVE.search(message)
+    w, m = _WIDEN.search(message), _REMOVE.search(message)
+    if w and (said := w["what"] or w["no"]):
+        return [d for d in declined if _about(said, d)]
     if not m or not m["o"]:
         return list(declined)
     named = [d for d in declined if _about(m["o"], d)]
@@ -265,8 +278,8 @@ def accepts(message: str, declined: list[Declined], alternative: bool) -> bool:
 def still_open(declined: list[dict], message: str) -> list[Declined]:
     """The earlier limits this message neither removes nor makes unnecessary."""
     got = [Declined(**d) for d in declined]
-    if re.match(rf"^\W*{_YES}\b", message, re.IGNORECASE) and not _REMOVE.search(message):
-        return []
+    if accepts_only(message):
+        return []  # "OK" on its own takes the offer; "OK, and in Queens?" keeps the limit
     if removes(message, got):
         gone = _taken_back(message, got)
         return [d for d in got if d not in gone]
@@ -278,7 +291,7 @@ def still_open(declined: list[dict], message: str) -> list[Declined]:
 def without_note(declined: list[Declined]) -> str:
     words = [d.what.split('"')[1] for d in declined if d.what.count('"') > 1]
     named = f" ({' and '.join(words)})" if words else ""
-    return f"This is the figure without the limit that could not be applied{named}; it covers everything the header names, not only the part you first asked about."
+    return f"This is the figure without the limit that could not be applied{named}; it covers more than the part you first asked about."
 
 
 def names_subject(message: str) -> bool:
@@ -351,6 +364,11 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
             taken.append((a, b))
     if plan.get("types_left_out"):
         taken += [x[0] for x in left_out]
+    if (m := re.search(r"\bminus\b", message, re.IGNORECASE)) and (a := semantic.crime_types_in(message[:m.start()])) and \
+            (b := semantic.crime_types_in(message[m.end():])) and not set(a) & set(b):
+        out.append(Declined("arithmetic", "I can't subtract one crime type from another", "I can give each figure on its own."))
+    if (m := re.search(r"\b(?:serious|minor)\s+assaults?\b", message, re.IGNORECASE)) and len(types) > 1 and "crime_type" not in dims:
+        out.append(Declined("severity", f'"{m[0]}" could mean more than one recorded type', "I can count felony assaults or misdemeanor assaults."))
     for a, b in taken:
         text = text[:a] + " " * (b - a) + text[b:]
     blank(r"average rate|dangerous weapons|weapons? (?:charges?|possession|offen[sc]es?|arrests?|crimes?)")
@@ -360,6 +378,9 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
         blank(r"\b(?:killed|died|deaths?|dead|deadliest|muertos|murieron)\b")
     if (back := _REMOVE.search(text)) and back["o"] and not re.search(r"\bhow\s+many\b", back["o"], re.IGNORECASE):
         text = text[:back.start()] + " " * (back.end() - back.start()) + text[back.end():]  # "forget the knife" sets no limit
+        taken.append(back.span())
+    taken += [m.span() for m in _WIDEN.finditer(text)]
+    text = _WIDEN.sub(lambda m: " " * len(m[0]), text)
     for a in scope.find(text).areas:  # "White Plains Road", "Bayside": a name never holds a limit
         text = text[:a.start] + " " * (a.end - a.start) + text[a.end:]
     age_spans = [w for _, w in ages(message)]
@@ -435,6 +456,10 @@ def restore(plan: dict, message: str) -> dict:
         p["sex"] = sexes.pop()
     elif len(sexes) == 2 and not p.get("sex") and "sex" not in dims and not share:
         dims.append("sex")
+    if p.get("dataset") == "demographics":
+        roles = {w for w in ("suspect", "victim") if re.search(rf"\b{w}s?\b", said, re.IGNORECASE)}
+        if len(roles) == 1:
+            p["role"] = roles.pop()  # the words say whose profile it is, never a default
     band, _ = age_group(said)
     if band and "age_group" not in dims:
         p["age_group"] = band
@@ -448,6 +473,9 @@ def restore(plan: dict, message: str) -> dict:
         if len(p.get("crime_types") or []) > 1 and _EACH_TYPE.search(message) and len(kinds) > 1 and "crime_type" not in dims \
                 and not semantic.assault_or_theft(kinds) and not share and len(dims) < 2:
             dims.append("crime_type")
+    if semantic.compares_periods(p) and len(kinds := list(dict.fromkeys(semantic.crime_types_in(said)))) > 1 and not [d for d in dims if d != "year"] \
+            and re.search(r"\b(?:than|vs\.?|versus|compare[ds]?|each|both|or)\b", said, re.IGNORECASE) and not semantic.assault_or_theft(kinds):
+        dims.append("crime_type")  # "did robberies grow faster than burglaries": a row for each, never one sum
     p["dimensions"] = list(dict.fromkeys(dims))
     unit = average_per(message)
     if unit and set(dims) <= {unit} and p.get("metric") in (None, "count", "trend") and not semantic.compares_periods(p) \
@@ -457,9 +485,9 @@ def restore(plan: dict, message: str) -> dict:
     if m and p["dimensions"] and not p.get("top_n"):
         n = m[1].lower()
         p["top_n"] = _NUM.get(n) or int(n)
-    if (m := _NTH.search(message)) and p["dimensions"]:
+    if (n := place_asked(message)) and p["dimensions"]:
         # "the second most": the list down to it, so the place asked for is the last row
-        p["top_n"] = max(_NTHS[m[1].lower()], p.get("top_n") or 0)
+        p["top_n"] = max(n, p.get("top_n") or 0)
     return p
 
 
@@ -467,6 +495,17 @@ _EACH_TYPE = re.compile(r"\b(?:or|vs\.?|versus|compare[ds]?|than|ratio|differenc
 _MAJOR_SEVEN = re.compile(r"\b(?:(?:seven|7)\s+major|major\s+(?:seven|7))\s+(?:felon(?:y|ies)|crimes?|offen[sc]es)\b|\bindex\s+crimes\b", re.IGNORECASE)
 _NTHS = {w: n for n, ws in enumerate(("second 2nd", "third 3rd", "fourth 4th", "fifth 5th", "sixth 6th", "seventh 7th", "eighth 8th", "ninth 9th", "tenth 10th"), 2) for w in ws.split()}
 _NTH = re.compile(rf"\b({'|'.join(_NTHS)})[\s-]+(?:most|fewest|highest|lowest|largest|worst|safest)\b", re.IGNORECASE)
+# "was third for robberies", "came in second", "ranked 3rd"; never "the 3rd Precinct"
+_NTH_PLACE = re.compile(rf"\b(?:is|was|were|came|comes|rank(?:s|ed)?|placed?|finish(?:es|ed)?)\s+(?:in\s+)?(?:the\s+)?({'|'.join(_NTHS)})\b(?!\s+(?:precinct|district|quarter|half|week|month|day|year|avenue|street|degree))|"
+                        rf"\b({'|'.join(_NTHS)})\s+place\b", re.IGNORECASE)
+
+
+def place_asked(message: str) -> int:
+    """"Which precinct was third?", "the second most" -> 3, 2; 0 when no place in an order is asked for."""
+    m = _NTH.search(message) or _NTH_PLACE.search(message)
+    return _NTHS[next(g for g in m.groups() if g).lower()] if m else 0
+
+
 _SEASONAL = re.compile(r"\b(?:months?\s+of\s+the\s+year|calendar\s+months?|time\s+of\s+(?:the\s+)?year|seasonal\w*|typical(?:ly)?|usually)\b", re.IGNORECASE)
 
 

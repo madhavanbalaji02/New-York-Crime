@@ -99,7 +99,7 @@ _BEFORE = re.compile(r"\b(?:before|prior\s+to|pre|earlier\s+than|antes\s+de(?:l)
 _UNTIL = re.compile(r"\b(?:until|till|through|thru|up\s+to|up\s+until|by|hasta)\s+(?:and\s+including\s+)?(?:the\s+end\s+of\s+)?$", re.IGNORECASE)
 _NOT = re.compile(r"\b(?:exclud(?:e|es|ing)|except(?:ing)?(?:\s+for)?|other\s+than|besides|apart\s+from|aside\s+from|without|"
                   r"(?:not|don['’]t|do\s+not)\s+(?:count(?:ing)?|includ(?:e|ing)|in)|leaving\s+out|leave\s+out|minus|skip(?:ping)?|"
-                  r"ignor(?:e|ing)|omit(?:ting)?|but\s+not(?:\s+in)?|excepto|salvo|sin(?:\s+contar)?|menos)\s+(?:for\s+|in\s+|the\s+|en\s+)*$",
+                  r"ignor(?:e|ing)|omit(?:ting)?|but\s+not(?:\s+in)?|(?:every|each|all|any)\s+(?:\w+\s+){1,3}?but|excepto|salvo|sin(?:\s+contar)?|menos)\s+(?:for\s+|in\s+|the\s+|en\s+)*$",
                   re.IGNORECASE)
 _EVERY = re.compile(r"\b(?:every|each|cada)\s+$", re.IGNORECASE)
 _YEARLY = re.compile(r"\b(?:each|every|per|cada)\s+(?:year|a[nñ]o)\b", re.IGNORECASE)
@@ -343,8 +343,8 @@ def read(text: str, today: dt.date, relative, default_year: int | None = None,
     period a date is left out of when the text names no other ("without December?")."""
     try:
         atoms, skipped = _atoms(text, today, relative)
-    except ValueError:  # 13/45/2024
-        return Reading("loose", [], [])
+    except ValueError as exc:  # 13/45/2024; a relative period without data has its own error
+        return Reading("no such date" if type(exc) is ValueError else "loose", [], [])
     at = [(x.a, x.b) for x in atoms] + skipped
     if not atoms:
         return Reading("separate" if _SPREAD.search(text) else "loose" if _LOOSE.search(text) else "none", [], at)
@@ -377,8 +377,8 @@ def read(text: str, today: dt.date, relative, default_year: int | None = None,
         atoms = [x for x in atoms if x.kind != "used"]
     try:
         return _join(text, atoms, today, at, base)
-    except ValueError:  # 30 February
-        return Reading("loose", [], at)
+    except ValueError as exc:  # 30 February
+        return Reading("no such date" if type(exc) is ValueError else "loose", [], at)
 
 
 def _stray_day(text: str, atoms: list[_Atom]) -> bool:

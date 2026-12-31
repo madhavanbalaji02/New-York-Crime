@@ -27,6 +27,7 @@ from nyc_crime_rag import (
     answer_cache,
     contract,
     diagnostics,
+    factual,
     forecast_answer,
     forecast_slots,
     limits,
@@ -212,9 +213,10 @@ async def data_context() -> dict:
         graph_latest = dt.date.fromisoformat(rows[0]["latest"])
     except (GraphUnavailable, CypherError, KeyError, IndexError, TypeError, ValueError):
         graph_latest = None
-    pg_latest = None
+    pg_latest = week = None
     try:
         pg_latest = await postgres.latest_data_date()
+        week = await postgres.latest_compstat_week()
     except Exception as exc:  # noqa: BLE001 - fall back to the graph's date
         log.warning("latest data date from Postgres failed: %s", type(exc).__name__)
     latest = pg_latest or graph_latest or today_ny()
@@ -223,14 +225,15 @@ async def data_context() -> dict:
            "window_start": window_start().isoformat(), "graph_ok": graph_latest is not None,
            "graph_through": graph_latest.isoformat() if graph_latest else None,
            "graph_stale": bool(graph_latest and pg_latest and graph_latest < pg_latest),
-           "dataset_version": dataset_version(pg_latest, graph_latest)}
+           "dataset_version": dataset_version(pg_latest, graph_latest, week)}
     _ctx_cache = (time.time(), ctx)
     return ctx
 
 
-def dataset_version(pg_latest: dt.date | None, graph_latest: dt.date | None) -> str:
+def dataset_version(pg_latest: dt.date | None, graph_latest: dt.date | None, week: dt.date | None = None) -> str:
     """Identifies the data a result came from; part of every cache key."""
-    return f"pg:{pg_latest or 'na'};graph:{graph_latest or 'na'}"
+    # CompStat is loaded on its own day: without its week here, a stored answer would hide a new one.
+    return f"pg:{pg_latest or 'na'};graph:{graph_latest or 'na'}" + (f";compstat:{week}" if week else "")
 
 
 def _history(turns: list[Turn], include_queries: bool = True) -> str:
@@ -522,6 +525,9 @@ async def plan_node(state: State) -> dict:
                 planned = {**planned, "places": [top["name"]], "buildings": [], "cut_places": [], "area_mode": "each",
                            "dimensions": [d for d in planned.get("dimensions") or [] if d != top["kind"]], "sort": None, "top_n": None,
                            "metric": "count" if planned.get("metric") == "ranking" else planned.get("metric")}
+                changed.append("places")
+            elif not ask and (both := scope.earlier_two(message, fragment.get("places") or [], [t.get("question", "") for t in state.get("turns", [])])):
+                planned = {**planned, "places": both, "buildings": [], "cut_places": [], "area_mode": "each"}  # "compare the two"
                 changed.append("places")
             elif not ask:
                 planned, changed, ask = scope.follow_up(planned, previous, had, changed, message)
@@ -961,6 +967,9 @@ async def compiled_analyst(state: State) -> dict:
 
 
 CONTRACT_FAILURE = "the result did not match the question"
+QUERY_FAILED_REPLY = (
+    "I couldn't get figures for that question: the lookup didn't work, so I can't say whether there "
+    "are any records. Please try asking it in a different way.")
 CONTRACT_FAILURE_REPLY = (
     "I couldn't produce a result with the breakdown and figures this question asks for, so I "
     "won't answer it from a partial result. Try asking for fewer things at once (for example "
@@ -1598,15 +1607,16 @@ async def validated_answer(state: State, ev: Evidence) -> tuple[str, dict, dict]
 
 def _code_built_forecast(state: State, ev: Evidence) -> tuple[str, dict, dict] | None:
     """An answered forecast, written by code from the typed rows (forecast_answer.py) and
-    checked by the same claim validator as a written answer; None to use the answer model
-    (not a forecast, Spanish, or the code-built text failed its own check)."""
+    checked by the same claim validator as a written answer; None when it is not a forecast or
+    the text failed its own check (then the rows are listed as they are)."""
     if state.get("route") != "forecast" or state.get("outcome") != "answered" or \
-            not state.get("rows") or (state.get("turn_slots") or {}).get("language") == "es":
+            not state.get("rows"):
         return None
+    es = (state.get("turn_slots") or {}).get("language") == "es"
     caveats = list(state.get("caveats") or [])
     # The first caveat (what forecasts are) and the default-period note are said by the text.
     notes = [c for c in caveats[1:] if not c.startswith("No period was named")]
-    built = forecast_answer.compose(ev, list(state.get("forecast_exact") or []), notes)
+    built = forecast_answer.compose(ev, list(state.get("forecast_exact") or []), notes, es)
     if built is None:
         return None
     with stage("validation") as st:
@@ -1614,11 +1624,40 @@ def _code_built_forecast(state: State, ev: Evidence) -> tuple[str, dict, dict] |
         if problems:
             st.fail("rejected")
     if problems:
-        log.warning("code-built forecast answer failed its own check: %s; using the answer "
-                    "model", problem_kinds(problems))
+        log.warning("code-built forecast answer failed its own check: %s; listing the rows",
+                    problem_kinds(problems))
         return None
     return built.text, {"chart": built.chart}, {"status": "code_built", "problems": [],
                                                  "claims": len(checked)}
+
+
+NO_FIGURE_INTENTS = ("greeting", "off_topic", "definition")
+
+
+def _code_built_data(state: State, ev: Evidence) -> tuple[str, dict, dict] | None:
+    """The answer to any question about figures, from code (factual.py): no model writes a sentence
+    that holds a figure, so none can relabel, reverse or widen one. None only for the replies that
+    hold no figures (a greeting, an off-topic question, a definition)."""
+    plan = state["plan"]
+    if plan.get("intent") in NO_FIGURE_INTENTS and not state.get("query"):
+        return None
+    es = scope.spanish(state.get("message", "")) or plan.get("language") == "es"
+    notes = ([state["period_note"]] if state.get("period_note") else []) + list(state.get("caveats") or [])
+    built, problems = None, []
+    if state.get("route") != "forecast":
+        with stage("validation") as st:
+            try:
+                built = factual.compose(ev, state.get("description") or {}, notes, state.get("message", ""), es)
+                problems = factual.check(built, ev) if built else []
+            except Exception as exc:  # noqa: BLE001 - an unexpected result shape lists its rows
+                built, problems = None, [f"the answer could not be put into words ({type(exc).__name__})"]
+            if problems:
+                st.fail("rejected")
+    if built and not problems:
+        return built.text, {"chart": built.chart}, {"status": "composed", "problems": [], "claims": len(built.claims)}
+    if problems:
+        log.warning("code-built answer failed its own check: %s; listing the rows", problem_kinds(problems))
+    return data_only_answer(ev), {}, {"status": "data_only", "problems": problems, "claims": 0}
 
 
 def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dict:
@@ -1736,7 +1775,7 @@ async def answer(state: State) -> dict:
         validation = {"status": "code_built", "problems": []}
     else:
         ev = build_evidence(state)
-        coded = _code_built_forecast(state, ev)
+        coded = _code_built_forecast(state, ev) or _code_built_data(state, ev)
         if coded is not None:
             text, meta, validation = coded
         else:
