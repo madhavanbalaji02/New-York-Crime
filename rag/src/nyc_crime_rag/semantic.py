@@ -125,6 +125,25 @@ _ARREST_RATE = re.compile(r"\barrests?\s+(rate|per\s+(100\s+)?complaints?)|\barr
                           re.IGNORECASE)
 
 
+# "How many women were arrested": a count of arrests. A person in the question does not turn it into
+# the profiles of victims and suspects in complaints, which are other records with other totals.
+_ARRESTED = re.compile(r"\b(arrest(s|ed|ees?|ing)?|arrestos?|arrestad[oa]s?|detenid[oa]s?)\b", re.IGNORECASE)
+_IN_COMPLAINTS = re.compile(r"\b(victims?|suspects?|complaints?|report(s|ed|ing)?|v[ií]ctimas?|"
+                            r"sospechos[oa]s?|denuncias?|denunciad[oa]s?)\b", re.IGNORECASE)
+
+
+def counts_arrests(p: dict, message: str) -> bool:
+    """The question counts arrests. Read from the message; from the standalone question only when the
+    message names no records itself ("and men?"). Next to other records ("suspects arrested") the
+    planner must have read arrests too, and arrests next to victims stay with the victims."""
+    text = message if _ARRESTED.search(message) or _IN_COMPLAINTS.search(message) else \
+        str(p.get("standalone_question") or "")
+    others = {m[0].lower() for m in _IN_COMPLAINTS.finditer(text)}
+    planned = p.get("dataset") == "arrests" or bool(p.get("about_arrests"))
+    return bool(_ARRESTED.search(text)) and (not others or planned and not any(
+        w.startswith(("victim", "víctima")) for w in others))
+
+
 _LOW = re.compile(r"\b(safest|least\s+dangerous|lowest|fewest|least\s+(crime|crimes|reported)|"
                   r"m[aá]s\s+segur[oa]s?|menos\s+peligros[oa]s?|menor|menos\s+(delitos|"
                   r"cr[ií]menes|denuncias))\b", re.IGNORECASE)
@@ -154,6 +173,9 @@ def normalize(plan: dict, message: str) -> dict:
             p["shooting_measure"] = "victims"
     elif _SUBWAY_RIDERS.search(text):
         p["dataset"], p["metric"], p["other_dataset"] = "subway", "per_million_riders", True
+    elif (p.get("about_people") or p.get("dataset") == "demographics") and \
+            counts_arrests(p, message):
+        p["dataset"] = "arrests"
     elif p.get("about_people") and p.get("dataset") not in ("demographics",):
         p["dataset"] = "demographics"
     elif p.get("about_arrests") and p.get("dataset") == "complaints":
