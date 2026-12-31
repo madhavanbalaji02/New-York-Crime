@@ -167,6 +167,7 @@ _COUNCIL = (r"(?:(?:city\s+)?council(?:\s+districts?)?|\bcds?|distritos?\s+(?:de
             r"municipal(?:es)?|concejal(?:es)?))")
 _PRECINCTS = re.compile(
     rf"\b(?:(?P<a>{_ORD}(?:{_SEP}{_ORD})*)\s+{_PCT}\b|(?P<b>\d{{1,3}})\s+(?:precinct|pct)\b|"
+    rf"(?:(?<=the )|(?<=in ))(?P<e>\d{{1,3}}(?:{_SEP}\d{{1,3}})+)\s+(?:precincts|pcts)\b|"
     rf"{_PCT}\s*(?:numbers?\s*|no\.?\s*|nums?\.?\s*|#\s*)?(?P<c>\d{{1,3}}(?!\d)(?:st|nd|rd|th)?"
     rf"(?:{_SEP}#?\d{{1,3}}\b(?!\s*(?:%|others?\b|more\b|years?\b|months?\b|weeks?\b|days?\b)))*)|(?P<d>{_word_rx()})\s+precinct\b)", re.IGNORECASE)
 _NAMED_PCT = re.compile(rf"\b(?P<a>{'|'.join(k.replace(' ', r'\s+') for k in NAMED_PRECINCTS)})\s+"
@@ -256,7 +257,8 @@ _JOIN = re.compile(r"^\s*(?:,|and|or|nor|&|/|,\s*(?:and|or)|y|o)\s*(?:in\s+|from
                    re.IGNORECASE)
 _ABOVE = re.compile(r"\babove[\s-]?ground\b|\bstreet[\s-]level\b", re.IGNORECASE)
 _PREP = re.compile(r"(?:\b(?:in|near|around|from|for|of|at|within|inside|outside|across|and|or|vs\.?|"
-                   r"versus|than|to|with|except|excluding|en|de)|[,/&])\s+(?:the\s+)?$", re.IGNORECASE)
+                   r"versus|than|to|with|except|excluding|en|de|did|does|has|had|is|was)|[,/&])\s+(?:the\s+)?$",
+                   re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -303,6 +305,10 @@ class Found:
     areas: list[Mention] = field(default_factory=list)
     cut: list[Mention] = field(default_factory=list)
     swapped: list[Mention] = field(default_factory=list)
+    # "fewer than Queens", "is Manhattan the borough with the most": compared with every area of
+    # its kind, so not a limit on the query
+    beside: list[Mention] = field(default_factory=list)
+    near: list[Mention] = field(default_factory=list)  # "near the 14th Precinct"
     regions: list[Mention] = field(default_factory=list)
     landmarks: list[Mention] = field(default_factory=list)
     subway: bool = False
@@ -331,7 +337,7 @@ def _raw_mentions(text: str) -> list[Mention]:
         got.append(Mention(m.group(0).strip(), kind, frozenset(keys), m.start(), m.end()))
 
     for m in _PRECINCTS.finditer(text):
-        nums = _numbers(m["a"] or m["b"] or m["c"] or "")
+        nums = _numbers(m["a"] or m["b"] or m["c"] or m["e"] or "")
         if m["d"]:
             words = " ".join(re.split(r"[\s-]+", m["d"].lower()))
             if words in ("first", "second", "third") and not m["d"][0].isupper():
@@ -376,6 +382,24 @@ def _raw_mentions(text: str) -> list[Mention]:
     return sorted(dict.fromkeys(kept), key=lambda x: x.start)
 
 
+_KIND_WORD = {"precinct": r"precincts?", "borough": r"boroughs?", "council_district":
+              r"(?:council\s+)?districts?", "neighborhood": r"neighbou?rhoods?"}
+_CLOSE_TO = re.compile(r"\b(?:near|nearby|close\s+to|next\s+to|cerca\s+de)\s+(?:the\s+|el\s+|la\s+)?$", re.IGNORECASE)
+
+
+def _is_beside(text: str, m: Mention) -> bool:
+    """The area is measured against every area of its kind ("which borough had fewer than Queens")."""
+    kinds = {k[0] for k in m.keys}
+    word = _KIND_WORD.get(kinds.pop()) if len(kinds) == 1 else None
+    if not word:
+        return False
+    if re.search(r"\bthan\s+(?:in\s+)?(?:the\s+)?$", text[:m.start], re.IGNORECASE):
+        return bool(re.search(rf"\b(?:which|what|how\s+many)\s+(?:other\s+)?{word}\b", text[:m.start], re.IGNORECASE))
+    return bool(re.search(r"^\W*(?:is|was|does|did)\s+(?:the\s+)?$", text[:m.start], re.IGNORECASE) and re.match(
+        rf"\s+(?:still\s+)?(?:the\s+|have\s+the\s+)(?:\w+\s+){{0,3}}{word}\s+with\b|\s+(?:still\s+)?the\s+"
+        rf"(?:most|least|worst|highest|lowest)\s+\w+\s+{word}\b", text[m.end:], re.IGNORECASE))
+
+
 def find(text: str) -> Found:
     """The place and location constraints in one message, in the user's own words."""
     text = text or ""
@@ -403,7 +427,11 @@ def find(text: str) -> Found:
             f.swapped.append(m)  # a correction: the other area is what counts
         elif m.cut:
             f.cut.append(m)
+        elif m.kind == "area" and _is_beside(text, m):
+            f.beside.append(m)
         else:
+            if m.kind == "area" and _CLOSE_TO.search(text[:m.start]):
+                f.near.append(m)
             {"area": f.areas, "region": f.regions, "landmark": f.landmarks}[m.kind].append(m)
     rest = text
     for m in mentions:  # names never supply location words ("Sunset Park", "Co-op City")
@@ -548,6 +576,12 @@ def reconcile(plan: dict, message: str) -> tuple[dict, str | None]:
 
     if f.cut and not _left_out_already(p, f):
         return p, _cut_reply(_join([m.label for m in f.cut], es), es)
+    if f.near and p.get("intent") == "data" and not p.get("requires_graph_relationships"):
+        n = f.near[0].label
+        return p, (f"I can't draw a line around \"near {n}\". I can count {n} itself, or show the "
+                   "areas that border it. Which would you like?" if not es else
+                   f"No puedo delimitar \"cerca de {n}\". Puedo contar {n}, o las áreas vecinas. "
+                   "¿Cuál prefiere?")
     if f.rest:
         return p, ("Which boroughs, precincts or neighborhoods do you mean? Please name them: I can't "
                    "work out \"the others\" safely." if not es else
@@ -592,6 +626,12 @@ def reconcile(plan: dict, message: str) -> tuple[dict, str | None]:
                    f"{inner.label} no está en {bad[0].label}. ¿Cuál quiere decir?")
     if f.citywide and not areas:
         names = []
+    if f.beside and not areas:  # every area of that kind, not only the one it is compared with
+        kind = next(iter(f.beside[0].keys))[0]
+        names = [n for n in names if not any(named_by(n, m) for m in f.beside)]
+        p["top_n"] = None
+        if kind not in (p.get("dimensions") or []):
+            p["dimensions"] = [*(p.get("dimensions") or []), kind]
     areas = [m for m in areas if m not in ok]
     drop = {next(iter(m.keys))[1] for m in [*ok, *f.swapped] if len(m.keys) == 1
             and next(iter(m.keys))[0] == "borough"}
@@ -647,7 +687,7 @@ def follow_up(plan: dict, previous: dict, places: list[dict], changed: list[str]
             new = [h for h in had if h and not any(named_by(h, m) for m in f.areas)] + new
         p["places"], p["buildings"] = list(dict.fromkeys(new)), []
         changed = [*changed, *(["places"] if "places" not in changed else [])]
-    elif f.citywide or (f.city and not f.regions and not f.landmarks):
+    elif f.beside or f.citywide or (f.city and not f.regions and not f.landmarks):
         p["places"], p["buildings"] = [], []
         changed = [*changed, *(["places"] if "places" not in changed else [])]
     if f.subway:
@@ -694,6 +734,7 @@ class Scan:
     table: str
     limits: dict[str, frozenset] = field(default_factory=dict)
     cut: bool = False  # an area or location is excluded (NOT, <>)
+    cleaned: bool = False  # records with no known area are left out
     grouped: bool = False  # the area is a column of the result
 
     def area_keys(self) -> set[Key]:
@@ -779,7 +820,10 @@ def _key_values(kind: str, column: str, values: list[str], like: bool) -> set | 
     """Filter values -> area ids. None: not an exact set of areas."""
     out: set = set()
     for v in values:
-        if like and not v.strip("%"):
+        if like and (not v.strip("%") or "_" in v):
+            return None
+        # "1%" is the 1st, 10th to 19th and 100th on: only "14th%" is one area.
+        if like and kind in ("precinct", "council_district") and re.search(r"\d%$", v):
             return None
         bare = v.strip("%") if like else v
         if kind == "premises":
@@ -847,10 +891,7 @@ def _limit(node) -> tuple[str, set] | str | None:
         left, kind = node.this, _column(node.this)
         inner = node.args.get("query")
         if inner is not None:  # precinct IN (SELECT precinct_id FROM precinct_names WHERE ...)
-            sel = inner.find(exp.Select)
-            got = [x for c in _conjuncts(sel.args.get("where")) if isinstance(x := _limit(c), tuple)
-                   and x[0] == kind] if sel is not None else []
-            return got[0] if got else None
+            return _looked_up(inner, kind)
         vals = [x for e in node.expressions for x in (_values(e) or [None])]
         vals = None if None in vals else vals
     else:
@@ -863,26 +904,42 @@ def _limit(node) -> tuple[str, set] | str | None:
     return (kind, ids) if ids else None
 
 
-def _own(select: exp.Select) -> tuple[dict, bool]:
-    limits: dict[str, set] = {}
-    cut = False
-    conds = _conjuncts(select.args.get("where"))
-    for j in select.args.get("joins") or []:
-        if not (j.side or "").upper():  # an inner join's condition filters like WHERE
-            conds += _conjuncts(j.args.get("on"))
-    for c in conds:
-        x = _limit(c)
-        if x == "cut":
-            cut = True
-        elif x is None and c.find(exp.Literal) and any(_column(n) for n in c.find_all(exp.Column)):
-            cut = True  # an area condition that is not an exact set of areas: not confirmed
-        elif isinstance(x, tuple):
-            limits[x[0]] = limits[x[0]] & x[1] if x[0] in limits else set(x[1])
-    if "area_id" in limits and limits.get("area_type") == {"precinct"}:
-        limits["precinct"] = {int(v) for v in limits["area_id"] if v.isdigit()}
-    limits.pop("area_id", None)
-    limits.pop("area_type", None)
-    return limits, cut
+def _looked_up(inner, kind: str | None) -> tuple[str, set] | None:
+    """`precinct IN (SELECT precinct_id FROM precinct_names WHERE borough = 'Brooklyn')`: one plain
+    SELECT of that column from a table of names, with exactly one condition."""
+    sel = inner.this if isinstance(inner, exp.Subquery) else inner
+    if not isinstance(sel, exp.Select) or len(sel.expressions) != 1 or not kind or \
+            _column(sel.expressions[0].unalias()) != kind or len(_from_items(sel)) != 1:
+        return None
+    table, conds = _from_items(sel)[0], _conjuncts(sel.args.get("where"))
+    if not isinstance(table, exp.Table) or table.name.lower() not in _LOOKUPS or len(conds) != 1:
+        return None
+    got = _limit(conds[0])
+    # A precinct or neighborhood lies in one borough; a council district may cross into another.
+    return got if isinstance(got, tuple) and (got[0] == kind or (
+        got[0] == "borough" and kind in _NESTED)) else None
+
+
+_NESTED = ("precinct", "neighborhood")
+_NO_AREA = {"", "(null)", "null", "unknown", "n/a", "none"}
+
+
+def _only_cleans(node) -> bool:
+    """`borough <> '(null)'`, `precinct > 0`: leaves out records with no known area, no real one."""
+    if isinstance(node, exp.Not):
+        node = node.this
+        if not isinstance(node, exp.In | exp.EQ | exp.Paren):
+            return False
+        node = node.this if isinstance(node, exp.Paren) else node
+        values = [e for e in node.expressions] if isinstance(node, exp.In) else [node.expression]
+        return bool(values) and all(isinstance(v, exp.Literal) and v.is_string
+                                    and v.this.strip().lower() in _NO_AREA for v in values)
+    if not isinstance(node, exp.NEQ | exp.GT | exp.GTE) or not isinstance(node.expression, exp.Literal):
+        return False
+    v = node.expression
+    if v.is_string:
+        return isinstance(node, exp.NEQ) and v.this.strip().lower() in _NO_AREA
+    return v.this == ("1" if isinstance(node, exp.GTE) else "0")
 
 
 def _from_items(select: exp.Select) -> list:
@@ -891,99 +948,421 @@ def _from_items(select: exp.Select) -> list:
     return out + [j.this for j in select.args.get("joins") or []]
 
 
+def _alias(item) -> str:
+    return (item.alias_or_name or "").lower()
+
+
+def _owners(node) -> set[str]:
+    """The table names an area condition is written on ("" when it names none)."""
+    return {c.table.lower() for c in node.find_all(exp.Column) if _column(c)
+            and c.find_ancestor(exp.Select) is node.find_ancestor(exp.Select)}
+
+
+def _own(select: exp.Select, target) -> tuple[dict, bool, bool]:
+    """(limits, cut, cleaned) that this SELECT puts on the rows of one of its FROM items. A filter
+    on another item counts only when the two are joined on the area itself."""
+    items = _from_items(select)
+    joins = select.args.get("joins") or []
+    keeps_all = any((j.side or "").upper() in ("RIGHT", "FULL") for j in joins)
+    conds = _conjuncts(select.args.get("where"))
+    ties = list(conds)
+    for j in joins:
+        on = _conjuncts(j.args.get("on"))
+        ties += on
+        if not (j.side or "").upper() and not keeps_all:  # an inner join filters like WHERE
+            conds += on
+    by_name = {_alias(i): i for i in items}
+    links: list[tuple[int, int, str]] = []
+    for c in ties:
+        if not isinstance(c, exp.EQ) or not _column(c.this) or _column(c.this) != _column(c.expression):
+            continue
+        a, b = (next(iter(_owners(x)), "") for x in (c.this, c.expression))
+        if a and b and a in by_name and b in by_name:
+            links.append((id(by_name[a]), id(by_name[b]), _column(c.this)))
+        elif len(items) == 2 and a != b or len(items) == 2 and not a:
+            links.append((id(items[0]), id(items[1]), _column(c.this)))
+    for j in joins:
+        for u in j.args.get("using") or []:
+            if len(items) == 2 and _COLUMNS.get(u.name.lower()):
+                links.append((id(items[0]), id(items[1]), _COLUMNS[u.name.lower()]))
+
+    def joined(kind: str) -> set[int]:
+        got, more = {id(target)}, True
+        while more:
+            more = False
+            for a, b, k in links:
+                if k == kind and (a in got) != (b in got):
+                    got |= {a, b}
+                    more = True
+        return got
+
+    def reaches(owner, kind: str) -> bool:
+        if owner is target or id(owner) in joined(kind):
+            return True
+        # A table of names decides every area of the rows it is joined to by precinct or NTA.
+        return isinstance(owner, exp.Table) and owner.name.lower() in _LOOKUPS and \
+            kind != "premises" and any(id(owner) in joined(k) for k in _NESTED)
+
+    limits: dict[str, set] = {}
+    cut = cleaned = False
+    for c in conds:
+        x = _limit(c)
+        if x is None or x == "cut":
+            if _only_cleans(c):
+                cleaned = True
+            elif x == "cut" or (c.find(exp.Literal) and any(_column(n) for n in c.find_all(exp.Column))):
+                cut = True  # an exclusion, or an area condition that is not an exact set of areas
+            continue
+        names = _owners(c)
+        if len(names) != 1:
+            cut = True
+            continue
+        name = names.pop()
+        if name:
+            owners = [by_name[name]] if name in by_name else []
+        else:  # not said whose column it is: it must reach the rows whichever item has it
+            owners = [i for i in items if x[0] != "premises" or not (
+                isinstance(i, exp.Table) and i.name.lower() in _LOOKUPS)]
+        if owners and all(reaches(o, x[0]) for o in owners):
+            limits[x[0]] = limits[x[0]] & x[1] if x[0] in limits else set(x[1])
+    if "area_id" in limits and limits.get("area_type") == {"precinct"}:
+        limits["precinct"] = {int(v) for v in limits["area_id"] if v.isdigit()}
+    limits.pop("area_id", None)
+    limits.pop("area_type", None)
+    return limits, cut, cleaned
+
+
+_RANKS = (exp.RowNumber, exp.Rank, exp.DenseRank, exp.PercentRank, exp.Ntile, exp.Lag, exp.Lead)
+
+
+def _returns(select: exp.Select, kind: str) -> bool:
+    """A later filter on this area reaches the rows read here: the SELECT returns the column itself
+    (not a constant or a maximum called "precinct"), in the same place in every UNION branch."""
+    def place(sel) -> int | None:
+        for i, e in enumerate(sel.expressions):
+            if e.is_star:
+                return -1
+            if _COLUMNS.get(norm(e.alias_or_name).replace(" ", "_")) == kind:
+                return i if _column(e.unalias()) == kind else None
+        return None
+    for w in select.find_all(exp.Window):
+        if w.find_ancestor(exp.Select) is select and not isinstance(w.this, _RANKS) and \
+                not any(_column(x) == kind for x in w.args.get("partition_by") or []):
+            return False  # count(*) OVER () has already added up every area
+    first, node = select, select.parent
+    while isinstance(node, exp.SetOperation | exp.Subquery):
+        if isinstance(node, exp.SetOperation):
+            first = node.find(exp.Select)
+        node = node.parent
+    here = place(select)
+    return here is not None and here == place(first)
+
+
 def executed_sql(sql: str | None, params: dict | None = None) -> Executed:
     """What a SQL query covers. A filter counts only when it applies to every row a scan reads:
-    a CASE, a FILTER clause or one side of an OR does not limit the scan."""
+    a CASE, a FILTER clause, one side of an OR or an unrelated joined table does not limit it."""
     try:
-        tree = sqlglot.parse_one(_bound(sql or "", params), read="postgres")
+        trees = [t for t in sqlglot.parse(_bound(sql or "", params), read="postgres") if t is not None]
     except (sqlglot.errors.SqlglotError, TypeError, ValueError):
         return Executed(readable=False)
-    if tree is None:
+    if len(trees) != 1:
         return Executed(readable=False)
-    ctes = {c.alias_or_name.lower(): c for c in tree.find_all(exp.CTE)}
-    readers: dict[str, list[exp.Select]] = {}
-    for sel in tree.find_all(exp.Select):
+    tree = trees[0]
+    ctes: dict[str, exp.CTE] = {}
+    for c in tree.find_all(exp.CTE):
+        name = c.alias_or_name.lower()
+        if name in ctes or any(t.name.lower() == name for t in c.this.find_all(exp.Table)):
+            return Executed(readable=False)  # one name for two things, or a recursive query
+        ctes[name] = c
+    selects = list(tree.find_all(exp.Select))
+    readers: dict[str, list] = {}
+    read: set[int] = set()
+    for sel in selects:
         for item in _from_items(sel):
+            read.add(id(item))
             if isinstance(item, exp.Table) and item.name.lower() in ctes:
-                readers.setdefault(item.name.lower(), []).append(sel)
+                readers.setdefault(item.name.lower(), []).append((sel, item))
+    if any(id(t) not in read for t in tree.find_all(exp.Table)):
+        return Executed(readable=False)  # a table read in a way the rules below do not follow
 
-    def outer(select, seen: frozenset) -> tuple[dict, bool]:
-        """This SELECT's filters plus those of every SELECT that reads its result."""
-        limits, cut = _own(select)
-        if id(select) in seen:
-            return limits, cut
-        seen = seen | {id(select)}
-        above: list[exp.Select] = []
-        node = select.parent
+    def outer(select, target) -> tuple[dict, bool, bool]:
+        """This SELECT's filters on the item plus those of every SELECT that reads its result."""
+        limits, cut, cleaned = _own(select, target)
+        above: list = []
+        node, inside = select.parent, None
         while node is not None:
             if isinstance(node, exp.CTE):
                 above = readers.get(node.alias_or_name.lower(), [])
                 break
             if isinstance(node, exp.Select):
-                above = [node] if any(x is y for y in _from_items(node) for x in
-                                      (y, *([y.this] if isinstance(y, exp.Subquery) else []))
-                                      if x is select or (isinstance(x, exp.Subquery) and
-                                                         select in list(x.find_all(exp.Select)))) else []
+                above = [(node, i) for i in _from_items(node) if i is inside]
                 break
+            if isinstance(node, exp.Subquery):
+                inside = node
             node = node.parent
-        out = {norm(e.alias_or_name).replace(" ", "_") for e in select.expressions}
-        got = [outer(a, seen) for a in above]
+        got = [outer(s, i) for s, i in above]
         if got:
             for kind in set.intersection(*[set(g[0]) for g in got]):
-                # Only a filter on a column this SELECT returns reaches its rows.
-                if kind in limits or not any(_COLUMNS.get(c) == kind for c in out):
-                    continue
-                limits[kind] = set.union(*[g[0][kind] for g in got])
-            cut = cut or any(g[1] for g in got)
-        return limits, cut
+                if kind not in limits and _returns(select, kind):
+                    limits[kind] = set.union(*[g[0][kind] for g in got])
+            cut, cleaned = cut or any(g[1] for g in got), cleaned or any(g[2] for g in got)
+        return limits, cut, cleaned
 
-    result = Executed()
-    for sel in tree.find_all(exp.Select):
-        for item in _from_items(sel):
-            if not isinstance(item, exp.Table):
-                continue
-            table = item.name.lower()
-            if table in ctes or table in _LOOKUPS:
-                continue
-            limits, cut = outer(sel, frozenset())
-            shown = {_COLUMNS.get(c.name.lower()) for e in sel.expressions
-                     if not e.find(exp.AggFunc) for c in e.find_all(exp.Column)}
-            result.scans.append(Scan(table, {k: frozenset(v) for k, v in limits.items()}, cut,
-                                     bool(shown & {"precinct", "borough", "neighborhood",
-                                                   "council_district"})))
-    return result
+    def scans(names: bool) -> list[Scan]:
+        out = []
+        for sel in selects:
+            for item in _from_items(sel):
+                table = item.name.lower() if isinstance(item, exp.Table) else ""
+                if not table or table in ctes or (table in _LOOKUPS) != names:
+                    continue
+                limits, cut, cleaned = outer(sel, item)
+                shown = {_COLUMNS.get(c.name.lower()) for e in sel.expressions
+                         if not e.find(exp.AggFunc) for c in e.find_all(exp.Column)}
+                out.append(Scan(table, {k: frozenset(v) for k, v in limits.items()}, cut, cleaned,
+                                bool(shown & {"precinct", "borough", "neighborhood", "council_district"})))
+        return out
+
+    # The tables of names and population count only when nothing else is read ("the population of
+    # the 14th Precinct").
+    return Executed(scans(False) or scans(True))
 
 
 _CYPHER_LABEL = {"precinct": "Precinct", "council_district": "CouncilDistrict",
                  "neighborhood": "Neighborhood", "borough": "Borough"}
 
 
-def cypher_names(query: str | None, key: Key) -> bool:
-    """The graph query is anchored on this area: a pattern property or a WHERE condition holds
-    its id or name (never a value that is only returned as a label)."""
-    q = re.sub(r"/\*.*?\*/|//[^\n]*", " ", query or "", flags=re.DOTALL)
-    q = re.split(r"\bRETURN\b(?![\s\S]*\bRETURN\b)", q, flags=re.IGNORECASE)[0]
-    kind, v = key
-    if not re.search(rf":\s*(?:\w+\|)*{_CYPHER_LABEL[kind]}\b", q):
-        return False
+_CY_CLAUSE = re.compile(r"\b(OPTIONAL\s+MATCH|MATCH|WHERE|WITH|RETURN|UNWIND|ORDER\s+BY|SKIP|LIMIT|INNER\s+BLOCK)\b",
+                        re.IGNORECASE)
+_CY_NODE = re.compile(r"\(\s*(\w*)\s*(?::\s*([\w|\s:]+?))?\s*(\{[^{}]*\})?\s*\)")
+_CY_PAIR = re.compile(r"(\w+)\s*:\s*('[^']*'|[^,{}]+)")
+_CY_OF_CRIME = re.compile(r"\b(?:IN_PRECINCT|IN_NEIGHBORHOOD|IN_COUNCIL_DISTRICT|OF_TYPE|ON_DATE)\b")
+
+
+def _split(text: str, sep: str) -> list[str]:
+    """Split at the top level only (not inside brackets). `sep`: "," or "AND"."""
+    out, depth, start, i = [], 0, 0, 0
+    while i < len(text):
+        ch = text[i]
+        depth += (ch in "([{") - (ch in ")]}")
+        if depth == 0 and (ch == sep or (sep == "AND" and re.match(r"\bAND\b", text[i:], re.IGNORECASE)
+                                         and not text[i - 1:i].isalnum())):
+            out.append(text[start:i])
+            i = start = i + len(sep)
+            continue
+        i += 1
+    return [*out, text[start:]]
+
+
+def _cypher_key(kind: str, prop: str, value: str) -> Key | None:
+    """An area literal in a graph query -> its key; None when it is not one exact area."""
+    value = value.strip()
+    text = value[1:-1] if value[:1] == "'" else ""
+    if prop == "borough" or (kind == "borough" and prop == "name"):
+        return ("borough", text) if text in BOROUGHS else None
     if kind in ("precinct", "council_district"):
-        ids = [str(int(v)), f"'{int(v)}'"]
-        names = [f"{_ordinal(int(v))} Precinct", f"Council District {int(v)}"]
-        names += [f"{k.title()} Precinct" for k, n in NAMED_PRECINCTS.items() if n == int(v)]
-        prop = "id"
-    else:
-        ids = [f"'{v}'", f'"{v}"'] if kind == "neighborhood" else []
-        names = [hoods().get(str(v), str(v)) if kind == "neighborhood" else str(v)]
-        prop = "id"
-    quoted = [x for n in names for x in (f"'{n}'", f'"{n}"', "'" + n.replace("'", "\\'") + "'")]
-    for p, vals in ((prop, ids), ("name", quoted)):
-        for val in vals:
-            x = re.escape(val)
-            if re.search(rf"\{{[^}}]*\b{p}\s*:\s*{x}(?![\w'])", q) or \
-                    re.search(rf"\.{p}\s*=\s*{x}(?![\w'])", q) or \
-                    re.search(rf"\.{p}\s+IN\s*\[[^\]]*(?<![\w']){x}(?![\w'])", q, re.IGNORECASE):
-                return True
-    return False
+        if prop == "id":
+            return (kind, int(value)) if value.isdigit() else None
+        keys = {k for m in _raw_mentions(text if kind != "precinct" or "recinct" in text else
+                                         f"{text} Precinct") for k in m.keys if k[0] == kind}
+        return keys.pop() if len(keys) == 1 else None
+    if prop == "id":
+        return (kind, text) if text in hoods() else None
+    codes = [c for c, n in hoods().items() if n == text]
+    return (kind, codes[0]) if len(codes) == 1 else None
+
+
+@dataclass
+class Graph:
+    """What a graph query covers. `loose`: some crimes it reads are tied to no named area."""
+
+    areas: set[Key] = field(default_factory=set)
+    readable: bool = True
+    loose: bool = False
+    subway: bool = False  # every crime it reads is in the subway
+    premises: bool = False
+    crimes: int = 0
+    unnamed: int = 0
+
+
+def executed_cypher(query: str | None) -> Graph:
+    """Follows each crime in a graph query to the area it is anchored on, clause by clause. Shapes
+    these rules do not follow (subqueries, OR or NOT on an area) are not confirmed."""
+    kept: list[str] = []
+
+    def hide(m: re.Match) -> str:  # names hold brackets and keywords
+        kept.append(re.sub(r"\\(.)", r"\1", m.group(0)[1:-1]))
+        return f"'{len(kept) - 1}#'"
+
+    def show(text: str) -> str:
+        return re.sub(r"'(\d+)#'", lambda m: "'" + kept[int(m.group(1))] + "'", text)
+
+    q = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"", hide, query or "")
+    q = re.sub(r"/\*.*?\*/|//[^\n]*", " ", q, flags=re.DOTALL).replace("`", "")
+    blocks: list[tuple[list[str], str]] = []
+    while m := re.search(r"\bCALL\s*\(([\w\s,]*)\)\s*\{", q, re.IGNORECASE):
+        # A block run once for each row outside it, with the variables it is given.
+        depth, end = 1, m.end()
+        while end < len(q) and depth:
+            depth += (q[end] == "{") - (q[end] == "}")
+            end += 1
+        blocks.append(([v.strip() for v in m[1].split(",") if v.strip()], q[m.end():end - 1]))
+        q = f"{q[:m.start()]} INNER BLOCK {len(blocks) - 1} {q[end:]}"
+        if depth:
+            return Graph(readable=False)
+    if not q.strip() or any(re.search(r"\bCALL\b|\b(?:EXISTS|COUNT|COLLECT)\s*\{|\$\w", t, re.IGNORECASE)
+                            for t in (q, *(b for _, b in blocks))):
+        return Graph(readable=False)
+    total = Graph(subway=True)
+    try:
+        for branch in _UNION.split(q):
+            _follow(branch, {}, set(), total, blocks, show)
+    except _Unclear:
+        return Graph(readable=False)
+    total.subway = total.subway and total.crimes > 0
+    return total
+
+
+_UNION = re.compile(r"\bUNION(?:\s+ALL)?\b", re.IGNORECASE)
+_NEXT_TO = re.compile(r"\s*\(?\s*(?:(\w+)\s*=\s*(\w+)|\((\w+)\)\s*-\[:ADJACENT_TO[^\]]*\]\s*-\s*\((\w+)\))\s*\)?\s*")
+
+
+class _Unclear(Exception):
+    """A shape these rules do not follow."""
+
+
+def _beside(cond: str, tied: set[str]) -> str | None:
+    """`a = home OR (a)-[:ADJACENT_TO]-(home)`: the variable held to a named area or its neighbours."""
+    found = set()
+    for part in re.split(r"\bOR\b", cond, flags=re.IGNORECASE):
+        m = _NEXT_TO.fullmatch(part)
+        pair = {x for x in m.groups() if x} if m else set()
+        if len(pair) != 2 or len(pair - tied) != 1:
+            return None
+        found |= pair - tied
+    return found.pop() if len(found) == 1 else None
+
+
+def _follow(branch: str, kinds: dict[str, str], tied: set[str], total: Graph, blocks: list, show) -> None:
+    """One UNION branch, or one block with the variables it is given."""
+    label_kind = {v: k for k, v in _CYPHER_LABEL.items()}
+    kinds, tied = dict(kinds), set(tied)  # variable -> "crime" or an area kind; held to an area
+    below: set[str] = set()  # crimes limited to the subway
+    parts = _CY_CLAUSE.split(branch)
+    clauses = [(re.sub(r"\s+", " ", parts[i]).upper(), parts[i + 1]) for i in range(1, len(parts), 2)]
+    crimes: list[str] = []
+
+    def settle(done: list[str]) -> None:
+        total.crimes += len(done)
+        total.loose = total.loose or any(c not in tied for c in done)
+        total.subway = total.subway and all(c in below for c in done)
+
+    for i, (word, body) in enumerate(clauses):
+        follows = clauses[i - 1][0] if i else ""
+        if word == "INNER BLOCK":
+            given, inner = blocks[int(body.split()[0])]
+            for sub in _UNION.split(inner):
+                _follow(sub, {v: kinds.get(v, "other") for v in given}, tied & set(given),
+                        total, blocks, show)
+            continue
+        if word == "WITH":
+            if "*" not in re.sub(r"\(\s*\*\s*\)", "", body):
+                plain = {x.strip() for x in _split(body, ",")}
+                settle([c for c in crimes if c not in plain])
+                crimes = [c for c in crimes if c in plain]
+                tied, below = tied & plain, below & plain
+                kinds = {k: v for k, v in kinds.items() if k in plain}
+            continue
+        if word == "WHERE" and "MATCH" not in follows:
+            if any(kinds.get(v) in _CYPHER_LABEL and p in ("id", "name", "borough")
+                   for v, p in re.findall(r"\b(\w+)\.(\w+)", body)) and re.search(r"'|\d", body):
+                raise _Unclear
+            continue
+        if "MATCH" not in word:
+            continue
+        optional = word.startswith("OPTIONAL")
+        groups: list[set[str]] = []
+        anchors: set[str] = set()
+        fresh: set[str] = set()
+        for path in _split(body, ","):
+            here: set[str] = set()
+            for m in _CY_NODE.finditer(path):
+                var, labels, props = m[1], (m[2] or "").strip(), m[3] or ""
+                if not var:
+                    total.unnamed += 1
+                    var = f"#{total.unnamed}"
+                if var not in kinds:
+                    fresh.add(var)
+                if labels:
+                    names = [x.strip() for x in re.split(r"[|:]", labels) if x.strip()]
+                    kind = "crime" if "Crime" in names else label_kind.get(names[0], "other") \
+                        if len(names) == 1 else "other"
+                else:
+                    kind = kinds.get(var) or ("crime" if _CY_OF_CRIME.search(path) else "other")
+                kinds[var] = kind
+                if kind == "crime" and var in fresh:
+                    crimes.append(var)
+                here.add(var)
+                for prop, value in _CY_PAIR.findall(props[1:-1]):
+                    if kind in _CYPHER_LABEL and prop in ("id", "name", "borough"):
+                        key = _cypher_key(kind, prop, show(value))
+                        if key is None:
+                            raise _Unclear
+                        total.areas.add(key)
+                        anchors.add(var)
+                    elif prop == "premises":
+                        total.premises = True
+                        if "SUBWAY" in show(value).upper():
+                            below.add(var)
+            groups.append(here)
+        if i + 1 < len(clauses) and clauses[i + 1][0] == "WHERE":
+            for cond in _split(clauses[i + 1][1], "AND"):
+                used = re.findall(r"\b(\w+)\.(\w+)", cond)
+                area = [(v, p) for v, p in used if kinds.get(v) in _CYPHER_LABEL
+                        and p in ("id", "name", "borough")]
+                place = [v for v, p in used if p == "premises"]
+                literal = bool(re.search(r"'|(?<![\w.])\d", cond))
+                if area and literal:
+                    m = re.fullmatch(r"\s*(\w+)\.(\w+)\s*(?:=\s*('[^']*'|\d+)|IN\s*\[([^\]]*)\])\s*",
+                                     cond, re.IGNORECASE)
+                    keys = [_cypher_key(kinds[m[1]], m[2], show(x)) for x in
+                            ([m[3]] if m[3] else m[4].split(","))] if m else [None]
+                    if None in keys:
+                        raise _Unclear
+                    total.areas |= set(keys)
+                    anchors.add(m[1])
+                elif not optional and (held := _beside(cond, tied | anchors)):
+                    anchors.add(held)
+                elif place:
+                    total.premises = True
+                    if re.fullmatch(r"\s*\w+\.premises\s*(?:=|CONTAINS)\s*'[^']*'\s*", cond,
+                                    re.IGNORECASE) and "SUBWAY" in show(cond).upper():
+                        below.add(place[0])
+        merged: list[set[str]] = []
+        for g in groups:  # paths of one clause that share a variable are one pattern
+            for other in [x for x in merged if x & g]:
+                merged.remove(other)
+                g |= other
+            merged.append(g)
+        for g in merged:
+            if g & (tied | anchors):
+                # An OPTIONAL MATCH never limits what was read before it.
+                tied |= g & fresh if optional else g
+    settle(crimes)
+
+
+def cypher_problems(query: str | None, wanted: set[Key], subway: bool) -> list[str]:
+    g = executed_cypher(query)
+    if not g.readable:
+        return [label(k) for k in sorted(wanted, key=str)] or \
+            (["the subway"] if subway else ["the whole city"])
+    out = [label(k) for k in sorted(wanted, key=str) if k not in g.areas or g.loose]
+    if any(k not in wanted and not any(contains(k, w) for w in wanted) for k in g.areas):
+        out += [label(k) for k in sorted(wanted, key=str)] or ["the whole city"]
+    if subway and not g.subway:
+        out.append("the subway")
+    if g.premises and not subway:
+        out.append("all locations")
+    return list(dict.fromkeys(out))
 
 
 # ── before the answer: question against query ────────────────────────────────────────────
@@ -1019,7 +1398,8 @@ def sql_problems(executed: Executed, wanted: set[Key], subway: bool) -> list[str
     """Scopes that were asked for and that the query does not cover, or covers too narrowly.
     Labels only (area names and "the subway"), so they are safe to show and to log."""
     if not executed.readable or not executed.scans:
-        return [label(k) for k in sorted(wanted, key=str)] or (["the subway"] if subway else [])
+        return [label(k) for k in sorted(wanted, key=str)] or (
+            ["the subway"] if subway else ["the whole city"])
     out: list[str] = []
     seen: set[Key] = set()
     for s in executed.scans:
@@ -1031,7 +1411,7 @@ def sql_problems(executed: Executed, wanted: set[Key], subway: bool) -> list[str
             out.append("the whole area you asked about")
         got = s.area_keys()
         if not wanted:
-            if got:
+            if got or (s.cleaned and not s.grouped):
                 out.append("the whole city")
             continue
         match = {k for k in wanted if k in got}
@@ -1040,7 +1420,8 @@ def sql_problems(executed: Executed, wanted: set[Key], subway: bool) -> list[str
         # Another limit is fine only when it contains the area ("precinct 75 AND Brooklyn").
         if not match or any(k[0] in kinds or not any(contains(k, m) for m in match) for k in extra):
             out += [label(k) for k in sorted(wanted, key=str)]
-        seen |= match
+        # Filtered to the 14th Precinct AND Manhattan, a scan covers the precinct, not Manhattan.
+        seen |= {k for k in match if not any(contains(k, m) for m in match)}
     out += [label(k) for k in sorted(wanted - seen, key=str)]
     return list(dict.fromkeys(out))
 
@@ -1050,10 +1431,7 @@ def query_problems(places: list[dict], subway: bool, language: str | None, query
                    caveats: list[str] | None = None) -> list[str]:
     wanted = {k for p in places if (k := key_of(p))}
     if language == "cypher":
-        out = [label(k) for k in sorted(wanted, key=str) if not cypher_names(query, k)]
-        if subway and not re.search(r"premises\s*(?::|=|CONTAINS)\s*['\"][^'\"]*SUBWAY", query or "", re.IGNORECASE):
-            out.append("the subway")
-        return out
+        return cypher_problems(query, wanted, subway)
     if language == "forecast":
         shown = {str(r.get("area")) for r in rows or []}
         names = {str(p["primary"]["name"]) for p in places if p.get("primary")} or {"New York City"}
@@ -1119,7 +1497,14 @@ def covered(ev) -> Executed | None:
         limits: dict[str, set] = {}
         for k, v in keys:
             limits.setdefault(k, set()).add(v)
-        return Executed([Scan("predictions", {k: frozenset(v) for k, v in limits.items()}, False, True)])
+        return Executed([Scan("predictions", {k: frozenset(v) for k, v in limits.items()}, grouped=True)])
+    if ev.query_language == "cypher":
+        g = executed_cypher(ev.query)
+        limits = {} if g.loose or not g.readable else \
+            {kind: frozenset(v for k, v in g.areas if k == kind) for kind, _ in g.areas}
+        if g.subway:
+            limits["premises"] = frozenset({SUBWAY})
+        return Executed([Scan("graph", limits, grouped=True)])
     return None
 
 

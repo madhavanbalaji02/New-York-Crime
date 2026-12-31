@@ -430,6 +430,34 @@ def test_the_trains_are_a_location_limit():
     assert not scope.find("Which precinct trains officers?").transit
 
 
+def _plan(message, **plan):
+    return scope.reconcile({"intent": "data", "places": [], "standalone_question": message} | plan, message)
+
+
+@pytest.mark.parametrize("message", [
+    "Which borough had fewer murders than Queens in 2024?", "Is Queens the borough with the most crime in 2024?"])
+@pytest.mark.parametrize("places", [[], ["Queens"]])
+def test_an_area_measured_against_all_others_is_not_a_limit(message, places):
+    plan, ask = _plan(message, places=places, top_n=1)
+    assert ask is None and plan["places"] == [] and plan["dimensions"] == ["borough"] and plan["top_n"] is None
+
+
+@pytest.mark.parametrize("message,places", [
+    ("Which precinct in Queens had the most robberies?", ["Queens"]),
+    ("Did Queens have more robberies than Brooklyn in 2024?", ["Queens", "Brooklyn"]),
+    ("Is Queens getting worse?", ["Queens"]), ("murders in the 14 and 75 precincts", ["14th Precinct", "75th Precinct"]),
+    ("Did Jamaica have more burglaries than Flushing in 2024?", ["Jamaica", "Flushing"])])
+def test_a_named_area_stays_a_limit(message, places):
+    plan, ask = _plan(message)
+    assert ask is None and plan["places"] == places
+
+
+def test_near_an_area_is_not_the_area():
+    _, ask = _plan("Robberies near the 14th Precinct in 2024")
+    assert "near" in ask
+    assert _plan("Which precincts near the 75th Precinct saw robbery rise?", requires_graph_relationships=True)[1] is None
+
+
 GRAPH = "MATCH (c:Crime)-[:IN_PRECINCT]->(p:Precinct {id: 14}) RETURN count(c) AS n"
 
 
@@ -441,7 +469,7 @@ GRAPH = "MATCH (c:Crime)-[:IN_PRECINCT]->(p:Precinct {id: 14}) RETURN count(c) A
     ("MATCH (c:Crime)-[:IN_PRECINCT]->(p:Precinct) RETURN '14th Precinct' AS name, count(c)", False),
     ("MATCH (c:Crime)-[:IN_PRECINCT]->(p:Precinct) // {id: 14}\nRETURN count(c)", False)])
 def test_a_graph_query_must_be_anchored_on_the_area(query, ok):
-    assert scope.cypher_names(query, ("precinct", 14)) is ok
+    assert (scope.cypher_problems(query, {("precinct", 14)}, False) == []) is ok
 
 
 # ── cached answers ──
