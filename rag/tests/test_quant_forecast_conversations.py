@@ -166,6 +166,7 @@ def derived(chat) -> dict:
 # ── 1-7: the forecast and arithmetic on it ──
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_01_seven_day_forecast(chat, monkeypatch):
     # The answer model's packet: the written-answer path (the code-built answer keeps the full
     # precision out too: tests/test_explicit_forecast.py).
@@ -299,6 +300,7 @@ STAGES = ["planner", "planner_schema", "forecast_query", "writer", "validation",
 
 
 @pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.usefixtures("model_writes")
 async def test_08_failed_compound_then_simple_forecast_in_the_same_thread(monkeypatch, chat,
                                                                            stage):
     """Reproduces tests 1-3: a failed compound turn left its slots, plan and places in the
@@ -322,6 +324,7 @@ async def test_08_failed_compound_then_simple_forecast_in_the_same_thread(monkey
 
 
 @pytest.mark.parametrize("stage", ["forecast_query", "writer", "validation", "rate_limit"])
+@pytest.mark.usefixtures("model_writes")
 async def test_08b_short_reply_after_a_failed_turn_is_read_like_a_new_conversation(
         monkeypatch, chat, stage):
     """On main a failed compound turn's complete slots were read by the next short reply
@@ -344,6 +347,7 @@ async def _prior_success(chat):
 
 @pytest.mark.parametrize("stage", ["planner", "forecast_query", "validation", "rate_limit",
                                    "writer", "unexpected"])
+@pytest.mark.usefixtures("model_writes")
 async def test_09_to_13_failure_preserves_the_prior_successful_plan(monkeypatch, chat, stage):
     prior = await _prior_success(chat)
     restore = fail_at(monkeypatch, chat, stage)
@@ -369,6 +373,7 @@ async def test_11_contract_failure_commits_nothing(chat):
     assert "forecast_slots" not in out and "last" not in out
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_13_rate_limit_then_retry_has_no_stale_fields(monkeypatch, chat):
     restore = fail_at(monkeypatch, chat, "rate_limit")
     with pytest.raises(llm.RateLimited):

@@ -36,6 +36,15 @@ MULTI_DAY_TEXT = ("The ranges are for single days: the daily lower and upper bou
                   "added up to give a range for the whole period, and a statistically valid "
                   "multi-day range is not available.")
 NO_RANGE_TEXT = "These forecasts have no likely range."
+ES = {
+    "interval": "El rango probable de cada día va del percentil 10 al 90 del pronóstico de ese día (un rango del 80%).",
+    "multi": "Los rangos son de un solo día: los límites diarios no se pueden sumar para dar un rango de todo el período, y no hay un rango de varios días estadísticamente válido.",
+    "none": "Estos pronósticos no tienen rango probable.",
+    "meaning": "Son cifras esperadas de denuncias, no delitos observados. No son probabilidades de delito, estimaciones de riesgo personal ni calificaciones de seguridad.",
+    "user_explicit": "las fechas que pidió", "follow_up_preserved": "las fechas nombradas antes en esta conversación",
+    "deterministic_default": "por defecto: los próximos 7 días; no se nombró un período",
+    "days": ("lun", "mar", "mié", "jue", "vie", "sáb", "dom"),
+}
 MEANING_TEXT = ("These are expected counts of reported complaints, not observed crimes. They are "
                 "not crime probabilities, personal-risk estimates or safety ratings.")
 PERIOD_TEXT = {
@@ -64,7 +73,7 @@ def _num(v) -> str:
     return f"{float(v):.1f}"
 
 
-def compose(ev: evidence.Evidence, exact: list[dict], notes: list[str]) -> Built | None:
+def compose(ev: evidence.Evidence, exact: list[dict], notes: list[str], es: bool = False) -> Built | None:
     """The code-built answer for a forecast result, or None when the rows are not a forecast
     this module knows how to write (then the written-answer path is used)."""
     point = next((c for c in POINT_COLUMNS if c in ev.columns), None)
@@ -80,47 +89,57 @@ def compose(ev: evidence.Evidence, exact: list[dict], notes: list[str]) -> Built
     days = sorted({d for d in (_day(r.get("date")) for r in rows) if d})
     if not days:
         return None
+    def t(en: str, spanish: str) -> str:
+        return spanish if es else en
+
     what = (f"reported {types[0]} complaints" if len(types) == 1 else
             "reported complaints by crime type" if types else "all reported complaints")
-    where = "; ".join(areas) or "New York City"
-    when = f"{days[0]} to {days[-1]}" if len(days) > 1 else f"{days[0]}"
-    why = PERIOD_TEXT.get(ev.period_source or "")
-    lines = [f"Forecast of {what} for {where}, {when}" + (f" ({why})." if why else "."), ""]
-    lines.append("Daily point forecast" + (" and likely range (lower to upper bound):"
+    if es:
+        what = f"denuncias de {types[0]}" if len(types) == 1 else "denuncias por tipo de delito" if types else "todas las denuncias"
+    where = "; ".join(areas) or t("New York City", "la ciudad de Nueva York")
+    when = f"{days[0]}{t(' to ', ' a ')}{days[-1]}" if len(days) > 1 else f"{days[0]}"
+    why = (ES if es else PERIOD_TEXT).get(ev.period_source or "")
+    lines = [t(f"Forecast of {what} for {where}, {when}", f"Pronóstico de {what} para {where}, {when}") + (f" ({why})." if why else "."), ""]
+    lines.append(t("Daily point forecast", "Pronóstico diario") + ((t(" and likely range (lower to upper bound):", " y rango probable (límite inferior a superior):"))
                                            if bounds else ":"))
     claims: list[dict] = []
     multi = len(areas) > 1 or len(types) > 1
     for i, r in enumerate(listed):
         d = _day(r.get("date"))
-        label = f"{d.isoformat()} ({d.strftime('%a')})" if d else str(r.get("date"))
+        label = f"{d.isoformat()} ({ES['days'][d.weekday()] if es else d.strftime('%a')})" if d else str(r.get("date"))
         if multi:
-            label += " — " + ", ".join(str(r[c]) for c in ("area", "crime_type")
+            label += ", " + ", ".join(str(r[c]) for c in ("area", "crime_type")
                                        if r.get(c) and (c != "area" or len(areas) > 1)
                                        and (c != "crime_type" or len(types) > 1))
         cells = [c for c in (point, "low", "high") if c in ev.columns
                  and isinstance(r.get(c), int | float) and not isinstance(r.get(c), bool)]
         if point not in cells:
             return None  # a row without its point forecast: not written by code
-        text = f"- {label}: {_num(r[point])} expected"
+        text = f"- {label}: {_num(r[point])} {t('expected', 'esperadas')}"
         if bounds and "low" in cells and "high" in cells:
-            text += f" (likely range {_num(r['low'])} to {_num(r['high'])})"
+            text += t(f" (likely range {_num(r['low'])} to {_num(r['high'])})", f" (rango probable {_num(r['low'])} a {_num(r['high'])})")
         lines.append(text)
         claims += [evidence.cell_claim(ev, i, c) for c in cells]
     facts: dict = {"rows": len(rows), "listed": len(listed)}
     if len(rows) > len(listed):
-        lines.append(f"(The first {len(listed)} of {len(rows)} forecast rows; the table has "
-                     "all of them.)")
+        lines.append(t(f"(The first {len(listed)} of {len(rows)} forecast rows; the table has all of them.)",
+                       f"(Las primeras {len(listed)} de {len(rows)} filas; la tabla las tiene todas.)"))
     lines.append("")
     if bounds:
-        lines.append(INTERVAL_TEXT)
+        lines.append(t(INTERVAL_TEXT, ES["interval"]))
         if len(days) > 1:
-            lines.append(MULTI_DAY_TEXT)
+            lines.append(t(MULTI_DAY_TEXT, ES["multi"]))
     else:
-        lines.append(NO_RANGE_TEXT)
+        lines.append(t(NO_RANGE_TEXT, ES["none"]))
     cutoffs = [_day((exact[i] if i < len(exact) else {}).get("cutoff")) for i in range(len(rows))]
     known = sorted({c for c in cutoffs if c})
     missing = sum(1 for c in cutoffs if c is None)
-    if known:
+    if known and es:
+        gaps = sorted({(_day(r.get("date")) - x).days for r, x in zip(rows, cutoffs, strict=True) if x and _day(r.get("date"))})
+        lines.append("Datos de entrenamiento hasta: " + ", ".join(x.isoformat() for x in known) + "." + (f" No disponible para {missing} de las {len(rows)} filas." if missing else ""))
+        lines.append(f"Horizonte del pronóstico: {gaps[0]}" + (f" a {gaps[-1]}" if len(gaps) > 1 else "") + " días después de esa fecha.")
+        facts |= {"training_data_cutoff": [x.isoformat() for x in known], "horizon_days_after_cutoff": [gaps[0], gaps[-1]], "rows_without_cutoff": missing}
+    elif known:
         lines.append(("Training-data cutoff: " if len(known) == 1 else "Training-data cutoffs: ")
                      + ", ".join(c.isoformat() for c in known)
                      + " (the forecasts were made from data through "
@@ -137,20 +156,20 @@ def compose(ev: evidence.Evidence, exact: list[dict], notes: list[str]) -> Built
                   "horizon_days_after_cutoff": [horizons[0], horizons[-1]],
                   "rows_without_cutoff": missing}
     else:
-        lines.append("Training-data cutoff and forecast horizon: not available for these "
-                     "forecasts.")
-    lines.append(MEANING_TEXT)
-    lines += [f"Note: {n}" for n in notes]
+        lines.append(t("Training-data cutoff and forecast horizon: not available for these forecasts.",
+                       "Fecha límite de los datos y horizonte del pronóstico: no disponibles para estos pronósticos."))
+    lines.append(t(MEANING_TEXT, ES["meaning"]))
+    lines += [t("Note: ", "Nota (en inglés): ") + n for n in notes]
     chart = None
     if len(rows) > 1:
         chart = {"mark": "line", "x": "date", "y": point,
                  "color": ("crime_type" if len(types) > 1 else "area" if len(areas) > 1
                            else None),
-                 "title": "Expected daily reported complaints (point forecast)"}
+                 "title": t("Expected daily reported complaints (point forecast)", "Denuncias diarias esperadas (pronóstico)")}
     # The typed facts the text quotes, for its own check only (the written-answer path keeps
     # the packet as it was). The interval definition is a caveat: a percent figure may only
     # come from the question or the caveats.
     checked = dataclasses.replace(
         ev, extra={**ev.extra, "forecast_facts": facts},
-        caveats=[*ev.caveats, INTERVAL_TEXT] if bounds else list(ev.caveats))
+        caveats=[*ev.caveats, t(INTERVAL_TEXT, ES["interval"])] if bounds else list(ev.caveats))
     return Built("\n".join(lines), claims, chart, checked)

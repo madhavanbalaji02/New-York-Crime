@@ -15,8 +15,10 @@ from plans import BROOKLYN, CTX, GREENPOINT
 
 from nyc_crime_rag import agent, contract, resolve, semantic
 from nyc_crime_rag.compiler import (
+    CITY,
     COMPLAINTS,
     Compiled,
+    Unsupported,
     _Builder,
     _change,
     _output_columns,
@@ -189,7 +191,7 @@ def test_neighborhoods_within_a_borough_are_scoped_by_bound_borough():
     q = "Which neighborhoods in Brooklyn had the lowest crime rate, and the percent change from 2023 to 2024?"
     plan = normalized(q, standalone_question=q, places=["Brooklyn"])
     comp = compile_plan(plan, [BROOKLYN], CTX)
-    assert re.search(r"FROM neighborhood_names WHERE borough = %\(\w+\)s", comp.sql)
+    assert re.search(r"FROM neighborhood_names\) z WHERE z\.borough = %\(\w+\)s", comp.sql)
     assert _output_columns(comp.sql) == COMPARISON_COLUMNS
 
 
@@ -211,7 +213,7 @@ def test_share_change_declines_instead_of_answering_counts():
     plan = semantic.normalize(planner(standalone_question=q, metric="share", dimensions=[],
                                       top_n=None, crime_types=["Robbery"]), q)
     assert plan["metric"] == "share"
-    assert compile_plan(plan, [], CTX) is None  # the guarded fallback, not a count change
+    assert isinstance(compile_plan(plan, [], CTX), Unsupported)  # not a count change
 
 
 # ── 3. regression: the old shape can no longer be answered ─────────────────────────────
@@ -221,7 +223,7 @@ def test_old_compilation_returned_only_citywide_totals_and_is_now_rejected():
     # What the old rules produced: the rate overwritten by the count-change metric.
     old_plan = {**normalized(), "metric": "percent_change"}
     start, end = period(old_plan, CTX)
-    sql, sem = _change(COMPLAINTS, old_plan, _Builder(), start, end, None, CTX)
+    sql, sem = _change(COMPLAINTS, {**old_plan, "dimensions": []}, _Builder(), start, end, CITY, CTX)
     old_columns = _output_columns(sql)
     assert old_columns == ["earlier_period", "earlier_complaints", "later_period",
                            "later_complaints", "percent_change"]
@@ -232,7 +234,7 @@ def test_old_compilation_returned_only_citywide_totals_and_is_now_rejected():
     assert any("neighborhood" in p for p in problems)
     assert any("population" in p for p in problems)
     # ... and even the old plan shape no longer compiles to citywide totals.
-    assert compile_plan(old_plan, [], CTX) is None
+    assert "neighborhood" in _output_columns(compile_plan(old_plan, [], CTX).sql)
     # The new compilation has one row per neighborhood.
     assert "neighborhood" in _output_columns(compile_plan(normalized(), [], CTX).sql)
 
@@ -305,12 +307,13 @@ def test_contract_rejects_duplicate_names():
 def test_compiler_declines_when_the_result_would_lose_a_dimension(monkeypatch, caplog):
     from nyc_crime_rag import compiler
 
-    def citywide(src, plan, b, start, end, area, ctx):
+    def citywide(src, plan, b, start, end, area, ctx, listed=None):
+        b.use("by neighborhood", "sort", "top_n", "ranking_period", "min_population")  # it lies
         return _change(src, {**plan, "dimensions": []}, b, start, end, area, ctx)
 
     monkeypatch.setattr(compiler, "_rate_change", citywide)
     with caplog.at_level("DEBUG"):
-        assert compile_plan(normalized(), [], CTX) is None
+        assert isinstance(compile_plan(normalized(), [], CTX), Unsupported)
     logged = caplog.text
     assert "requested dimension 'neighborhood' is missing" in logged
     # Plan fields and column names only: never the question or any part of it.
@@ -321,7 +324,7 @@ def test_compiler_declines_when_the_result_would_lose_a_dimension(monkeypatch, c
 async def test_a_result_that_fails_the_contract_is_never_answered(monkeypatch, caplog):
     """Defence in depth: even if executed rows lost the plan's shape, no answer is written."""
     comp = compile_plan(normalized(), [], CTX)
-    monkeypatch.setattr(agent, "compile_plan", lambda *a: comp)
+    monkeypatch.setattr(agent, "compile_plan", lambda *a, **k: comp)
     monkeypatch.setattr(agent, "emit", lambda *a, **k: None)
     monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(pg_analytics_db="x"))
 

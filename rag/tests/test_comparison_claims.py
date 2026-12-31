@@ -44,7 +44,9 @@ def plan_for(time_start="2024-01-01", time_end="2024-12-31", **extra) -> dict:
         "intent": "data", "standalone_question": QUESTION, "places": [], "crime_types": [],
         "dimensions": ["neighborhood"], "top_n": 5, "metric": "rate_per_100k",
         "time_start": time_start, "time_end": time_end} | extra
-    return resolve.check_plan(semantic.normalize(raw, QUESTION), QUESTION, CTX).plan
+    # The dates in a question decide: other dates need a question that does not name 2023 and 2024.
+    question = QUESTION if time_start == "2024-01-01" else "Which five neighborhoods had the lowest crime rate?"
+    return resolve.check_plan(semantic.normalize(raw, question), question, CTX).plan
 
 
 def state_for(plan: dict | None = None, rows=SYNTHETIC_ROWS, earlier=Y23, later=Y24,

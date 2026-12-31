@@ -29,7 +29,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError
 
-from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, safety
+from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, safety, scope
 from nyc_crime_rag.concurrency import (
     Capacity,
     CapacityFull,
@@ -214,9 +214,12 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
     if not hit:
         return False
     events, turn, last = hit
+    if not scope.replayable(message, last):
+        log.warning("cached answer not replayed: its query does not cover this question")
+        return False
     turn = {**turn, "question": message, "standalone_question": message}
     # The conversation remembers the cached turn and its plan, so a follow-up has its context.
-    await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last,
+    await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last, "open": {},
                                                     "safety_pending": {}}, as_node="answer")
     for e in events:
         await channel.send(e)

@@ -1,9 +1,8 @@
 """Read-only access to Neo4j through the Neo4j Cypher MCP server.
 
-All Neo4j access from the chat service, LLM-written Cypher and our own fixed queries alike,
-goes through the MCP tool `read_neo4j_cypher`. The server is read-only (write tool hidden,
-READ routing patched, see docker/neo4j-mcp/Dockerfile), so the service holds no Neo4j
-credentials at all.
+All Neo4j access from the chat service goes through the MCP tool `read_neo4j_cypher`. The server
+is read-only (write tool hidden, READ routing patched, see docker/neo4j-mcp/Dockerfile), so the
+service holds no Neo4j credentials at all.
 """
 
 from __future__ import annotations

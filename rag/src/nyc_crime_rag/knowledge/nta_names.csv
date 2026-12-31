@@ -1,0 +1,263 @@
+code,name,borough,kind
+BK0101,Greenpoint,Brooklyn,residential
+BK0102,Williamsburg,Brooklyn,residential
+BK0103,South Williamsburg,Brooklyn,residential
+BK0104,East Williamsburg,Brooklyn,residential
+BK0201,Brooklyn Heights,Brooklyn,residential
+BK0202,Downtown Brooklyn-DUMBO-Boerum Hill,Brooklyn,residential
+BK0203,Fort Greene,Brooklyn,residential
+BK0204,Clinton Hill,Brooklyn,residential
+BK0261,Brooklyn Navy Yard,Brooklyn,cemetery
+BK0301,Bedford-Stuyvesant (West),Brooklyn,residential
+BK0302,Bedford-Stuyvesant (East),Brooklyn,residential
+BK0401,Bushwick (West),Brooklyn,residential
+BK0402,Bushwick (East),Brooklyn,residential
+BK0471,The Evergreens Cemetery,Brooklyn,airport
+BK0501,Cypress Hills,Brooklyn,residential
+BK0502,East New York (North),Brooklyn,residential
+BK0503,East New York-New Lots,Brooklyn,residential
+BK0504,Spring Creek-Starrett City,Brooklyn,residential
+BK0505,East New York-City Line,Brooklyn,residential
+BK0571,Highland Park-Cypress Hills Cemeteries (South),Brooklyn,airport
+BK0601,Carroll Gardens-Cobble Hill-Gowanus-Red Hook,Brooklyn,residential
+BK0602,Park Slope,Brooklyn,residential
+BK0701,Windsor Terrace-South Slope,Brooklyn,residential
+BK0702,Sunset Park (West),Brooklyn,residential
+BK0703,Sunset Park (Central),Brooklyn,residential
+BK0771,Green-Wood Cemetery,Brooklyn,airport
+BK0801,Prospect Heights,Brooklyn,residential
+BK0802,Crown Heights (North),Brooklyn,residential
+BK0891,Lincoln Terrace Park,Brooklyn,park
+BK0901,Crown Heights (South),Brooklyn,residential
+BK0902,Prospect Lefferts Gardens-Wingate,Brooklyn,residential
+BK1001,Bay Ridge,Brooklyn,residential
+BK1002,Dyker Heights,Brooklyn,residential
+BK1061,Fort Hamilton,Brooklyn,cemetery
+BK1091,Dyker Beach Park,Brooklyn,park
+BK1101,Bensonhurst,Brooklyn,residential
+BK1102,Bath Beach,Brooklyn,residential
+BK1103,Gravesend (West),Brooklyn,residential
+BK1201,Sunset Park (East)-Borough Park (West),Brooklyn,residential
+BK1202,Borough Park,Brooklyn,residential
+BK1203,Kensington,Brooklyn,residential
+BK1204,Mapleton-Midwood (West),Brooklyn,residential
+BK1301,Gravesend (South),Brooklyn,residential
+BK1302,Coney Island-Sea Gate,Brooklyn,residential
+BK1303,Brighton Beach,Brooklyn,residential
+BK1391,Calvert Vaux Park,Brooklyn,park
+BK1401,Flatbush,Brooklyn,residential
+BK1402,Flatbush (West)-Ditmas Park-Parkville,Brooklyn,residential
+BK1403,Midwood,Brooklyn,residential
+BK1501,Gravesend (East)-Homecrest,Brooklyn,residential
+BK1502,Madison,Brooklyn,residential
+BK1503,Sheepshead Bay-Manhattan Beach-Gerritsen Beach,Brooklyn,residential
+BK1601,Ocean Hill,Brooklyn,residential
+BK1602,Brownsville,Brooklyn,residential
+BK1701,East Flatbush-Erasmus,Brooklyn,residential
+BK1702,East Flatbush-Farragut,Brooklyn,residential
+BK1703,East Flatbush-Rugby,Brooklyn,residential
+BK1704,East Flatbush-Remsen Village,Brooklyn,residential
+BK1771,Holy Cross Cemetery,Brooklyn,airport
+BK1801,Flatlands,Brooklyn,residential
+BK1802,Marine Park-Mill Basin-Bergen Beach,Brooklyn,residential
+BK1803,Canarsie,Brooklyn,residential
+BK1891,Marine Park-Plumb Island,Brooklyn,park
+BK1892,McGuire Fields,Brooklyn,park
+BK1893,Canarsie Park & Pier,Brooklyn,park
+BK5591,Prospect Park,Brooklyn,park
+BK5691,Barren Island-Floyd Bennett Field,Brooklyn,park
+BK5692,Jamaica Bay (West),Brooklyn,park
+BK5693,Shirley Chisholm State Park,Brooklyn,park
+BX0101,Mott Haven-Port Morris,Bronx,residential
+BX0102,Melrose,Bronx,residential
+BX0201,Hunts Point,Bronx,residential
+BX0202,Longwood,Bronx,residential
+BX0291,North & South Brother Islands,Bronx,park
+BX0301,Morrisania,Bronx,residential
+BX0302,Claremont Village-Claremont (East),Bronx,residential
+BX0303,Crotona Park East,Bronx,residential
+BX0391,Crotona Park,Bronx,park
+BX0401,Concourse-Concourse Village,Bronx,residential
+BX0402,Highbridge,Bronx,residential
+BX0403,Mount Eden-Claremont (West),Bronx,residential
+BX0491,Yankee Stadium-Macombs Dam Park,Bronx,park
+BX0492,Claremont Park,Bronx,park
+BX0501,University Heights (South)-Morris Heights,Bronx,residential
+BX0502,Mount Hope,Bronx,residential
+BX0503,Fordham Heights,Bronx,residential
+BX0601,West Farms,Bronx,residential
+BX0602,Tremont,Bronx,residential
+BX0603,Belmont,Bronx,residential
+BX0701,University Heights (North)-Fordham,Bronx,residential
+BX0702,Bedford Park,Bronx,residential
+BX0703,Norwood,Bronx,residential
+BX0801,Kingsbridge Heights-Van Cortlandt Village,Bronx,residential
+BX0802,Kingsbridge-Marble Hill,Bronx,residential
+BX0803,Riverdale-Spuyten Duyvil,Bronx,residential
+BX0901,Soundview-Bruckner-Bronx River,Bronx,residential
+BX0902,Soundview-Clason Point,Bronx,residential
+BX0903,Castle Hill-Unionport,Bronx,residential
+BX0904,Parkchester,Bronx,residential
+BX0991,Soundview Park,Bronx,park
+BX1001,Westchester Square,Bronx,residential
+BX1002,Throgs Neck-Schuylerville,Bronx,residential
+BX1003,Pelham Bay-Country Club-City Island,Bronx,residential
+BX1004,Co-op City,Bronx,residential
+BX1071,Hart Island,Bronx,airport
+BX1091,Ferry Point Park-St. Raymond Cemetery,Bronx,park
+BX1101,Pelham Parkway-Van Nest,Bronx,residential
+BX1102,Morris Park,Bronx,residential
+BX1103,Pelham Gardens,Bronx,residential
+BX1104,Allerton,Bronx,residential
+BX1161,Hutchinson Metro Center,Bronx,cemetery
+BX1201,Williamsbridge-Olinville,Bronx,residential
+BX1202,Eastchester-Edenwald-Baychester,Bronx,residential
+BX1203,Wakefield-Woodlawn,Bronx,residential
+BX1271,Woodlawn Cemetery,Bronx,airport
+BX2691,Van Cortlandt Park,Bronx,park
+BX2791,Bronx Park,Bronx,park
+BX2891,Pelham Bay Park,Bronx,park
+MN0101,Financial District-Battery Park City,Manhattan,residential
+MN0102,Tribeca-Civic Center,Manhattan,residential
+MN0191,The Battery-Governors Island-Ellis Island-Liberty Island,Manhattan,park
+MN0201,SoHo-Little Italy-Hudson Square,Manhattan,residential
+MN0202,Greenwich Village,Manhattan,residential
+MN0203,West Village,Manhattan,residential
+MN0301,Chinatown-Two Bridges,Manhattan,residential
+MN0302,Lower East Side,Manhattan,residential
+MN0303,East Village,Manhattan,residential
+MN0401,Chelsea-Hudson Yards,Manhattan,residential
+MN0402,Hell's Kitchen,Manhattan,residential
+MN0501,Midtown South-Flatiron-Union Square,Manhattan,residential
+MN0502,Midtown-Times Square,Manhattan,residential
+MN0601,Stuyvesant Town-Peter Cooper Village,Manhattan,residential
+MN0602,Gramercy,Manhattan,residential
+MN0603,Murray Hill-Kips Bay,Manhattan,residential
+MN0604,East Midtown-Turtle Bay,Manhattan,residential
+MN0661,United Nations,Manhattan,cemetery
+MN0701,Upper West Side-Lincoln Square,Manhattan,residential
+MN0702,Upper West Side (Central),Manhattan,residential
+MN0703,Upper West Side-Manhattan Valley,Manhattan,residential
+MN0801,Upper East Side-Lenox Hill-Roosevelt Island,Manhattan,residential
+MN0802,Upper East Side-Carnegie Hill,Manhattan,residential
+MN0803,Upper East Side-Yorkville,Manhattan,residential
+MN0901,Morningside Heights,Manhattan,residential
+MN0902,Manhattanville-West Harlem,Manhattan,residential
+MN0903,Hamilton Heights-Sugar Hill,Manhattan,residential
+MN1001,Harlem (South),Manhattan,residential
+MN1002,Harlem (North),Manhattan,residential
+MN1101,East Harlem (South),Manhattan,residential
+MN1102,East Harlem (North),Manhattan,residential
+MN1191,Randall's Island,Manhattan,park
+MN1201,Washington Heights (South),Manhattan,residential
+MN1202,Washington Heights (North),Manhattan,residential
+MN1203,Inwood,Manhattan,residential
+MN1291,Highbridge Park,Manhattan,park
+MN1292,Inwood Hill Park,Manhattan,park
+MN6491,Central Park,Manhattan,park
+QN0101,Astoria (North)-Ditmars-Steinway,Queens,residential
+QN0102,Old Astoria-Hallets Point,Queens,residential
+QN0103,Astoria (Central),Queens,residential
+QN0104,Astoria (East)-Woodside (North),Queens,residential
+QN0105,Queensbridge-Ravenswood-Dutch Kills,Queens,residential
+QN0151,Rikers Island,Bronx,Rikers Island
+QN0161,Sunnyside Yards (North),Queens,cemetery
+QN0171,St. Michael's Cemetery,Queens,airport
+QN0191,Astoria Park,Queens,park
+QN0201,Long Island City-Hunters Point,Queens,residential
+QN0202,Sunnyside,Queens,residential
+QN0203,Woodside,Queens,residential
+QN0261,Sunnyside Yards (South),Queens,cemetery
+QN0271,Calvary & Mount Zion Cemeteries,Queens,airport
+QN0301,Jackson Heights,Queens,residential
+QN0302,East Elmhurst,Queens,residential
+QN0303,North Corona,Queens,residential
+QN0401,Elmhurst,Queens,residential
+QN0402,Corona,Queens,residential
+QN0501,Maspeth,Queens,residential
+QN0502,Ridgewood,Queens,residential
+QN0503,Glendale,Queens,residential
+QN0504,Middle Village,Queens,residential
+QN0571,Mount Olivet & All Faiths Cemeteries,Queens,airport
+QN0572,Middle Village Cemetery,Queens,airport
+QN0573,St. John Cemetery,Queens,airport
+QN0574,Highland Park-Cypress Hills Cemeteries (North),Queens,airport
+QN0601,Rego Park,Queens,residential
+QN0602,Forest Hills,Queens,residential
+QN0701,College Point,Queens,residential
+QN0702,Whitestone-Beechhurst,Queens,residential
+QN0703,Bay Terrace-Clearview,Queens,residential
+QN0704,Murray Hill-Broadway Flushing,Queens,residential
+QN0705,East Flushing,Queens,residential
+QN0706,Queensboro Hill,Queens,residential
+QN0707,Flushing-Willets Point,Queens,residential
+QN0761,Fort Totten,Queens,cemetery
+QN0791,Kissena Park,Queens,park
+QN0801,Kew Gardens Hills,Queens,residential
+QN0802,Pomonok-Electchester-Hillcrest,Queens,residential
+QN0803,Fresh Meadows-Utopia,Queens,residential
+QN0804,Jamaica Estates-Holliswood,Queens,residential
+QN0805,Jamaica Hills-Briarwood,Queens,residential
+QN0871,Mount Hebron & Cedar Grove Cemeteries,Queens,airport
+QN0891,Cunningham Park,Queens,park
+QN0901,Kew Gardens,Queens,residential
+QN0902,Richmond Hill,Queens,residential
+QN0903,South Richmond Hill,Queens,residential
+QN0904,Ozone Park (North),Queens,residential
+QN0905,Woodhaven,Queens,residential
+QN1001,South Ozone Park,Queens,residential
+QN1002,Ozone Park,Queens,residential
+QN1003,Howard Beach-Lindenwood,Queens,residential
+QN1091,Spring Creek Park,Queens,park
+QN1101,Auburndale,Queens,residential
+QN1102,Bayside,Queens,residential
+QN1103,Douglaston-Little Neck,Queens,residential
+QN1104,Oakland Gardens-Hollis Hills,Queens,residential
+QN1191,Alley Pond Park,Queens,park
+QN1201,Jamaica,Queens,residential
+QN1202,South Jamaica,Queens,residential
+QN1203,Baisley Park,Queens,residential
+QN1204,Springfield Gardens (North)-Rochdale Village,Queens,residential
+QN1205,St. Albans,Queens,residential
+QN1206,Hollis,Queens,residential
+QN1301,Glen Oaks-Floral Park-New Hyde Park,Queens,residential
+QN1302,Bellerose,Queens,residential
+QN1303,Queens Village,Queens,residential
+QN1304,Cambria Heights,Queens,residential
+QN1305,Laurelton,Queens,residential
+QN1306,Springfield Gardens (South)-Brookville,Queens,residential
+QN1307,Rosedale,Queens,residential
+QN1371,Montefiore Cemetery,Queens,airport
+QN1401,Far Rockaway-Bayswater,Queens,residential
+QN1402,Rockaway Beach-Arverne-Edgemere,Queens,residential
+QN1403,Breezy Point-Belle Harbor-Rockaway Park-Broad Channel,Queens,residential
+QN1491,Rockaway Community Park,Queens,park
+QN8081,LaGuardia Airport,Queens,special area
+QN8191,Flushing Meadows-Corona Park,Queens,park
+QN8291,Forest Park,Queens,park
+QN8381,John F. Kennedy International Airport,Queens,special area
+QN8491,Jamaica Bay (East),Queens,park
+QN8492,Jacob Riis Park-Fort Tilden-Breezy Point Tip,Queens,park
+SI0101,St. George-New Brighton,Staten Island,residential
+SI0102,Tompkinsville-Stapleton-Clifton-Fox Hills,Staten Island,residential
+SI0103,Rosebank-Shore Acres-Park Hill,Staten Island,residential
+SI0104,West New Brighton-Silver Lake-Grymes Hill,Staten Island,residential
+SI0105,Westerleigh-Castleton Corners,Staten Island,residential
+SI0106,Port Richmond,Staten Island,residential
+SI0107,Mariner's Harbor-Arlington-Graniteville,Staten Island,residential
+SI0191,Snug Harbor,Staten Island,park
+SI0201,Grasmere-Arrochar-South Beach-Dongan Hills,Staten Island,residential
+SI0202,New Dorp-Midland Beach,Staten Island,residential
+SI0203,Todt Hill-Emerson Hill-Lighthouse Hill-Manor Heights,Staten Island,residential
+SI0204,New Springville-Willowbrook-Bulls Head-Travis,Staten Island,residential
+SI0291,Freshkills Park (North),Staten Island,park
+SI0301,Oakwood-Richmondtown,Staten Island,residential
+SI0302,Great Kills-Eltingville,Staten Island,residential
+SI0303,Arden Heights-Rossville,Staten Island,residential
+SI0304,Annadale-Huguenot-Prince's Bay-Woodrow,Staten Island,residential
+SI0305,Tottenville-Charleston,Staten Island,residential
+SI0391,Freshkills Park (South),Staten Island,park
+SI9561,Fort Wadsworth,Staten Island,cemetery
+SI9591,Hoffman & Swinburne Islands,Staten Island,park
+SI9592,Miller Field,Staten Island,park
+SI9593,Great Kills Park,Staten Island,park

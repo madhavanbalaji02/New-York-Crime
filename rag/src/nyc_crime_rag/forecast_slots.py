@@ -33,10 +33,19 @@ FORECAST_CATEGORIES = ("Violent", "Property", "Drug", "Weapons")
 # Catalog crime types without a forecast of their own, by what taxonomy.py says about them
 # (tests derive both from the taxonomy). Said to the user; never substituted silently.
 # - counted in a category rollup (ROLLUPS: violent / property / drug / weapon counts):
-COUNTED_IN = {"Murder": "Violent", "Kidnapping": "Violent", "Arson": "Property",
-              "Fraud": "Property", "Forgery": "Property", "Criminal Trespass": "Property"}
+COUNTED_IN = {"Murder": "Violent", "Kidnapping": "Violent", "Negligent Homicide": "Violent",
+              "Offenses Against The Person": "Violent", "Arson": "Property", "Fraud": "Property", "Forgery": "Property",
+              "Criminal Trespass": "Property", "Possession Of Stolen Property": "Property", "Theft Fraud": "Property",
+              "Theft Of Services": "Property", "Unauthorized Use Of A Vehicle": "Property", "Jostling": "Property",
+              "Cannabis": "Drug"}
 # - in a category that has no rollup forecast (only in all reported complaints):
-IN_NO_CATEGORY_FORECAST = {"Rape": "Sex offense", "Sex Crimes": "Sex offense"}
+IN_NO_CATEGORY_FORECAST = {
+    "Rape": "Sex offense", "Sex Crimes": "Sex offense", "Prostitution": "Sex offense",
+    **dict.fromkeys(("Alcohol Law Violation", "Disorderly Conduct", "Escape", "Gambling", "Loitering",
+                     "Offenses Against Public Administration"), "Public order"),
+    **dict.fromkeys(("Administrative Code", "For Other Authorities", "Health Code", "Impaired Driving", "Miscellaneous Penal Law",
+                     "Offenses Involving Children", "Other Offense", "Other State Laws", "Traffic Infraction",
+                     "Vehicle And Traffic Laws"), "Other")}
 AREA_TYPES = ("borough", "precinct", "council_district", "neighborhood")
 DEFAULT_DAYS = 7
 MAX_HORIZON_DAYS = 150  # studio.py MAX_HORIZON: days past the latest NYPD data

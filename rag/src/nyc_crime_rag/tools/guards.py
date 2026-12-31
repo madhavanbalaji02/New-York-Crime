@@ -1,4 +1,7 @@
-"""Code-level checks on LLM-written queries (defence in depth).
+"""Code-level checks that a query only reads and never returns exact locations (defence in depth).
+
+The chat runs compiled SQL and fixed Cypher only; check_sql runs on every compiled query, and
+check_cypher guards the saved example queries (knowledge/examples.yaml).
 
 These run BEFORE execution. They are not the primary protection: the credentials are
 read-only (ai_agent is SELECT-only; the MCP server is read-only and Neo4j enforces READ mode).
@@ -101,7 +104,7 @@ def strip_locations(columns: list[str], rows: list[dict]) -> tuple[list[str], li
     return [c for c in columns if c not in drop], out, bool(drop) or nested
 
 
-# Which labels each relationship joins (prompts.GRAPH_SCHEMA). ADJACENT_TO joins two areas of
+# Which labels each relationship joins (knowledge/build.py). ADJACENT_TO joins two areas of
 # the same kind. A pattern that strings relationships off the wrong node, such as
 # (c)-[:IN_NEIGHBORHOOD]->(n)-[:OF_TYPE]->(t), matches nothing and would be reported as "0
 # crimes", so it is rejected with the fix instead.
@@ -175,15 +178,6 @@ def check_cypher(query: str, max_rows: int) -> str:
 _SQL_DML = re.compile(r"\b(UPDATE|DELETE|DROP|INSERT|ALTER)\b", re.IGNORECASE)  # sql_chatbot's
 _WRITE_NODES = (exp.Insert, exp.Update, exp.Delete, exp.Drop, exp.Create, exp.Alter,
                 exp.Command, exp.Merge, exp.TruncateTable, exp.Into)
-
-
-def clean_sql(text: str) -> str | None:
-    """sql_chatbot's post-processing: INVALID_REQUEST -> None, strip ``` fences."""
-    sql = text.strip()
-    if "INVALID_REQUEST" in sql:
-        return None
-    sql = re.sub(r"^```(?:sql)?\n?|```\s*$", "", sql, flags=re.IGNORECASE).strip()
-    return sql or None
 
 
 def check_sql(sql: str) -> str:

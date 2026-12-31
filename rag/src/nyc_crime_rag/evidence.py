@@ -27,6 +27,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from nyc_crime_rag import attribution, scope, wording
 from nyc_crime_rag import claims as claim_rules
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
@@ -95,12 +96,22 @@ class Evidence:
     # typed results (operation, source field, source rows and dates, n, unrounded value,
     # display value, unit). Kept out of `extra` so their figures are never claim-free context.
     derived: list[dict] = field(default_factory=list)
+    # What the compiled query covered (areas, areas left out, how they combine, subway), from the
+    # compiler's own record. An answer may name only what is here (scope.answer_problems).
+    scope: dict = field(default_factory=dict)
+    # Who or what the figures are limited to besides crime types and places (sex, age, law
+    # category, attempted only, victims or suspects), from the same record.
+    limits: dict = field(default_factory=dict)
+    # An average the question asked for: {"per": "month", "over": 3, "value": 1318.67}.
+    average: dict = field(default_factory=dict)
+    share_part: list[str] = field(default_factory=list)  # a share: the plan fields that are the part
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
         packet = {
             "dataset": self.dataset, "data_version": self.data_version,
             "entities": self.entities, "period": self.period,
+            **({"only_counts": scope.limit_words(self.limits)} if self.limits else {}),
             **({"period_source": self.period_source} if self.period_source else {}),
             **({"comparison_periods": self.comparison} if self.comparison else {}),
             "query": {"query_id": claim_rules.query_id(self.query, self.params),
@@ -148,6 +159,8 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         checked, claim_problems = claim_rules.check_claims(table, claims)
         problems += claim_problems
         problems += claim_rules.bind_text(answer, checked, ev, table)
+        problems += attribution.problems(answer, checked, ev, table)
+        problems += wording.problems(answer, checked, ev, table)
     except Exception as exc:  # noqa: BLE001 - a malformed reply is rejected, never a crash
         # Whatever the model wrote, a shape the checks did not expect is a rejection (and so
         # regeneration, then the data-only answer), never an unhandled error.
@@ -156,6 +169,11 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         m = rx.search(answer)
         if m:
             problems.append(f"'{m.group(0)}': {why}")
+    problems += scope.answer_problems(answer, ev)
+    problems += scope.unsaid_limits(answer, ev.limits)
+    if ev.average and not any(abs(float(n.replace(",", "")) - ev.average["value"]) <= 0.51
+                              for n in re.findall(r"\d[\d,]*(?:\.\d+)?", answer)):
+        problems.append(f"the question asks for the average per {ev.average['per']}: give it from the exact summary")
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -254,18 +272,27 @@ def data_only_answer(ev: Evidence) -> str:
         default = (" (default: the next 7 days; no period was named)"
                    if ev.period_source == "deterministic_default" else "")
         head.append(f"Period: {ev.period}{default}")
-    if ev.entities:
+    if ev.entities == [scope.WHOLE_CITY]:
+        head.insert(0, "Area: " + scope.WHOLE_CITY)
+    elif ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
+    if (ev.scope.get("filters") or {}).get("subway_premises"):
+        head.append("Location: subway only")
+    if ev.limits:
+        head.append(("Part counted: " if "share_pct" in ev.columns else "Only: ")
+                    + "; ".join(scope.limit_words(ev.limits)))
     if ev.crime_types:
         head.append("Crime types: " + ", ".join(ev.crime_types))
-    lines = [("Here are the figures from the data (a written summary could not be verified, so "
-             "only the exact results are shown).")]
+    lines = ["Here are the exact figures from the data."]
     if head:
         lines.append(" · ".join(head) + ".")
     if not ev.rows:
         lines.append("No records matched this question.")
         return "\n\n".join(lines)
     metric_cols = _metric_cols(ev)
+    if ev.average:
+        a = ev.average
+        lines.append(f"- Average per {a['per']}: {_fmt(a['value'])} (over {a['over']} whole {a['per']}s)")
     dim_cols = [c for c in ev.columns if c not in metric_cols]
     if ev.comparison and all(
             str(r.get(f"{side}_period")) == str(ev.comparison.get(side) or "")
@@ -276,7 +303,7 @@ def data_only_answer(ev: Evidence) -> str:
     for r in ev.rows[:shown]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
         values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
-        lines.append(f"- {label + ' — ' if label else ''}{values}")
+        lines.append(f"- {label + ': ' if label else ''}{values}")
     if ev.row_count > shown:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")
     if ev.truncated:

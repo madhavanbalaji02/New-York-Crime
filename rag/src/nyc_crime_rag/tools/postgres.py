@@ -98,40 +98,14 @@ def render(sql: str, params: dict | None) -> str:
                   else m.group(0), sql)
 
 
-# ── SQL agent support (sql_chatbot's fetchSchema + EXPLAIN validation) ──────────────────
-
-_schema_cache: str | None = None
-
-
-async def fetch_schema() -> str:
-    """Same shape as sql_chatbot's fetchSchema(): CREATE TABLE blocks for the public schema."""
-    global _schema_cache
-    if _schema_cache is None:
-        async with connection() as conn:
-            _, rows, _ = await fetch(conn, """
-                SELECT table_name, column_name, data_type, character_maximum_length
-                FROM information_schema.columns
-                WHERE table_schema = 'public'
-                ORDER BY table_name, ordinal_position""", max_rows=5000)
-        tables: dict[str, list[str]] = {}
-        for r in rows:
-            typ = (f"{r['data_type']}({r['character_maximum_length']})"
-                   if r["character_maximum_length"] else r["data_type"])
-            tables.setdefault(r["table_name"], []).append(f'  "{r["column_name"]}" {typ}')
-        _schema_cache = "\n\n".join(
-            f"CREATE TABLE {t} (\n" + ",\n".join(cols) + "\n)" for t, cols in tables.items()
-        )
-    return _schema_cache
-
-
-async def explain(sql: str) -> str | None:
-    """None if Postgres can plan the query, else the error message (sql_chatbot's check)."""
+async def latest_compstat_week() -> dt.date | None:
+    """The last day of the newest CompStat week loaded; None when there is none to read."""
     try:
         async with connection() as conn:
-            await conn.execute(f"EXPLAIN {sql}")
+            _, rows, _ = await fetch(conn, "SELECT max(week_end) AS d FROM compstat_weekly")
+        return dt.date.fromisoformat(str(rows[0]["d"])) if rows and rows[0].get("d") else None
+    except Exception:  # noqa: BLE001 - an unknown week only means an older cache key
         return None
-    except Exception as exc:  # noqa: BLE001
-        return str(exc).strip()[:1000]
 
 
 async def latest_data_date() -> dt.date | None:

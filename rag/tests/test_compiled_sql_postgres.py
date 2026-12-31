@@ -383,8 +383,9 @@ def test_single_year_rate_ranking_still_matches(cur, rate_areas):
     comp = compile_plan(plan, [], CTX)
     cols, rows = _rows(cur, comp.sql, comp.params)
     assert cols == ["neighborhood", "complaints", "population", "per_100k_residents"]
-    # Unchanged behaviour: areas with complaints in the year, ranked by their rate.
-    truth = sorted((t for t in _truth_rates(cur) if t["later_complaints"]),
+    # Every residential area is ranked. An area with no complaints in the year has a rate of 0
+    # and is the lowest; it used to be left out of the list without a word.
+    truth = sorted(_truth_rates(cur),
                    key=lambda t: (t["later_per_100k_residents"], t["neighborhood"]))[:5]
     assert [r[0] for r in rows] == [t["neighborhood"] for t in truth]
     assert not {r[0] for r in rows} & EXCLUDED
