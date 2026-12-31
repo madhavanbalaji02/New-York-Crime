@@ -14,8 +14,8 @@ import datetime as dt
 import re
 from dataclasses import dataclass, field
 
+from nyc_crime_rag import areas, evidence, scope
 from nyc_crime_rag import claims as claim_rules
-from nyc_crime_rag import evidence, scope
 
 LISTED = 12  # rows written out; the table beside the answer has all of them
 DEFAULT_LIMIT = 10  # rows a ranking returns when the question names no number
@@ -40,6 +40,9 @@ _KINDS = {"en": {"borough": "boroughs", "precinct": "precincts", "neighborhood":
 _PERIODS = ("year", "month", "day_of_week", "hour")
 _AREA_PREFIX = re.compile(r"^(borough|precinct|neighborhood|council district) (?=\S)")
 _POINT = re.compile(r"^(?P<label>.+) \(in (?:borough|precinct|neighborhood|council district) (?P<area>.+)\)$")
+_PART = re.compile(r"^(?P<a>.+) \(part in (?P<b>.+)\)$")
+_INSIDE = re.compile(r"^(?P<label>.+?) \(inside (?P<area>[^()]+)\)$")
+_LOWER = re.compile(r"\b(?:fewer|less|lower|safer|menos|menor)\b", re.IGNORECASE)
 _BORDER = re.compile(r"^the areas bordering (?P<x>.+?): ")
 
 
@@ -57,6 +60,7 @@ class _Ctx:
     about: dict
     es: bool
     cells: list[tuple[int, str]] = field(default_factory=list)  # the result cells quoted, in order
+    inside: str = ""  # every row is the part of an area inside this one: said once, not on each row
 
     def t(self, en: str, es: str) -> str:
         return es if self.es else en
@@ -111,6 +115,16 @@ def when(period: str | None, es: bool = False, bare: bool = False) -> str:
 
 def _place(name: str, es: bool) -> str:
     name = _AREA_PREFIX.sub("", name)
+    if not es and " except " in name:
+        a, _, b = name.partition(" except ")
+        return f"{_place(a, es)} except {_place(b, es)}"
+    if m := _PART.match(name):  # the overlap of two areas: "the Bronx part of Council District 8"
+        a, b = m["a"], m["b"]
+        if es:
+            return f"la parte de {_place(b, es)} en {_place(a, es)}"
+        return f"the {a} part of {_place(b, es)}" if a in areas.BOROUGHS else f"the part of {_place(a, es)} in {_place(b, es)}"
+    if not es and re.search(r", | and ", name):  # "the Bronx, Brooklyn and the 75th Precinct"
+        return re.sub(r"(?:^|(?<=, )|(?<= and ))(?=Bronx(?:,| and |$)|[\w ]+ Precinct(?:,| and |$))", "the ", name)
     if es:
         return "el Bronx" if name == "Bronx" else name
     return f"the {name}" if name == "Bronx" or re.search(r"\bPrecinct(?: \(|$)", name) and " except " not in name else name
@@ -118,6 +132,11 @@ def _place(name: str, es: bool) -> str:
 
 def _where(c: _Ctx) -> str:
     """Where the figure was counted, from the areas the query covered."""
+    out = _where_in(c)
+    return re.sub(r"^in (?=Staten Island$)", "on ", out)
+
+
+def _where_in(c: _Ctx) -> str:
     names = c.ev.entities
     if c.about.get("with_city") or c.about.get("area_mode") == "each" and "area" in c.ev.columns:
         return c.t("in the areas you asked about", "en las zonas de la pregunta")
@@ -125,6 +144,10 @@ def _where(c: _Ctx) -> str:
         return c.t("in New York City", "en la ciudad de Nueva York")
     if m := _BORDER.match(names[0]):
         return c.t(f"in the areas bordering {_place(m['x'], False)}", f"en las zonas que limitan con {_place(m['x'], True)}")
+    kind = next((d for d in areas.KINDS if d in c.ev.columns), None)
+    if kind and len(names) > 2 and {_AREA_PREFIX.sub("", n) for n in names} == {str(r.get(kind)) for r in c.ev.rows}:
+        words = _KINDS[c.lang][kind]  # each one has its own row
+        return c.t(f"in the {len(names)} {words} you asked about", f"en las {len(names)} zonas ({words}) de la pregunta")
     if len(names) == 1 and (m := _POINT.match(names[0])):
         return c.t(f"in {_place(m['area'], False)}, the area that contains {m['label']}", f"en {_place(m['area'], True)}, la zona que contiene {m['label']}")
     return c.t("in ", "en ") + _join([_place(n, c.es) for n in names], c.es)
@@ -208,10 +231,37 @@ def _label(c: _Ctx, i: int, dims: list[str], article: bool = True) -> str:
         elif d == "age_group":
             out.append({"<18": c.t("under 18", "menores de 18"), "65+": c.t("ages 65 and over", "65 años o más")}.get(str(v)) or c.t(f"ages {v}", f"{v} años"))
         elif d in ("borough", "precinct", "neighborhood", "council_district", "area"):
-            out.append(_place(str(v), es) if article else str(v))
+            name = m["label"] if c.inside and (m := _INSIDE.match(str(v))) else str(v)
+            out.append(_place(name, es) if article else name)
         else:
             out.append(str(v))
+    out = list(dict.fromkeys(out))  # a name is said once
+    if article and not es and len(out) == 2 and dims[0] in (*areas.KINDS, "area") and dims[1] in _PERIODS:
+        return f"{out[0]} {({'hour': 'at', 'day_of_week': 'on'}).get(dims[1], 'in')} {out[1]}"  # "Queens in August"
     return ", ".join(out)
+
+
+def _stated(c: _Ctx, dims: list[str]) -> list[str]:
+    """The row labels that say something new. A column that holds one value which the sentence
+    already gives (its place, year, crime type or group), or that repeats the area, is left out."""
+    ev, rows = c.ev, c.ev.rows
+    names = {_AREA_PREFIX.sub("", e) for e in ev.entities} if len(ev.entities) == 1 else set()
+
+    def said(d: str) -> bool:
+        values = {str(r.get(d)) for r in rows}
+        if d in areas.KINDS and "area" in dims and all(r.get(d) == r.get("area") for r in rows):
+            return True
+        if len(values) != 1 or len(rows) > 1 and len(dims) == 1:
+            return False
+        v = values.pop()
+        if d == "year":
+            return True  # the period says it
+        if d in areas.KINDS:
+            return v in names
+        if d in ("crime_type", "crime_category"):
+            return ev.crime_types == [v] or tuple(ev.crime_types) == (v,)
+        return d in ("sex", "age_group", "law_category") and str(ev.limits.get(d)) == v
+    return [d for d in dims if not said(d)]
 
 
 # ── one figure ───────────────────────────────────────────────────────────────────────────
@@ -321,6 +371,10 @@ def nth(message: str) -> int:
     return limits.place_asked(message)
 
 
+def _whole_years(period: str | None) -> bool:
+    return bool(re.fullmatch(r"\d{4}-01-01 to \d{4}-12-31", period or ""))
+
+
 def _breakdown(c: _Ctx, dims: list[str], col: str, message: str) -> list[str]:
     ev, about = c.ev, c.about
     ids = [i for i, r in enumerate(ev.rows) if isinstance(r.get(col), int | float)]
@@ -357,9 +411,22 @@ def _breakdown(c: _Ctx, dims: list[str], col: str, message: str) -> list[str]:
         lines.append(f"{_cap(what if not thing else thing)}{at}, {_label(c, ids[0], dims)}: {_cell(c, ids[0], col, unit)}.")
         return lines
     if len(ids) == 2 and len(top) == 1 and dims == ["area"]:
-        a, z = top[0], low[0]
-        return [c.t(f"{_cap(_label(c, a, dims))} had {'a higher ' + thing if thing else 'more ' + what} than {_label(c, z, dims)} {when(ev.period)}: {c.n(a, col)}{unit} against {c.n(z, col)}{unit}.",
-                    f"{_cap(_label(c, a, dims))} tuvo {'una cifra más alta de ' + thing if thing else 'más ' + what} que {_label(c, z, dims)} {when(ev.period, True)}: {c.n(a, col)}{unit} frente a {c.n(z, col)}{unit}.")]
+        less = bool(_LOWER.search(message))  # the side that was asked about comes first
+        a, z = (low[0], top[0]) if less else (top[0], low[0])
+        return [c.t(f"{_cap(_label(c, a, dims))} had {('a lower ' if less else 'a higher ') + thing if thing else ('fewer ' if less else 'more ') + what} than {_label(c, z, dims)} {when(ev.period)}: {c.n(a, col)}{unit} against {c.n(z, col)}{unit}.",
+                    f"{_cap(_label(c, a, dims))} tuvo {('una cifra más baja de ' if less else 'una cifra más alta de ') + thing if thing else ('menos ' if less else 'más ') + what} que {_label(c, z, dims)} {when(ev.period, True)}: {c.n(a, col)}{unit} frente a {c.n(z, col)}{unit}.")]
+    summed = (ev.summary.get(col) or {}).get("total") if about.get("area_mode") == "together" and len(about.get("area_keys") or []) > 1 else None
+    if summed is not None and not limited and not ev.average and len(ids) == len(ev.rows):  # one total was asked for: it comes first
+        lines.append(c.t(f"There were {evidence._fmt(summed)} {what}{at} in all.", f"Hubo {evidence._fmt(summed)} {what}{at} en total."))
+        return lines + _listed(c, ids, dims, lambda i: _cell(c, i, col, unit), False, True)
+    if dims == ["year"] and len(ids) == 2 and not ranked and not thing and _whole_years(ev.period):
+        a, z = ids  # two whole years side by side: which way it went, never their sum
+        old, new = values
+        if old == new:
+            return [c.t(f"{_cap(what)} {_where(c)} stayed the same: {c.n(a, col)} in both {ev.rows[a]['year']} and {ev.rows[z]['year']}.",
+                        f"{_cap(what)} {_where(c)}: la misma cifra, {c.n(a, col)}, en {ev.rows[a]['year']} y {ev.rows[z]['year']}.")]
+        return [c.t(f"{_cap(what)} {_where(c)} {'rose' if new > old else 'fell'} from {c.n(a, col)} in {ev.rows[a]['year']} to {c.n(z, col)} in {ev.rows[z]['year']}.",
+                    f"{_cap(what)} {_where(c)}: la cifra {'subió' if new > old else 'bajó'} de {c.n(a, col)} en {ev.rows[a]['year']} a {c.n(z, col)} en {ev.rows[z]['year']}.")]
     if len(top) == len(ids):
         lines.append(c.t(f"The {len(ids)} {kinds} listed had the same figure for {thing or what}{at}: {c.n(ids[0], col)}{unit} each.",
                          f"Las {len(ids)} filas ({kinds}) tienen la misma cifra de {thing or what}{at}: {c.n(ids[0], col)}{unit} cada una."))
@@ -377,7 +444,8 @@ def _breakdown(c: _Ctx, dims: list[str], col: str, message: str) -> list[str]:
         lines.append(c.t(f"Number {asked} in that order is {_label(c, i, dims)}, with {c.n(i, col)}{unit}" + (f", tied with {_names(c, same, dims, kinds)}" if same else ""),
                          f"El número {asked} en ese orden es {_label(c, i, dims)}, con {c.n(i, col)}{unit}" + (f", empatado con {_names(c, same, dims, kinds)}" if same else "")) + ".")
     total = (ev.summary.get(col) or {}).get("total")
-    if total is not None and not limited and len(ids) == len(ev.rows) and "area" not in dims and not ev.average and not about.get("neighbors_of"):
+    one_kind = len(ids) > 2 and dims == ["area"] and len({k for k, _ in about.get("area_keys") or []}) == 1  # they can't overlap
+    if total is not None and not limited and len(ids) == len(ev.rows) and ("area" not in dims or one_kind) and not ev.average and not about.get("neighbors_of"):
         lines.append(c.t(f"The {len(ids)} rows add up to {evidence._fmt(total)}.", f"Las {len(ids)} filas suman {evidence._fmt(total)}."))
     lines += _listed(c, ids, dims, lambda i: _cell(c, i, col, unit), ranked)
     return lines
@@ -497,10 +565,9 @@ def compose(ev: evidence.Evidence, about: dict, notes: list[str], message: str, 
     if not ev.rows:
         head = c.t(f"No records matched this question: {subject(c)} {_where(c)} {when(ev.period)}.", f"Ningún registro coincide con esta pregunta: {subject(c)} {_where(c)} {when(ev.period, True)}.")
         return Built("\n\n".join([head, *_notes(c, notes)]), numbers=_numbers(c, [], notes))
-    if "year" in dims and len({r.get("year") for r in ev.rows}) == 1 and (len(ev.rows) == 1 or len(dims) > 1):
-        dims.remove("year")  # the period says it
-    if len(ev.rows) == 1 and len(dims) == 1 and dims[0] != "area" and [_AREA_PREFIX.sub("", e) for e in ev.entities] == [str(ev.rows[0].get(dims[0]))]:
-        dims = []  # one area asked about, one row for it
+    dims = _stated(c, dims)
+    parts = {m and m["area"] for r in ev.rows for d in dims if d in areas.KINDS for m in [_INSIDE.match(str(r.get(d)))]}
+    c.inside = next(iter(parts)) or "" if len(parts) == 1 and len(ev.rows) > 1 else ""
     v = next((x.removeprefix("earlier_") for x in ev.columns if x.startswith("earlier_") and x not in ("earlier_period", "earlier_per_100k_residents")), "")
     main = next((x for x in ("per_100k_residents", "per_million_riders", "arrests_per_100_complaints", "share_pct") if x in cols), None)
     if {"week", "d28", "ytd"} <= cols:
@@ -533,6 +600,8 @@ def compose(ev: evidence.Evidence, about: dict, notes: list[str], message: str, 
         lines = [_count(c, metrics[0])]
     else:
         return None
+    if c.inside and not about.get("cut_keys"):
+        lines.append(c.t(f"Each row counts only the part inside {_place(c.inside, es)}.", f"Cada fila cuenta solo la parte dentro de {_place(c.inside, es)}."))
     if len(ev.crime_types) > 1 and "crime_type" not in dims and "category" not in cols and "crime_types" not in ev.share_part:
         lines.append(c.t("The crime types named are counted together.", "Los tipos de delito nombrados se cuentan juntos."))
     if ev.truncated:

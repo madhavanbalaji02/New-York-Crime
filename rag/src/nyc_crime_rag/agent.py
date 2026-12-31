@@ -704,6 +704,9 @@ async def route_node(state: State) -> dict:
     seen: set = set()  # "the 40th and 75th precincts" can name one area twice
     places = [p for p in places if (k := (p["primary"]["profile_id"], bool(p.get("cut")), bool(p.get("point"))))
               not in seen and not seen.add(k)]
+    if intent == "data" and not plan.get("clarification") and not unresolved:
+        had = ((state.get("last") or {}).get("semantic") or {}).get("dimensions") or [] if state.get("follow_up") else []
+        plan = semantic.drop_single_values(plan, places, state.get("message", ""), *plan_period(plan, ctx), had=tuple(had))
     updates: dict = {}
     if intent == "forecast":
         plan, updates = _forecast_gate(state, plan, places, unresolved)

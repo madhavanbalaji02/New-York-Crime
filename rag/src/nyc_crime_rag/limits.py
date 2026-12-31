@@ -415,6 +415,8 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
                 continue  # "are weekends worse than weekdays?" shown for each day of the week
             if not any(d.kind == what for d in out):
                 out.append(Declined(what, what.format(m[0].strip()) if what == _NOT_SAID else what, offer))
+    if plan.get("area_mode") == "within":  # "the Brooklyn side of Council District 37": the overlap is counted
+        known += [m.span() for m in re.finditer(r"\bside\s+of\b", message, re.IGNORECASE)]
     names = [*(plan.get("places") or []), *(plan.get("buildings") or []), *(plan.get("cut_places") or [])]
     got = accounting.account(message, known=known, names=[str(n) for n in names],
                              has_types=bool(types) or plan.get("dataset") in ("arrests", "shootings", "subway", "compstat"),
