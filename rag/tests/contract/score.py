@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from contract import world
 
@@ -14,15 +15,28 @@ MEASURE = {"rate": "per_100k_residents", "share": "share_pct", "arrest_ratio": "
            "riders": "per_million_riders", "compstat": "week"}
 
 
-def _area(text: str):
+@dataclass
+class Table:
+    """A bare result, where there was no turn."""
+
+    table: dict
+
+
+def _area(text: str, cuts=None):
+    """The area a row names. "Queens except Brooklyn" is Queens only if Brooklyn was cut."""
+    text, _, left_out = str(text).partition(" except ")
+    if left_out and (not cuts or any(world.name(*c) not in left_out for c in cuts)):
+        return None
     return NAMES.get(text) or NAMES.get(re.sub(r"\s\((?:inside|part in) .*\)$", "", str(text)))
 
 
 def rows_of(turn, e: dict) -> dict | None:
     """The table as {row key: figure}, or None when it has no such figure."""
     t = turn.table
-    if not t or not t["rows"]:
+    if not t:
         return None
+    if not t["rows"]:
+        return {} if e.get("by") else None  # a breakdown with nothing in it
     cols = t["columns"]
     m = MEASURE.get(e.get("measure"))
     if "periods" in e:
@@ -40,7 +54,7 @@ def rows_of(turn, e: dict) -> dict | None:
         return None
     out = {}
     for r in t["rows"]:
-        key = tuple(_area(r[b]) if b in AREA_COLUMNS else r[b] for b in by)
+        key = tuple(_area(r[b], e.get("cuts")) if b in AREA_COLUMNS else r[b] for b in by)
         if key in out:
             return None  # the same row twice
         out[key] = (r[a], r[z]) if "periods" in e else r[a]

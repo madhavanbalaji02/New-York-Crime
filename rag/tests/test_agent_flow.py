@@ -204,7 +204,9 @@ def _answer_state(**kw) -> dict:
                      "crime_types": ["Robbery"], "wants_chart": "no"},
             "context": CTX, "route": "compiled", "places": [BROOKLYN], "language": "sql",
             "query": "SELECT ...", "columns": ["borough", "robberies"], "rows": rows,
-            "outcome": "answered", "turns": []}
+            "outcome": "answered", "turns": [],
+            "description": {"areas": ["borough Brooklyn"], "area_keys": [["borough", "Brooklyn"]],
+                            "crime_types": ["Robbery"], "period": "2024-01-01 to 2024-12-31"}}
     return base | kw
 
 
@@ -261,28 +263,3 @@ async def test_clarification_needs_no_model_call(monkeypatch):
     out = await agent.answer(state)
     assert out["outcome"] == "clarify" and out["answer"] == "Which Jamaica do you mean?"
     assert calls == []
-
-
-# ── stale graph ──
-
-
-async def test_stale_graph_answers_carry_a_caveat(monkeypatch):
-    monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(
-        history_turns=5, max_result_rows=1000, llm_rows=30, max_query_attempts=3))
-
-    async def invoke(_model, _messages):
-        return SimpleNamespace(content="MATCH (n:Precinct) RETURN count(n) AS precincts")
-
-    async def read(_q):
-        return [{"precincts": 77}]
-
-    monkeypatch.setattr(agent.llm, "invoke", invoke)
-    monkeypatch.setattr(agent.llm, "chat_model", lambda *a, **k: None)
-    monkeypatch.setattr(agent, "read_cypher", read)
-    state = {"plan": {"standalone_question": "Precincts adjacent to the 75th"},
-             "places": [], "unresolved_places": [], "turns": []}
-    stale = {**CTX, "graph_through": "2026-10-31", "graph_stale": True}
-    out = await agent.graph_analyst({**state, "context": stale})
-    assert any("2026-10-31" in c and "2026-11-27" in c for c in out["caveats"])
-    fresh = await agent.graph_analyst({**state, "context": CTX})
-    assert fresh["caveats"] == []

@@ -6,7 +6,7 @@ import pytest
 from plans import BRONX, BROOKLYN, CASES, CTX, GREENPOINT, JAMAICA, MANHATTAN, P75, QUEENS, area
 
 from nyc_crime_rag import semantic
-from nyc_crime_rag.compiler import Clarify, Compiled, compile_plan
+from nyc_crime_rag.compiler import Clarify, Compiled, Unsupported, compile_plan
 from nyc_crime_rag.tools.guards import check_sql
 
 
@@ -56,7 +56,8 @@ def test_postgres_is_default_graph_only_for_relationships():
                               "the 75th in 2024"}, "Crimes in precincts adjacent to the 75th")
     assert rel["requires_graph_relationships"] is True
     assert semantic.route(rel, CTX) == "graph"
-    assert semantic.route(rel, {**CTX, "graph_ok": False}) == "compiled"
+    # never answered without the border limit: the analyst says the border map is unavailable
+    assert semantic.route(rel, {**CTX, "graph_ok": False}) == "graph"
 
 
 @pytest.mark.parametrize("question,sort", [
@@ -102,8 +103,12 @@ def test_multi_area_compiles_one_labelled_block_per_area():
 
 def test_too_many_areas_asks_for_clarification():
     plan, _ = _plan("robbery_brooklyn_2023")
-    many = [area("precinct", n, f"{n}th Precinct") for n in range(70, 77)]
+    many = [area("borough", b, b) for b in "ABC"] + [area("precinct", n, f"{n}th Precinct") for n in range(70, 74)]
     assert isinstance(compile_plan(plan, many, CTX), Clarify)
+    # Seven of one kind ("precincts 70 to 76") are one row each instead of seven blocks.
+    many = [area("precinct", n, f"{n}th Precinct") for n in range(70, 77)]
+    out = compile_plan(plan, many, CTX)
+    assert isinstance(out, Compiled) and list(range(70, 77)) in out.params.values()
 
 
 def test_demographics_by_neighborhood_asks_for_clarification():
@@ -124,10 +129,13 @@ def test_period_is_clamped_to_2006_and_data_through():
     assert out.description["period"] == "2006-01-01 to 2026-11-27"
 
 
-def test_unsupported_plans_decline_to_the_llm_sql_fallback():
+def test_a_share_of_nothing_asks_and_an_impossible_limit_is_declined():
     raw = {"intent": "data", "standalone_question": "x", "metric": "share", "places": [],
            "crime_types": [], "dimensions": []}
-    assert compile_plan(semantic.SemanticFields().model_dump() | raw, [], CTX) is None
+    assert isinstance(compile_plan(semantic.SemanticFields().model_dump() | raw, [], CTX), Clarify)
+    raw |= {"metric": "count", "dataset": "shootings", "crime_types": ["Murder"]}
+    out = compile_plan(semantic.SemanticFields().model_dump() | raw, [], CTX)
+    assert isinstance(out, Unsupported) and "crime type" in out.reply
 
 
 def test_rate_semantics_never_sum_rates():

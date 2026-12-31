@@ -1005,8 +1005,7 @@ def _change_by(src: Source, plan: dict, b: _Builder, earlier: Window, later: Win
            f"round(100.0 * (r.l - r.e) / NULLIF(r.e, 0), 1) AS percent_change FROM r ")
     sem.columns[d.name] = ColumnSemantics(d.name, "dimension")
     sem.columns[diff] = ColumnSemantics(diff, "non_additive")
-    if dim in PERIOD_DIMENSIONS and not _ranked(plan):
-        b.use("sort")
+    if dim in PERIOD_DIMENSIONS and not _ranked(plan) and not plan.get("sort"):
         order = "r.name" if dim != "day_of_week" else \
             "array_position(ARRAY['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'], r.name)"
         return sql + f"ORDER BY {order}", sem
@@ -1014,9 +1013,9 @@ def _change_by(src: Source, plan: dict, b: _Builder, earlier: Window, later: Win
     b.use("rank_by_percent", "sort")
     sem.order_by = "percent_change" if by_percent else diff
     sql += f"ORDER BY {sem.order_by} {_direction(plan)} NULLS LAST, r.name"
-    if _ranked(plan) and listed is None:
+    # A named list of areas is shown whole unless the question asks for its top few.
+    if plan.get("top_n") or (_ranked(plan) and listed is None):
         sql += _limit(plan, b)
-    b.use("top_n")
     return sql, sem
 
 

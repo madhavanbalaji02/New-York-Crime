@@ -510,7 +510,8 @@ async def plan_node(state: State) -> dict:
         if kept:
             preset = kept
             planned = {**planned, "places": list(_names(kept))}
-    if planned.get("intent") == "data" and not clarification:
+    if planned.get("intent") == "data" and not clarification and \
+            not safety.historical_pattern_request(message):
         planned = planned if follow_up else limits.restore(planned, message)
         cannot = limits.unsupported(planned, message)
         if cannot:

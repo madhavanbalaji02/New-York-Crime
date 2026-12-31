@@ -102,7 +102,9 @@ def converse(cur, turns, writer=unwritable, patch=None, graph_down=False) -> lis
     async def stream(_model, messages):
         yield writer(messages[-1].content)
 
-    changes = [(agent, "emit", lambda k, d: sent.append((k, d))), (agent, "data_context", ctx),
+    config = SimpleNamespace(history_turns=5, max_result_rows=1000, llm_rows=30,
+                             pg_analytics_db="analytics", answer_diagnostics=False)
+    changes = [(agent, "settings", lambda: config), (agent, "emit", lambda k, d: sent.append((k, d))), (agent, "data_context", ctx),
                (agent, "_retrieve", nothing), (agent, "aresolve_place", resolve_place), (agent, "read_cypher", graph),
                (place_tools, "geocode", none), (agent.answer_cache, "get_result", none),
                (agent.answer_cache, "put_result", none), (agent.postgres, "fetch", fetch),

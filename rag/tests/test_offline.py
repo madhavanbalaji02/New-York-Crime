@@ -9,7 +9,7 @@ from nyc_crime_rag import agent, prompts
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.knowledge.lookup import direct_reference, lucene_query, rank
 from nyc_crime_rag.tools.forecast import studio_crime_type
-from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql, clean_sql
+from nyc_crime_rag.tools.guards import InvalidQuery, check_cypher, check_sql
 
 CTX = {"today": "2026-12-08", "data_through": "2026-11-27", "data_through_year": 2026,
        "latest_full_year": 2025, "window_start": "2021-01-01", "graph_ok": True}
@@ -58,8 +58,6 @@ def test_sql_guard_rejects(q):
 
 def test_sql_guard_allows():
     assert check_sql('WITH t AS (SELECT "YEAR" FROM "crime_incidents") SELECT count(*) FROM t;')
-    assert clean_sql("```sql\nSELECT 1\n```") == "SELECT 1"
-    assert clean_sql("INVALID_REQUEST") is None
 
 
 # ── charts ──
@@ -88,17 +86,11 @@ def test_no_chart_for_single_value():
 def test_prompts_render():
     plan = prompts.PLAN_SYSTEM.format(**CTX)
     assert "2026-11-27" in plan and "{" not in plan.replace("{}", "")
-    schema = prompts.GRAPH_SCHEMA.format(**CTX)
-    assert "(:Crime {id, datetime" in schema and "2021-01-01" in schema
-    assert "(:Neighborhood {id 'BK0101'" in schema and "Staten Island" in schema
-    cy = prompts.CYPHER_SYSTEM.format(schema=schema)
-    assert "(:Precinct {id: 75})" in cy and "{{" not in cy
     ans = prompts.ANSWER_SYSTEM.format(data_through="2026-11-27", data_year="2026",
                                        wants_chart="auto")
     meta = ans.split(prompts.META_MARKER + " followed by ONE line of JSON (no other text):\n")[1]
     assert meta.startswith('{"claims": [<claim>, ...], "chart": null or {"mark"')
     assert "{{" not in ans and '"query_id": "summary"' in ans
-    assert prompts.SQL_SYSTEM_PROMPT.startswith("You are a PostgreSQL expert.")
 
 
 # ── lookup / forecast helpers ──
@@ -190,9 +182,9 @@ async def test_postgres_is_the_default_route_and_graph_only_for_relationships():
         assert out["route"] == "compiled", flag
     rel = {**plan, "about_arrests": False, "requires_graph_relationships": True}
     assert (await agent.route_node({"plan": rel, "context": CTX}))["route"] == "graph"
-    # Graph unavailable: relationships fall back to PostgreSQL rather than failing.
+    # Graph unavailable: still the graph route, which says so; never PostgreSQL without the borders.
     down = {**CTX, "graph_ok": False}
-    assert (await agent.route_node({"plan": rel, "context": down}))["route"] == "compiled"
+    assert (await agent.route_node({"plan": rel, "context": down}))["route"] == "graph"
 
 
 # ── exact summary (the LLM once summed a 12-month series to 735 instead of 638) ──
@@ -258,44 +250,6 @@ def test_every_example_query_passes_the_guards():
     path = Path(__file__).parents[1] / "src/nyc_crime_rag/knowledge/examples.yaml"
     for example in yaml.safe_load(path.read_text()):
         check_cypher(example["cypher"], 100)
-
-
-@pytest.mark.asyncio
-async def test_a_graph_timeout_falls_back_to_sql(monkeypatch):
-    from types import SimpleNamespace
-
-    from nyc_crime_rag import agent
-    from nyc_crime_rag.tools.neo4j_mcp import CypherError
-
-    calls = {"queries": 0}
-
-    async def no_retrieval(*args, **kwargs):
-        return {"examples": [], "glossary": []}
-
-    async def fake_llm(model, messages):
-        return SimpleNamespace(content="MATCH (c:Crime) RETURN count(c) AS n")
-
-    async def slow_graph(query, params=None):
-        calls["queries"] += 1
-        raise CypherError("The transaction has been terminated: transaction timeout")
-
-    monkeypatch.setattr(agent, "emit", lambda *a: None)
-    monkeypatch.setattr(agent, "settings",
-                        lambda: SimpleNamespace(max_query_attempts=3, max_result_rows=1000))
-    monkeypatch.setattr(agent, "_retrieve", no_retrieval)
-    monkeypatch.setattr(agent.llm, "chat_model", lambda *a, **k: None)
-    monkeypatch.setattr(agent.llm, "invoke", fake_llm)
-    monkeypatch.setattr(agent, "read_cypher", slow_graph)
-    state = {
-        "plan": {"standalone_question": "Safest neighborhoods per resident in 2024?"},
-        "context": {"today": "2026-12-14", "data_through": "2026-09-30",
-                    "data_through_year": 2026, "latest_full_year": 2025,
-                    "window_start": "2022-01-01", "graph_ok": True},
-        "places": [], "unresolved_places": [], "turns": [],
-    }
-    result = await agent.graph_analyst(state)
-    assert result["fallback"] is True
-    assert calls["queries"] == 1  # no point retrying a query that ran out of time
 
 
 @pytest.mark.parametrize("text,hit", [

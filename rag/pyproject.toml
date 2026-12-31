@@ -33,3 +33,5 @@ packages = ["src/nyc_crime_rag"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Frozen by checksum (tests/contract/ordinary.sha256): the linter must never rewrite it.
+extend-exclude = ["tests/contract/ordinary.py"]
