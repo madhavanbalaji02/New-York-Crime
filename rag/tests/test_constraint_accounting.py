@@ -336,11 +336,12 @@ def _all_claims(sentence: str):
     """Writes `sentence` with {0}, {1}... as the figures of the rows, every cell correctly claimed."""
     def write(user: str) -> str:
         qid = re.search(r'"query_id": "(q_[0-9a-f]{10})"', user)[1]
-        cells = re.findall(r'"row_id": "r(\d+)"[^}]*?"(complaints|arrests|people_shot|share_pct)": ([\d.]+)', user)
-        nums = {int(i): float(v) if "." in v else int(v) for i, _, v in cells}
-        claims = [{"claim_type": "metric_value", "metric": c, "value": nums[int(i)], "unit": "percent" if c == "share_pct" else "count" if c == "people_shot" else c,
-                   "dimensions": {}, "evidence": {"query_id": qid, "row_id": f"r{i}", "column": c}} for i, c, _ in cells]
-        shown = [f"{nums[i]:,}" for i in sorted(nums)]
+        rows = re.findall(r'\{"row_id": "r(\d+)"([^}]*)\}', user)
+        cells = [(i, c, v) for i, r in rows for c, v in re.findall(r'"((?:earlier_|later_)?complaints|arrests|people_shot|share_pct)": ([\d.]+)', r)]
+        nums = [float(v) if "." in v else int(v) for *_, v in cells]
+        claims = [{"claim_type": "metric_value", "metric": c, "value": n, "unit": "percent" if c == "share_pct" else "count" if c == "people_shot" else c.split("_")[-1],
+                   "dimensions": {}, "evidence": {"query_id": qid, "row_id": f"r{i}", "column": c}} for (i, c, _), n in zip(cells, nums, strict=True)]
+        shown = [f"{n:,}" for n in nums]
         names = [m[1] for r in re.findall(r'\{"row_id": "r\d+"[^}]*\}', user) if (m := re.search(r': "([A-Z0-9][^"]*)"[,}]', r.split(",", 1)[1]))]
         said = sentence.replace("{A}", names[0] if names else "").replace("{B}", names[-1] if names else "").replace("{C}", names[1] if len(names) > 1 else "")  # the order rows came in
         return said.format(*shown) + "\n" + prompts.META_MARKER + "\n" + json.dumps({"claims": claims, "chart": None})

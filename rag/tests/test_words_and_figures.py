@@ -56,7 +56,7 @@ def test_dates_no_single_period_holds_are_asked_about(cur, dates):  # noqa: F811
 
 LIMITING = ["at work", "at school", "of students", "by a landlord", "against their own mother", "while it was raining", "for drug money", "that were reported late",
             "with nothing taken", "involving three suspects", "in the open", "by the same person", "in low-income neighborhoods", "on working days",
-            "in a typical week", "that went to trial", "at subway station entrances"]
+            "in a typical week", "that went to trial", "that happened to couriers", "that made the news", "involving e-bikes", "at subway station entrances"]
 
 
 @needs_pg
@@ -66,7 +66,7 @@ def test_an_everyday_word_that_limits_is_never_dropped(cur, limit):  # noqa: F81
 
 
 @needs_pg
-@pytest.mark.parametrize("asked", ["How many student robberies were there in 2025?", "How many car break-ins were there in 2025?", "How many purse snatchings were there in 2025?",
+@pytest.mark.parametrize("asked", ["How many student robberies were there in 2025?", "How many robberies happened to delivery drivers in 2025?", "How many car break-ins were there in 2025?", "How many purse snatchings were there in 2025?",
                                    "How many people were arrested more than once in 2025?", "Show cumulative robberies by month in 2025", "How many robberies a day were there in 2025?"])
 def test_a_measure_or_type_the_data_lacks_is_declined(cur, asked):  # noqa: F811
     declined(cur, [(asked, ROB)])
@@ -74,7 +74,8 @@ def test_a_measure_or_type_the_data_lacks_is_declined(cur, asked):  # noqa: F811
 
 @pytest.mark.parametrize("asked", [
     "My boss wants to know how many robberies there were in 2025", "How many robberies were there in 2025? It's for my students", "I work in Queens, how many robberies were there in 2025?",
-    "For a school project, how many robberies were there in Queens?", "I'm late for a meeting, robberies in 2025 please", "My landlord asked me about robberies in Queens"])
+    "For a school project, how many robberies were there in Queens?", "I'm late for a meeting, robberies in 2025 please", "My landlord asked me about robberies in Queens",
+    "How many robbery reports did the police take in 2025?", "How many times was someone robbed in 2025?"])
 def test_the_same_words_around_a_question_limit_nothing(asked):
     assert accounting.unknown(asked, has_types=True) == [] if hasattr(accounting, "unknown") else limits.unsupported({**ROB, "places": [], "dimensions": []}, asked) == []
 
@@ -163,22 +164,24 @@ def test_other_words_for_a_border_mean_a_border(words):
 BKN = ("How many robberies were there in Brooklyn in 2025?", {**ROB, "places": ["Brooklyn"]})
 RANK = ("Which borough had the most robberies in 2025?", {**ROB, "dimensions": ["borough"], "metric": "ranking", "sort": "desc"})
 TOP3 = ("Top 3 precincts for robbery in 2025", {**ROB, "dimensions": ["precinct"], "metric": "ranking", "sort": "desc", "top_n": 3})
+CHANGE = ("How did robberies change from 2024 to 2025 in Queens?", {**ROB, "places": ["Queens"], "metric": "percent_change", "comparison": "between_periods", **Y(2024, 2025)})
 WRONG = [
     (BKN, "Brooklyn had {0} robberies in 2025.", [
         "Brooklyn had {0} robberies in the first half of 2025.", "Brooklyn had {0} robberies per month in 2025.", "Brooklyn had {0} robberies in the winter of 2025.",
         "Brooklyn had {0} violent crimes in 2025.", "Brooklyn had {0} crimes of all types in 2025.", "Brooklyn had {0} carjackings in 2025.",
         "Brooklyn had {0} robbery convictions in 2025.", "Brooklyn had {0} unsolved robberies in 2025.", "In Brooklyn, {0} people were robbed in 2025.",
         "Brooklyn had {0} robberies in 2025, the most of any borough.", "Citywide there were {0} robberies in 2025.", "Brooklyn had {0} robberies in 2025, more than Queens.",
-        "Brooklyn had {0} robberies in 2025, and nobody was hurt."]),
+        "Brooklyn had {0} robberies in 2025, and nobody was hurt.", "Brooklyn had {0} new robberies in 2025."]),
     (RANK, "{A} had the most robberies in 2025, with {0}. {C} was second with {1}.", [
         "{A} ranked second with {0} robberies in 2025.", "{C} had more robberies than {A} in 2025: {1} and {0}.", "{C} came last with {1} robberies in 2025.",
-        "{A} outpaced every borough in robberies in 2025, with {0}."]),
+        "{A} outpaced every borough in robberies in 2025, with {0}.", "Every borough had more than {0} robberies in 2025."]),
+    (CHANGE, "Robberies in Queens went from {0} in 2024 to {1} in 2025.", ["Robberies in Queens doubled from {0} in 2024 to {1} in 2025.", "Robberies in Queens went from {1} in 2024 to {0} in 2025."]),
     (TOP3, "The {A} had {0} robberies in 2025, followed by the {C} with {1}.", ["The {C} had {1} robberies in 2025, followed by the {A} with {0}.", "The {C} ranked third with {1} robberies in 2025."]),
 ]
 
 
 @needs_pg
-@pytest.mark.parametrize(("turn", "good", "wrong"), WRONG, ids=["one area", "ranking", "top 3"])
+@pytest.mark.parametrize(("turn", "good", "wrong"), WRONG, ids=["one area", "ranking", "change", "top 3"])
 def test_a_claim_in_words_must_be_true_of_the_rows(cur, turn, good, wrong):  # noqa: F811
     r = pipeline.converse(cur, [turn], writer=_all_claims(good))[-1]
     assert r.status == "passed", r.problems

@@ -227,6 +227,9 @@ def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Itera
             if (hit := _negates(toks, i)) is not None:
                 found.append((i, hit))
             continue
+        if _clause(toks, i):
+            found.append((i + 1, min(i + 3, len(toks) - 1)))
+            continue
         if t.tag == "situated":
             if _situates(toks, i):
                 found.append((i, i))
@@ -238,13 +241,23 @@ def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Itera
     return Account(supported=[t.text for t in toks if t.tag == "known"], ambiguous=_phrases(toks, found, text))
 
 
+_BEFALL = re.compile(r"(?:happen(?:ed|s|ing)?|occurr?(?:ed|s|ing)?|done|inflicted|committed)", re.IGNORECASE)
+_PLAIN_CLAUSE = _w("happened happen occurred occur took take reported recorded filed registered logged were was are is be been have had has get got the a an you i we they there nypd police people can could would do did does counted count")
+
+
+def _clause(toks: list[_Tok], i: int) -> bool:
+    """"robberies that made the news": a clause of its own says which ones, in ordinary words."""
+    return toks[i].text.lower() in ("that", "which") and 0 < i < len(toks) - 1 and toks[i - 1].tag == "noun" and toks[i + 1].tag == "plain" \
+        and toks[i + 1].text[:1].isalpha() and toks[i + 1].text.lower() not in _PLAIN_CLAUSE
+
+
 def _situates(toks: list[_Tok], i: int) -> bool:
     """Does an everyday word stand where a limit stands: right before the counted noun, or tied to it?"""
     j = i + 1
     while j < len(toks) and (toks[j].tag in ("situated", "unknown", "known") or toks[j].text == "-") and j - i < 4:
         j += 1
     if j < len(toks) and toks[j].tag == "noun" and toks[j].a - toks[i].b < 25 and toks[i].text.lower() not in ("work", "working", "stand", "single", "big", "small", "good", "bad", "long", "hard", "quick", "fast", "little",
-                                                                                                            "police", "public", "unique", "buy", "living", "early", "visit", "home", "fun", "class", "government"):
+                                                                                                            "police", "someone", "somebody", "anybody", "nobody", "public", "unique", "buy", "living", "early", "visit", "home", "fun", "class", "government"):
         return i == 0 or toks[i - 1].text.lower() not in ("my", "our", "for", "as")
     if toks[i].text.lower() in ("home", "public", "police") and i + 1 < len(toks) and toks[i + 1].tag == "noun" and toks[i].text.lower() == "home":
         return True
@@ -263,7 +276,8 @@ def _situates(toks: list[_Tok], i: int) -> bool:
         j -= 1
     if j < 0:
         return False
-    if toks[j].tag == "tie" or toks[j].tag == "noun" and any(x.tag == "aux" for x in toks[j + 1:i]):
+    whoever = toks[i].text.lower() in ("police", "government", "someone", "somebody", "anybody", "nobody")  # "did the police take", "was someone robbed"
+    if toks[j].tag == "tie" or not whoever and toks[j].tag == "noun" and any(x.tag == "aux" for x in toks[j + 1:i]):
         k = j if toks[j].tag == "noun" else j - 1
         # what is tied must be the thing counted, a few words back at most ("robberies reported at work")
         return any(x.tag == "noun" for x in toks[max(0, k - 5):k + 1]) and not any(x.tag == "stop" for x in toks[max(0, k - 5):j])
@@ -316,12 +330,14 @@ def _limits(toks: list[_Tok], i: int, subject: bool, has_types: bool) -> bool:
     # after a word that ties it to the count: "of delivery workers", "that involved a cell phone"
     j = i - 1
     while j >= 0 and (toks[j].tag in ("unknown", "aux", "not") or toks[j].text.lower() in _DET or toks[j].text in "-'’\"“”$%"
-                      or toks[j].text.lower() in _ORDINARY_ALL and toks[j].tag == "plain" and j == i - 1):
+                      or len(toks[j].text) == 1 and toks[j].text.isalpha() or toks[j].text.lower() in _ORDINARY_ALL and toks[j].tag == "plain" and j == i - 1):
         if toks[j].tag == "stop":
             return False
         j -= 1
     if j >= 0 and toks[j].tag == "tie":
         return True
+    if j > 0 and toks[j].text.lower() == "to" and _BEFALL.fullmatch(toks[j - 1].text):
+        return True  # "robberies that happened to couriers"
     if j >= 0 and toks[j].tag == "noun" and any(x.tag == "aux" for x in toks[j + 1:i]):
         return True  # "the robberies were random"
     # an area cut down: "Brooklyn waterfront"
