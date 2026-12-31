@@ -1704,7 +1704,7 @@ async def answer(state: State) -> dict:
         spec = meta.get("chart")
         if state.get("route") == "pattern":
             spec = {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}
-        if spec and validation["status"] != "code_built":
+        if spec and validation["status"] not in ("code_built", "composed"):
             spec = {**spec, "title": chart_title(spec, columns)}  # never the model's own title
         chart = build_chart(spec, columns, rows)
         if state.get("route") == "pattern":
