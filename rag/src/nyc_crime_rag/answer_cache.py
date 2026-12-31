@@ -44,7 +44,7 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
 # 5-public: only answers that passed the response boundary; earlier entries are never replayed.
-CACHE_SCHEMA = "5-public-3"  # -3: an answer belongs to its question. -2: typed public events. 5: "when to go" answers are a fixed limitation or a code-built pattern
+CACHE_SCHEMA = "5-public-4"  # -3: an answer belongs to its question. -2: typed public events. 5: "when to go" answers are a fixed limitation or a code-built pattern
 PLAN_FIELDS = ("intent", "dataset", "metric", "dimensions", "time_grain", "comparison", "top_n",
                "sort", "requires_graph_relationships", "law_category", "completed",
                "subway_premises", "role", "age_group", "sex", "shooting_measure", "crime_types",
@@ -138,7 +138,8 @@ def scrub_turn(turn: dict) -> dict:
 def scrub_last(last: dict) -> dict:
     sem = {k: v for k, v in (last.get("semantic") or {}).items() if k != "standalone_question"}
     # No user wording and no coordinates: a geocoded address keeps only its area entities.
-    places = [{k: v for k, v in p.items() if k not in ("mentioned", "point")}
+    # The area's own name stands in for the words used, so a follow-up can still build on it.
+    places = [{**{k: v for k, v in p.items() if k != "point"}, "mentioned": str((p.get("primary") or {}).get("name") or "")}
               for p in last.get("places", [])]
     return {**last, "semantic": sem, "places": places}
 

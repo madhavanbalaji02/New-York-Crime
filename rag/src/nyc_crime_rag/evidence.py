@@ -177,7 +177,7 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
             problems.append(f"'{m.group(0)}': {why}")
     if not answer.strip():
         problems.append("the reply has no text")
-    if ev.rows and _NOTHING.search(answer) and not _shows_none(ev):
+    if (ev.rows and not _shows_none(ev) or not ev.query) and _NOTHING.search(answer):
         problems.append("says that nothing was found, but the query returned figures")
     if people.names(answer, resolve.place_like) or _PERSON_CLAIM.search(answer):
         problems.append("says something about one person")

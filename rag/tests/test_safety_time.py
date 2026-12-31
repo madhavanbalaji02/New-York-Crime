@@ -511,7 +511,8 @@ async def test_a_new_question_after_the_limitation_goes_to_the_planner_and_close
     rec.planner.append({"standalone_question": "hello there, what can you do?", "intent":
                         "greeting"})
     events = await ask("hello there, what can you do?")
-    assert done(events)["route"] == "none" and rec.model_calls == 1 and rec.writer_calls >= 1
+    assert done(events)["route"] == "none" and rec.model_calls == 1
+    assert rec.writer_calls == 0  # a greeting is written by code
     assert await pending_of() == {}
     # "1" is now an ordinary message again (the planner gets it)
     rec.planner.append({"standalone_question": "1", "intent": "greeting"})

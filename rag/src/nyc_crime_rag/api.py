@@ -102,7 +102,7 @@ async def lifespan(app: FastAPI):
         await postgres.close_pools()
 
 
-app = FastAPI(title="NYC crime chatbot", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="NYC crime chatbot", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 async def _touch_thread(thread_id: str) -> None:

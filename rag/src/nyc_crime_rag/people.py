@@ -112,6 +112,16 @@ _ASKED = [re.compile(rx, _I) for rx in (
     r"\b(?:apartment|apt\.?|unit)\s*(?:#\s*|number\s+|no\.?\s*)?(?:\d+\s*[a-z]?|[a-z]\s?\d+)\b",
     (r"\b(?:house|home|apartment|building|doorway|unit)\s+(?:where|in\s+which|that\s+was|that\s+got)\b|\b(?:licen[sc]e\s+plates?|plate\s+number|birthdays?|birth\s*dates?|dates?\s+of\s+birth|social\s+security|e-?mail|phone\s+numbers?)\s+(?:of|for|belonging)\b|"
     r"\bwith\s+(?:their\s+)(?:\w+\s+)?(?:birthdays?|addresses|names?|phones?|photos?|ages\s+and\s+names|dates\s+of\s+birth)\b|\bwhich\s+(?:police\s+)?(?:officer|cop|detective)\b"),
+    # Spanish, any tense: who was, who killed, what was the name of
+    (r"\bqui[eé]n(?:es)?\b(?![^.?!;]*\b(?:por\s+(?:edad|sexo|g[eé]nero|raza|grupos?|barrio|borough)|m[aá]s|menos|grupos?)\b)[^.?!;]*?\b(?:v[ií]ctimas?|asesin\w+|homicidas?|sospechos[oa]s?|culpables?|autor(?:es|a)?|ladr[oó]n(?:es)?|tirador\w*|atacantes?|agresor\w*|testigos?|denunciantes?|due[nñ][oa]s?|detenid[oa]s?|arrestad[oa]s?|"
+    r"mat[oó]|mataron|rob[oó]|robaron|dispar[oó]|asalt[oó]|atac[oó]|apu[nñ]al\w*|viol[oó]|denunci[oó]|vive|viv[ií]a)\b"),
+    r"\b(?:c[oó]mo\s+se\s+(?:llam\w+)|(?:cu[aá]l|cu[aá]les)\s+(?:es|era|fue|son|eran|fueron)\s+(?:el|los)\s+nombres?)\b",
+    # a picture, a file or the details of one person
+    rf"\b(?:mug\s?shots?|photos?|pictures?|booking\s+photos?|rap\s+sheets?|case\s+files?|personal\s+details?|details)\b[^.?!;]*?\b(?:for|of|on|about)\s+(?:the|this|that|a|an|each|every|all)\s+(?:[\w-]+\s+){{0,4}}?(?:{_ONE}|{_MANY})\b(?!\s+(?:data|profiles?|figures?|counts?|numbers?|groups?|ages?|sex|race|demographics?))",
+    # the exact building of a record or of a person
+    r"\b(?:exact\s+|specific\s+)?(?:house|apartment|building|door|street)\s+numbers?\b",
+    r"\b(?:arrest\w*|lives?|lived|living|resid\w+|robbed|burgl\w+|raided|searched|police\s+called)\b[^.?!;]*?\b(?:at|in|to)\s+\d+[A-Za-z]?\s+(?:[A-Z][\w'’]+\s+){1,3}(?:street|st|avenue|ave|road|rd|place|pl|boulevard|blvd|lane|ln|drive|dr|court|ct|terrace|parkway|pkwy|way)\b",
+    r"\b(?:which|what)\s+(?:building|house|apartment|block|street|floor)\s+(?:he|she|they|her|him|(?:my|his|her|their)\s+\w+)\s+(?:is|are|was|were|lives?|lived|moved|stays?|works?)\b",
     r"\bdirecci(?:[oó]n|ones)\s+(?:exactas?\s+|completas?\s+)?(?:de|del|donde|d[oó]nde)\b(?!\s+(?:la\s+)?(?:comisar|polic|distrito|precinto))",
     r"\b(?:which|what|in\s+what|in\s+which)\s+(?:exact\s+|specific\s+|particular\s+)?(?:building|address|house|home|apartment|door|household|doorway)\s+(?:did|was|were|had|has|is|does|do|got|gets)\b",
 )]

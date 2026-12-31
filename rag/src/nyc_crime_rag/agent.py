@@ -36,8 +36,9 @@ from nyc_crime_rag import (
     response,
     safety,
     semantic,
+    standing,
 )
-from nyc_crime_rag.charts import build_chart
+from nyc_crime_rag.charts import build_chart, chart_title
 from nyc_crime_rag.compiler import Clarify, Compiled, comparison_windows, compile_plan, plan_period
 from nyc_crime_rag.config import settings, today_ny, window_start
 from nyc_crime_rag.evidence import Evidence, data_only_answer, validate_answer
@@ -445,6 +446,8 @@ async def plan_node(state: State) -> dict:
             plan = await llm.invoke(model, [SystemMessage(system), HumanMessage(user)])
             turn_metrics().llm_calls += 1
         turn_metrics().set(planner="model")
+        if plan.clarification:  # that a question is needed, never the planner's own words for it
+            plan.clarification = standing.question(safety.language(state["message"]))
     if plan.wants_chart == "no" and not _NO_CHART.search(state["message"]):
         plan.wants_chart = "auto"
     if plan.intent == "data" and not plan.other_dataset and (
@@ -528,7 +531,7 @@ async def route_node(state: State) -> dict:
                 if res.get("ambiguous") and not plan.get("clarification"):
                     options = res["ambiguous"]
                     plan = {**plan, "clarification": (
-                        f'"{name}" matches several neighborhoods: '
+                        f'{standing.named(name, state.get("message", ""))} matches several neighborhoods: '
                         + ", ".join(options[:-1]) + f" and {options[-1]}. Which one do you "
                         "mean (or say \"all of them\")?")}
                 if res.get("primary"):
@@ -558,7 +561,7 @@ async def route_node(state: State) -> dict:
         plan = semantic.normalize({**plan, "intent": "data"}, state["message"])
     if unresolved and intent == "data" and not plan.get("clarification"):
         # Never answer for fewer places than were asked about without saying so.
-        names = ", ".join(f'"{u}"' for u in unresolved)
+        names = " and ".join(dict.fromkeys(standing.named(u, state.get("message", "")) for u in unresolved))
         plan = {**plan, "clarification": (
             f"I couldn't find {names} among New York City's neighborhoods, precincts, council "
             "districts or boroughs. Could you give a neighborhood name, a precinct number or a "
@@ -695,10 +698,11 @@ def _places_text(places: list[dict], unresolved: list[str]) -> str:
         prim = p["primary"]
         kind = {"neighborhood": "neighborhood", "precinct": "precinct",
                 "council_district": "council district", "borough": "borough"}
-        line = (f'- "{p["mentioned"]}" -> {kind[prim["area_type"]]} '
+        said = p.get("mentioned") or prim["name"]
+        line = (f'- "{said}" -> {kind[prim["area_type"]]} '
                 f'{prim["name"]!r} (id {prim["id"]}, label {prim["label"]})')
         if p.get("point"):
-            line = (f'- "{p["mentioned"]}" -> the building/address {p["point"]["label"]!r}, '
+            line = (f'- "{said}" -> the building/address {p["point"]["label"]!r}, '
                     f'which lies in {kind[prim["area_type"]]} {prim["name"]!r} (id {prim["id"]}, '
                     f'label {prim["label"]}); use that area for counts and say so')
         others = [c for c in p["candidates"] if c["profile_id"] != prim["profile_id"]]
@@ -1637,6 +1641,13 @@ async def answer(state: State) -> dict:
     elif state.get("outcome") in ("no_valid_query", "query_error"):
         # The lookup failed: nothing is known, so nothing is written about it (no model call).
         text, outcome = response.QUERY_FAILED_REPLY, state["outcome"]
+    elif plan.get("intent") in ("greeting", "off_topic", "definition") and not state.get("query"):
+        # No figures, so nothing could check a model's words: said by code or by the glossary.
+        lang, through = safety.language(state.get("message", "")), str(state["context"]["data_through"])
+        outcome = "off_topic" if plan["intent"] == "off_topic" else "answered"
+        text = standing.definition(state.get("message", ""), state.get("glossary") or [], lang) if plan["intent"] == "definition" else \
+            (standing.greeting if plan["intent"] == "greeting" else standing.off_topic)(lang, through)
+        validation = {"status": "code_built", "problems": []}
     else:
         ev = build_evidence(state)
         coded = _code_built_forecast(state, ev)
@@ -1693,9 +1704,9 @@ async def answer(state: State) -> dict:
         spec = meta.get("chart")
         if state.get("route") == "pattern":
             spec = {"mark": "bar", "x": "hour", "y": columns[-1], "x_type": "ordinal"}
+        if spec and validation["status"] != "code_built":
+            spec = {**spec, "title": chart_title(spec, columns)}  # never the model's own title
         chart = build_chart(spec, columns, rows)
-        if chart and (response.leak(response.titles(chart)) or not response.plain_sentence(response.titles(chart))):  # the title is the model's own text
-            chart = build_chart({**spec, "title": ""}, columns, rows)
         if state.get("route") == "pattern":
             chart = safety.pattern_chart(chart, state["pattern"], state["pattern"].get("lang", "en"))
     chart = response.public_chart(chart) if chart else None
