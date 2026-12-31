@@ -3,6 +3,7 @@ out again, from the rows alone, whether what it says is true."""
 
 import dataclasses
 import re
+from types import SimpleNamespace
 
 import pytest
 from contract import ordinary, pipeline, regressions, world
@@ -317,8 +318,15 @@ def test_a_new_compstat_week_is_a_new_version():
     assert len(keys) == 2
 
 
-def test_a_failed_lookup_is_never_called_no_records(monkeypatch):
-    assert "can't say whether there are any records" in agent.QUERY_FAILED_REPLY
+@pytest.mark.parametrize("outcome", ["query_error", "no_valid_query"])
+@pytest.mark.asyncio
+async def test_a_failed_lookup_is_never_called_no_records(monkeypatch, outcome):
+    monkeypatch.setattr(agent, "emit", lambda *a: None)
+    monkeypatch.setattr(agent, "settings", lambda: SimpleNamespace(history_turns=5, max_result_rows=1000, llm_rows=30))
+    out = await agent.answer({"message": "How many robberies?", "context": {"data_through": "2026-11-27"}, "places": [], "turns": [],
+                              "plan": {"intent": "data", "metric": "count", "standalone_question": ""}, "route": "compiled", "query": "SELECT 1", "outcome": outcome})
+    assert out["answer"] == agent.QUERY_FAILED_REPLY and out["outcome"] == outcome
+    assert "can't say whether there are any records" in out["answer"]
 
 
 def test_a_replayed_place_can_be_followed_up():
@@ -340,3 +348,11 @@ def test_a_place_only_the_planner_named_is_not_repeated(words):
 def test_the_fallback_table_says_subway_only():
     ev = Evidence("How many?", "data", query="SELECT 1", columns=["robberies"], rows=[{"robberies": 3}], row_count=1, scope={"filters": {"subway_premises": True}})
     assert "Location: subway only" in data_only_answer(ev)
+
+
+@needs_pg
+def test_a_share_says_its_whole(cur):  # noqa: F811
+    r = pipeline.converse(cur, [("What share of the robberies in 2024 were in Brooklyn?",
+                                 {"places": ["Brooklyn"], "metric": "share", **ROB, "time_start": "2024-01-01", "time_end": "2024-12-31"})])[-1]
+    assert re.match(r"Of the [\d,]+ reported robberies in New York City in 2024, [\d,]+ \([\d.]+%\) were in Brooklyn", r.answer)
+    assert "Whole:" in data_only_answer(agent.build_evidence(r.final))  # and so does the fallback
