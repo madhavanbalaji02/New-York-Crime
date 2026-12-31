@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass, field
 
 from nyc_crime_rag import claims as claim_rules
+from nyc_crime_rag import response
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
 _BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
@@ -263,8 +264,9 @@ def data_only_answer(ev: Evidence) -> str:
     if head:
         lines.append(" · ".join(head) + ".")
     if not ev.rows:
-        lines.append("No records matched this question.")
-        return "\n\n".join(lines)
+        if not ev.query:  # nothing was looked up, so nothing can be said about records
+            return response.NO_FIGURES_REPLY
+        return "\n\n".join(["No records matched this question.", *lines[1:]])
     metric_cols = _metric_cols(ev)
     dim_cols = [c for c in ev.columns if c not in metric_cols]
     if ev.comparison and all(

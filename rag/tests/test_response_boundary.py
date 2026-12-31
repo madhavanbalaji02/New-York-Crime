@@ -628,8 +628,8 @@ def test_the_published_glossary_is_not_internal():
 
 
 @pytest.mark.parametrize("text", [
-    "The column is INCIDENT_DATE.", "It reads KY_CD and AGENT_PG_PASSWORD.", "KY_CD is set by GROQ_API_KEY"])
-def test_other_upper_case_names_stay_internal(text):
+    "Set MAX_RESULT_ROWS first.", "It reads KY_CD and AGENT_PG_PASSWORD.", "KY_CD is set by GROQ_API_KEY"])
+def test_other_upper_case_names_stay_internal(text):  # the published NYPD field names are public
     assert response.leak(text) == "environment"
 
 

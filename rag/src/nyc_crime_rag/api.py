@@ -60,6 +60,8 @@ app_state: dict = {}
 async def lifespan(app: FastAPI):
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for name in ("httpx", "httpcore"):  # they log whole addresses, and a geocoder's holds what was typed
+        logging.getLogger(name).setLevel(logging.WARNING)
     s = settings()
     Langfuse(tracing_enabled=bool(s.langfuse_public_key and s.langfuse_secret_key))
     await postgres.open_pools()
@@ -78,7 +80,7 @@ async def lifespan(app: FastAPI):
     try:
         await retrieval.check_model()
     except Exception as exc:  # noqa: BLE001 - degrade (no retrieval), don't crash
-        log.error("embedding model check failed: %s", exc)
+        log.error("embedding model check failed: %s", type(exc).__name__)
     tasks = TaskRegistry()
     app_state.update(graph=agent.build_graph(saver), saver=saver, cp_pool=cp_pool, tasks=tasks,
                      capacity=Capacity(s.max_active_turns, s.max_waiting_turns,
@@ -193,7 +195,13 @@ class ChatRequest(BaseModel):
 
 
 def _sse(event: str, data) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+    """One event as sent. The only way onto the stream: whatever is handed in is rebuilt from its
+    public fields (response.public_event), and what has none becomes an empty comment."""
+    shown = response.public_event({"event": event, "data": data})
+    if shown is None:
+        log.error("an event was withheld from the stream")  # never its kind or content
+        return ": withheld\n\n"
+    return f"event: {shown['event']}\ndata: {json.dumps(shown['data'])}\n\n"
 
 
 def _busy(status: int, retry_after: int, message: str) -> JSONResponse:
@@ -213,8 +221,8 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
         return False
     if not hit:
         return False
-    events, turn, last = hit
-    if not response.replayable(events, turn):
+    events, turn, last = hit if isinstance(hit, tuple | list) and len(hit) == 3 else (None, None, None)
+    if not response.replayable(events, turn) or not isinstance(last, dict):
         log.error("stored answer not replayed: it does not pass the response boundary")
         return False
     turn = {**turn, "question": message, "standalone_question": message}
@@ -333,7 +341,7 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
             if mode == "custom":
                 event = response.public_event(chunk)
                 if event is None:
-                    log.error("an event of an unknown kind was not sent")
+                    log.error("an event that is not public was not sent")
                     continue
                 await channel.send(event)
                 recorded.append(event)
