@@ -76,7 +76,7 @@ def _turn(monkeypatch, message: str, form: dict, draft: str) -> tuple[dict, str]
         if state["route"] == "compiled":
             state |= await agent.compiled_analyst(state)
         elif state["route"] not in ("clarify", "none"):
-            state |= {"outcome": "error", "error": MARK, "rows": [], "columns": []}  # a border map that is down
+            state |= {"outcome": "query_error", "error": MARK, "rows": [], "columns": []}  # a border map that is down
         return state | await agent.answer(state)
 
     out = asyncio.run(run())
