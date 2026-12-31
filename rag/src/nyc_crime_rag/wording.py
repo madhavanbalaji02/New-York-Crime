@@ -27,14 +27,14 @@ census change changed changes chart city city's citywide city-wide clear close c
 cover covered covering covers crime crimes current currently daily data database dataset date dates day days decline declined decrease decreased department difference different differences district districts do does doing done down drop dropped due during
 each equal equals estimate estimates even every exact exactly except excludes excluded excluding fall fallen falls fell few fewer fewest figure figures filed final first followed following for from full gave give given gives go going greater greatest group groups grew
 had has have here high higher highest hour hours how however i if in incident incidents include included includes including increase increased increases indicate instead into is it its itself just know known large larger largest later latest lead leading least led less like limited list listed little low lower lowest
-made make makes many match matched matching may mean means measured measures meet met might month monthly months more most much name named namely near nearly need neighborhood neighborhoods neither new next no none nor not note noted notes nothing now number numbers nyc nypd nypd's nypd’s
+made make makes many match matched matching may mean means measured measures meet met might month monthly months more most much name named namely near nearly need neighborhood neighborhoods neither next no none nor not note noted notes nothing now number numbers nyc nypd nypd's nypd’s
 occur occurred occurring occurs of offense offenses offence offences official on once one ones only or order other others our out over overall own part people per percent percentage period periods place placed places please plus point points police population precinct precincts previous
 provide provided publicly published question questions range ranged ranges rank ranked ranking ranks rate rates rather ratio recent record recorded records register registered relative remained report reported reports resident residents respectively result results rise risen rose round rounded roughly row rows runs
 same saw second see seen separate separately share shared show showed showing shown shows single slight slightly small smaller smallest so some specific specifically stand stands states station stations still stood such sum summary table than that the their them then there these they third this those though three through throughout thus tied ties time times to together top total totaled totaling totalled totals two
 type types under unchanged until up us use used uses using value values versus vs was we went were what when where whether which while who whole whose will with within without would year year's years year’s yes york you your zero
 fourth fifth sixth seventh eighth ninth tenth four five six seven eight nine ten
 thousand million hundred things ordered sorted capped measure measures personal risk say says why yet written could verified verify full-year single-year whether percent-change contrast slight margin close closely
-steady flat remains remain stayed net gap apart least never confirmed several related details detail file information statistics address location locations adjusted returned query selected description classification must might shootings arrests victims victim subway across-the-board highest-ranking non exclude left missing half twice double doubled peak peaked accounting made-up make-up respective behind-the-scenes
+steady flat remains remain stayed net gap apart least never confirmed several related details detail file information statistics address location locations adjusted returned query selected description classification must might shootings arrests victims victim subway across-the-board highest-ranking non exclude left missing half twice double doubled tripled halved peak peaked accounting made-up make-up respective behind-the-scenes
 january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday
 don't doesn't isn't aren't can't cannot didn't wasn't weren't won't i'm it's that's there's what's
 st nd rd th s t am pm m p k noon midnight
@@ -45,9 +45,12 @@ robos robo residentes habitantes barrio distrito comisaría seguido seguida luga
 delitos delito incidentes incidente arrestos arresto detenciones personas tiroteos asesinatos asesinato homicidios homicidio asaltos asalto agresiones agresión hurtos hurto violaciones violación graves grave vehículos vehículo completo completa durante periodo período incluye incluyen cubre cubren total totales suma sumaron alcanzó son fue es un una dos tres cuatro cinco seis siete ocho nueve diez
 """)
 # In a sentence only when the question or the evidence says them too, whatever vocabulary holds.
+_SCALE = (  # words for a size of change: (words, the later figure as a share of the earlier, at least, at most)
+    (re.compile(r"\bdoubl(?:ed|ing)\b", re.IGNORECASE), 1.85, 2.15), (re.compile(r"\btripl(?:ed|ing)\b", re.IGNORECASE), 2.8, 3.2), (re.compile(r"\bhalved\b", re.IGNORECASE), 0.45, 0.55))
+_EVERY = re.compile(r"\b(?:every|each|all|no|none)\b[^.;]*?\b(?P<w>more|fewer|less|above|below|over|under)\b(?:\s+than)?\s+(?P<n>\d[\d,]*(?:\.\d+)?)", re.IGNORECASE)
 _HELD_BACK = _w("half quarter since violent property noon midnight last")
 _TOKEN = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
-_SKIP = re.compile(r"https?://\S+|`[^`]*`|\b[a-z]+(?:_[a-z0-9]+)+\b|\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE)
+_SKIP = re.compile(r"\bnew\s+york(?:\s+city)?\b|https?://\S+|`[^`]*`|\b[a-z]+(?:_[a-z0-9]+)+\b|\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE)
 _UNIT = r"(?P<u>hour|day|week|month|quarter|year|night|hora|d[ií]a|semana|mes|a[nñ]o)"
 _PER_UNIT = re.compile(rf"\b(?:per|each|every|an?|por|cada|al)\s+(?:single\s+)?{_UNIT}\b|\b(?P<ly>hourly|daily|weekly|monthly|quarterly|yearly|annual(?:ly)?|nightly)\b", re.IGNORECASE)
 _LY = {"hourly": "hour", "daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "yearly": "year", "annual": "year", "annually": "year", "nightly": "night"}
@@ -184,6 +187,23 @@ def _order_claims(sentence: str, ev, table: rules.Table, question: str) -> list[
                 out.append(f"says {m['w']} than the other period, which the rows contradict")
         else:
             out.append(f"compares ('{m['w']} than') with something the result does not hold")
+    if values and len(values) > 1 and (m := _EVERY.search(sentence)):
+        n, high = float(m["n"].replace(",", "")), m["w"].lower() in ("more", "above", "over")
+        hold = [v > n if high else v < n for v in values.values()]
+        if any(hold) if m[0].lower().startswith("no") else not all(hold):
+            out.append(f"says '{m[0]}', which is not true of every row")
+    if table.comparison and len(table.rows) == 1:
+        row = table.rows[0]
+        ratios = [row[c] / row[e] for c in row if c.startswith("later_") and isinstance(row[c], int | float) and isinstance(row.get(e := c.replace("later_", "earlier_", 1)), int | float) and row[e]]
+        for rx, low_end, top in _SCALE:
+            if ratios and (m := rx.search(sentence)) and not any(low_end <= r <= top for r in ratios):
+                out.append(f"says '{m[0]}', which the figures do not show")
+        first_period = rules.period_bounds(str(row.get("earlier_period") or ""))
+        second = rules.period_bounds(str(row.get("later_period") or ""))
+        said_years = {int(y) for y in re.findall(r"\b((?:19|20)\d\d)\b", sentence)}
+        if first_period and second and first_period[1].year != second[0].year and said_years == {first_period[0].year} and first_period[0].year == first_period[1].year \
+                and re.search(r"%|\bpercent\b", sentence) and re.search(r"\b(?:fell|rose|dropped|declined|increased|decreased|down|up|changed|grew)\b", sentence, re.IGNORECASE):
+            out.append(f"gives the change to {min(said_years)}, but it is the change after it")
     if (f := re.search(r"\bfollowed\s+by\b", sentence, re.IGNORECASE)) and values:
         first, then = [x for x in said if x[1] <= f.start()][-1:], [x for x in said if x[0] >= f.end()][:1]
         if first and then and first[0][2] in values and then[0][2] in values and values[first[0][2]] != values[then[0][2]] \
