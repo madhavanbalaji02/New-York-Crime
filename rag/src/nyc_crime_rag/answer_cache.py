@@ -43,7 +43,7 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 )"""
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
-CACHE_SCHEMA = "6"  # 6: compiler only; answers cover exactly the places and limits asked
+CACHE_SCHEMA = "7"  # 7: compiler only; every limit in the words is kept or declined
 # The plan hash covers every field except these: free text, and names that are hashed as resolved
 # areas instead. A new plan field is therefore part of the key without anyone remembering it.
 PLAN_TEXT = frozenset({"standalone_question", "reason", "clarification", "places", "buildings",

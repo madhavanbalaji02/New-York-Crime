@@ -96,7 +96,11 @@ that plan and resolves its parts:
 A compiler then turns the plan into one parameterised, read-only SELECT. No user text and no
 model-chosen identifier is spliced into SQL, and no model writes a query. Every limit in the
 question (place, dates, crime type, age, subway and so on) must be used by the compiled query;
-if one can't be applied, the chat says which and gives no figure. Compiled SQL also passes a
+if one can't be applied, the chat says which and gives no figure. Words the chat doesn't know are
+declined by name only where they would narrow what is counted ("robberies of taxi drivers"), so
+ordinary talk around a question is left alone. A declined limit stays open in the conversation
+until it is dropped or replaced, and a street or address is refused with the surrounding
+neighborhood offered as a separate, wider alternative. Compiled SQL also passes a
 sqlglot guard and runs as a read-only role with a 15-second timeout. For questions about
 bordering areas, one fixed query reads the borders from Neo4j through a read-only MCP server,
 and the counts still come from compiled SQL.

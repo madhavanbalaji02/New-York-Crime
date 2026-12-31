@@ -8,33 +8,51 @@ limit no field can express ("on weekends", "at gunpoint", "each day") is decline
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
-from nyc_crime_rag import semantic
+from nyc_crime_rag import accounting, dates, scope, semantic
+from nyc_crime_rag.compiler import Unsupported
+from nyc_crime_rag.resolve import dates_in
+from nyc_crime_rag.resolve import today_nyc as resolve_today
 
 _CLOCK = r"\d{1,2}(?::\d{2})?\s*(?:[ap]\.?\s?m\b\.?|o['’]?clock)"
-_WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?"
+_WEEKDAY = r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?)"
+_TIME, _DAYS, _MEANS = "I can't limit a figure to a time of day", "I can't limit a figure to certain days", "I can't work out averages"
+_GUN, _DEAD = "the complaint records here do not say whether a weapon was used", "the records here do not say whether anyone was hurt or killed"
+_NOT_SAID = "the complaint records here do not say \"{}\""
 _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in (
-    ((rf"\b(?:at\s+night|night[\s-]?time|overnight|late\s+night|after\s+(?:dark|midnight)|before\s+dawn|at\s+(?:noon|midnight)|"
-     rf"in\s+the\s+(?:mornings?|afternoons?|evenings?)|during\s+(?:the\s+)?(?:night|day|day\s?time|rush\s+hour|school\s+hours|"
-     rf"business\s+hours)|(?:morning|evening)\s+rush|rush\s+hour|daytime|{_CLOCK}|de\s+noche|por\s+la\s+noche)\b"),
-     "I can't limit a figure to a time of day", "I can show it for each hour of the day."),
-    ((rf"\b(?:week[\s-]?ends?|weekdays?(?!\s*\?)|(?:on|every|each)\s+{_WEEKDAY}|{_WEEKDAY}\s+(?:nights?|mornings?|only)|"
+    ((rf"\b(?:(?:over|mid)?nights?|night[\s-]?time|midnight|dark|dawn|dusk|noon|mornings?|afternoons?|evenings?|day\s?time|"
+     rf"during\s+the\s+day(?!s)|rush\s+hour|(?:school|business|work(?:ing)?|office)\s+hours|after\s+hours|{_CLOCK}|"
+     r"noches?|madrugada|por\s+la\s+(?:tarde|ma[nñ]ana)|mediod[ií]a|medianoche)\b"),
+     _TIME, "I can show it for each hour of the day."),
+    ((rf"\b(?:week[\s-]?ends?|weekdays?|work\s?days?|{_WEEKDAY}|"
      r"holidays?|christmas|thanksgiving|halloween|new\s+year['’]?s|fin(?:es)?\s+de\s+semana)\b"),
-     "I can't limit a figure to certain days", "I can show it for each day of the week."),
+     _DAYS, "I can show it for each day of the week."),
     ((r"\b(?:(?:each|every|per|single|individual)\s+(?:single\s+)?(?:day|date|week)(?!\s+of\s+the)|daily|weekly|day\s+by\s+day|"
      r"week\s+by\s+week|by\s+(?:day|date|week)(?!\s+of|day)|cada\s+(?:d[ií]a|semana)|per\s+quarter|by\s+quarter|quarterly)\b"),
      "I can't break a figure down by single day, week or quarter", "I can show it by month, day of the week or hour."),
-    ((r"\b(?:gun\s?point|knife\s?point|armed|unarmed|(?:with|using|by|involving)\s+(?:a\s+|an\s+)?(?:guns?|firearms?|kni(?:fe|ves)|"
-     r"weapons?|handguns?)|stabb(?:ed|ings?)|a\s+mano\s+armada)\b"),
-     "the complaint records here do not say whether a weapon was used", "I can give the figure for all of them."),
-    (r"\b(?:fatal(?:ly|ities)?|non[\s-]?fatal|deadly|injur(?:y|ies|ed)|hospitali[sz]ed|died|deaths?)\b",
-     "the records here do not say whether anyone was hurt or killed", "I can count murders or shooting incidents."),
+    ((r"\b(?:gun\s?point|knife\s?point|armed|unarmed|guns?|firearms?|handguns?|pistols?|rifles?|kni(?:fe|ves)|weapons?|stabb(?:ed|ings?)|"
+     r"mano\s+armada|armas?|pistolas?|cuchillos?)\b"),
+     _GUN, "I can give the figure for all of them."),
+    ((r"\b(?:fatal(?:ly|ities)?|non[\s-]?fatal|lethal|deadly|killed|kill(?:ing|s)?|dead|injur(?:y|ies|ed)|wounded|hospitali[sz]ed|died|dies|deaths?|"
+     r"muert[oa]s?|murieron|herid[oa]s?)\b"), _DEAD, "I can count murders or shooting incidents."),
+    ((r"\b(?:le(?:d|ads?|ading)|result(?:s|ed|ing)?|end(?:s|ed|ing)?)\s+(?:to|in|with)\s+(?:an?\s+|any\s+)?arrests?\b|\b(?:without|with)\s+(?:an?\s+|any\s+)?arrests?(?!\s+(?:rate|data|record|figure|count|number|total))\b|"
+      r"\b(?:no\s*(?:body|\s+one)|someone)\s+(?:was|got)\s+arrested\b"),
+     "the data does not link a complaint to an arrest", "I can give arrests per 100 complaints."),
     (r"\b(?:solved|unsolved|cleared|clearance|convict(?:ed|ions?)|charged|dismissed|prosecuted|sentenced)\b",
      "the data does not say how a case ended", "I can give arrests per 100 complaints."),
-    ((r"\b(?:domestic|hate\s+crimes?|bias\s+crimes?|gang[\s-]?related|gangs?|homeless|tourists?|immigrants?|off[\s-]?duty|"
-     r"mentally\s+ill|repeat\s+offenders?)\b"), "the complaint records here do not say that", "I can give the figure without it."),
-    ((r"\b(?:black|white|hispanic|latin[oa]s?|asian)\s+(?:victims?|suspects?|people|persons?|men|women|m[ae]n|residents?|"
-     r"arrest(?:s|ees)?)\b"), "I can't limit a figure to one race", "I can show victim or suspect profiles by race."),
+    ((r"\b(?:domestic|hate\s+crimes?|bias[\s-]motivated|bias\s+crimes?|gang[\s-]?related|gangs?|homeless|tourists?|immigrants?|off[\s-]?duty|"
+     r"mentally\s+ill|repeat\s+offenders?|(?!drug|crime|weapon)\w+[\s-](?:related|fuell?ed|induced|motivated)|"
+     r"drug[\s-]?(?:fuell?ed|induced|motivated)|drug[\s-]?related\s+(?!arrest|crime|complaint|offen|incident|charge)\w+)\b"), _NOT_SAID, "I can give the figure without it."),
+    ((r"\b(?:blacks?|whites?|hispanics?|latin[oa]s?|latinx|asians?|african[\s-]americans?|caucasians?|native\s+americans?|pacific\s+islanders?|"
+      r"negr[oa]s?|blanc[oa]s?|asi[aá]tic[oa]s?|hispan[oa]s?)\b"),
+     "I can't limit a figure to one race", "I can show victim or suspect profiles by race."),
+    ((r"\b(?:more|fewer|less|greater|m[aá]s|menos)\s+(?:than|de|que)\s+\$?\d[\d,.]*|\b(?:at\s+(?:least|most)|al\s+menos|exceed(?:s|ed|ing)?)\s+\$?\d[\d,.]*|"
+      r"\b(?:over|under|above|below|worth|valued\s+at)\s+\$?\d[\d,.]*|\$\s?\d[\d,.]*|\b\d+\s+or\s+(?:more|fewer|less)\b"),
+     "I can't keep only what is above or below a number", "I can give the full list, ranked, or the total."),
+    ((r"\b(?:car[\s-]?jack\w*|pick[\s-]?pocket\w*|identity\s+theft\w*|porch\s+pira\w*|home\s+invasions?|road\s+rage|domestic\s+violence|elder\s+abuse|"
+      r"human\s+trafficking|stalking|graffiti|looting)\b"),
+     "the data does not record that as a crime type of its own", "I can give the wider crime type it is recorded under, if you name it."),
     ((r"\bby\s+(?:streets?|blocks?|address(?:es)?|premises|location\s+types?|weapons?|zip|zip\s+codes?|motives?)\b|"
      r"\b(?:which|what)\s+(?:streets?|blocks?|address(?:es)?|premises|corners?|intersections?)\b|"
      r"\bwhere\s+(?:do|did|does)\s+(?:most\s+)?[\w\s]{3,30}\s+(?:happen|occur|take\s+place)\b"),
@@ -45,7 +63,7 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
     ((r"\b(?:what|how)\b[^.?!]{0,40}\b(?:average|mean|median)\b|\bon\s+average\b|"
       r"\baverage\s+(?:number|count|daily|weekly|monthly|yearly|annual)\b|"
      r"\b(?:average|mean|median)\s+(?:\w+\s+){1,4}(?:per|an?|each|every|by)\b"),
-     "I can't work out averages", "I can give the totals."),
+     _MEANS, "I can give the totals."),
     (r"\b(?:correlat\w+|cause[ds]?|because|predict(?:s|ed)?\s+by|linked\s+to|due\s+to)\b",
      "the data can't show causes or links between things", "I can give the counts side by side."),
 )]
@@ -56,7 +74,7 @@ _BY = [*semantic._GRAIN, *semantic._AREA_DIM,
        (re.compile(r"\b(?:each|every)\s+neighbou?rhood\b", re.IGNORECASE), "neighborhood"),
        (re.compile(r"\b(?:each|every)\s+council\s+district\b", re.IGNORECASE), "council_district"),
        (re.compile(r"\b(?:which|what)\s+month\b", re.IGNORECASE), "month"),
-       (re.compile(r"\b(?:which|what)\s+day\s+of\s+the\s+week\b", re.IGNORECASE), "day_of_week")]
+       (re.compile(r"\b(?:which|what|each|every|per|by)\s+(?:day\s+of\s+the\s+week|weekday)s?\b", re.IGNORECASE), "day_of_week")]
 _TOP_WORD = re.compile(r"\b(?:which|what|the|top)\s+(two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\s+"
                        r"(?:\w+\s+){0,2}?(?:neighbou?rhoods?|precincts?|boroughs?|districts?|stations?|crimes?|types?|areas)\b", re.IGNORECASE)
 _NUM = {w: i for i, w in enumerate(("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), 2)}
@@ -90,57 +108,303 @@ def average_per(text: str) -> str | None:
     return found[0] if len(found) == 1 and not _PER_OTHER.search(text) else None
 
 
-def unsupported(plan: dict, message: str) -> tuple[str, str] | None:
-    """(what can't be applied, what can be offered) for a limit no plan field can hold."""
+# ── age groups ──────────────────────────────────────────────────────────────────────────
+
+_BANDS = {(0, 17): "<18", (18, 24): "18-24", (25, 44): "25-44", (45, 64): "45-64", (65, 200): "65+"}
+_YEARS_OLD = r"(?:[\s-]*(?:years?|yrs?|a[nñ]os)(?:[\s-]*olds?|\s+of\s+age|\s+de\s+edad)?|[\s-]*y/?o)?"
+_AGES = (
+    (re.compile(r"\b(?:minors?|juveniles?|kids?|child(?:ren)?|menores\s+de\s+edad|ni[nñ][oa]s?)\b", re.IGNORECASE),
+     lambda m: (0, 17)),
+    (re.compile(r"\b(?:seniors?(?:\s+citizens?)?|elderly|older\s+(?:adults|people)|ancian[oa]s?|personas\s+mayores)\b", re.IGNORECASE), lambda m: (65, 200)),
+    (re.compile(rf"\b(?:under|below|younger\s+than|less\s+than|menor(?:es)?\s+de|<)\s*(?:the\s+age\s+of\s+)?(\d{{1,2}})\b(?![,.]?\d){_YEARS_OLD}", re.IGNORECASE), lambda m: (0, int(m[1]) - 1)),
+    (re.compile(rf"\b(?:over|above|older\s+than|more\s+than|mayor(?:es)?\s+de)\s+(?:the\s+age\s+of\s+)?(\d{{1,2}})\b(?![,.]?\d){_YEARS_OLD}", re.IGNORECASE),
+     lambda m: (65 if m[1] in ("64", "65") else int(m[1]) + 1, 200)),
+    (re.compile(rf"\b(\d{{1,2}})\s*(?:\+|(?:and|or)\s+(?:over|older|up|above)|o\s+m[aá]s){_YEARS_OLD}", re.IGNORECASE), lambda m: (int(m[1]), 200)),
+    (re.compile(rf"\b(\d{{1,2}})\s+(?:and|or)\s+(?:under|younger|below){_YEARS_OLD}", re.IGNORECASE), lambda m: (0, int(m[1]))),
+    (re.compile(rf"\b(?:between\s+|aged?s?\s+|from\s+|entre\s+|de\s+)?(?:the\s+ages\s+of\s+)?(\d{{1,2}})\s*(?:to|-|–|and|through|a|y)\s*(\d{{1,2}})\b(?!\s*(?:st|nd|rd|th|precinct|district|/|:)){_YEARS_OLD}", re.IGNORECASE),
+     lambda m: (int(m[1]), int(m[2]))),
+    (re.compile(r"\b(?:in\s+their\s+)(?:early\s+|mid\s+|late\s+)?(\d0|twenties|thirties|forties|fifties|sixties)['’]?s?\b", re.IGNORECASE), lambda m: (20, 29)),
+    (re.compile(r"\b(?:aged?\s+(\d{1,2})|(\d{1,2})[\s-]+years?[\s-]+olds?)\b", re.IGNORECASE), lambda m: (int(m[1] or m[2]),) * 2),
+    (re.compile(r"\badults?\b|\badult[oa]s\b", re.IGNORECASE), lambda m: (18, 200)),
+)
+_ABOUT_AGE = re.compile(r"\b(?:age[ds]?|ages|years?[\s-]olds?|y/?o|older|younger|people|persons?|victims?|suspects?|arrest\w*|men|women|teen\w*|a[nñ]os|personas|"
+                        r"v[ií]ctimas?|sospechosos?|boys|girls|everyone|anyone|those|who)\b", re.IGNORECASE)
+
+
+_TEENS = re.compile(r"\b(?:teens?|teenage(?:d|rs?)?|adolescents?|adolescentes?)\b", re.IGNORECASE)
+
+
+def ages(text: str) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """((youngest, oldest), where) for every age limit the text names."""
+    out: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    for i, (rx, read) in enumerate(_AGES):
+        for m in rx.finditer(text):
+            if any(a < m.end() and m.start() < b for _, (a, b) in out):
+                continue
+            if i in (2, 3, 4, 5, 6) and (not _ABOUT_AGE.search(text) or re.search(r"[$#]\s*$|precincts?\s+$|districts?\s+$", text[:m.start()], re.IGNORECASE)):
+                continue  # "between 40 and 44" beside precincts; "over 50" of what?
+            lo, hi = read(m)
+            if lo <= hi and hi != 0:
+                out.append(((lo, hi), m.span()))
+    if not out:  # 13 to 19: no group. "Teenagers, I mean under 18" names its own limit.
+        out += [((13, 19), m.span()) for m in _TEENS.finditer(text)]
+    return out
+
+
+def age_group(text: str) -> tuple[str | None, bool]:
+    """(the age group the text names, whether it names an age no group matches)."""
+    found = {a for a, _ in ages(text)}
+    if not found:
+        return None, False
+    bands = {_BANDS.get(a) for a in found}
+    return (bands.pop(), False) if len(bands) == 1 and None not in bands else (None, True)
+
+
+NO_BAND = ("the age groups recorded are under 18, 18 to 24, 25 to 44, 45 to 64, and 65 and over", "I can show the figure for each age group.")
+
+
+# ── the checks ──────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Declined:
+    """One limit of the question that no query here applies."""
+
+    kind: str  # what it is about, so that a later limit of the same kind replaces it
+    what: str
+    offer: str
+    ambiguous: bool = False
+    yes: bool = True  # the figure without it can be given
+
+
+def reply(declined: list[Declined], message: str, again: bool = False) -> str:
+    """The limits that could not be applied, by name, and what can be given instead."""
+    first = declined[0]
+    es = scope.spanish(message)
+    if not first.offer:  # a question of its own, asked before and still open
+        return first.what
+    if es:
+        named = [d.what.split('"')[1] for d in declined if d.ambiguous and d.what.count('"') > 1]
+        what = f" No tengo un filtro para \"{named[0]}\"." if named else ""
+        return Unsupported([first.what], first.offer).reply_es + what
+    unknown = list(dict.fromkeys(d.what.removeprefix("I have no filter for ") for d in declined if d.ambiguous))
+    whats = [d.what for d in declined if d.offer and not d.ambiguous]
+    if unknown:
+        whats.append("I have no filter for " + (unknown[0] if len(unknown) == 1 else ", ".join(unknown[:-1]) + " or " + unknown[-1]))
+    said = Unsupported(list(dict.fromkeys(whats)), first.offer).reply
+    return ("The limit from your earlier question still applies. " if again else "") + said + (
+        ' Say "without that" for the figure without this limit.' if again else "")
+
+
+_YES = r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please|go\s+ahead|do\s+(?:that|it|so)|that(?:['’]s|\s+is|\s+would\s+be)?\s+(?:fine|ok(?:ay)?|good|great|works?|help(?:s|ful)?)|fine|s[ií]|claro|vale|dale|de\s+acuerdo|por\s+favor|" \
+       r"(?:i\s+would|i['’]d\s+like\s+that)|(?:show|give)\s+(?:me\s+)?(?:that|it)|thanks?|gracias|instead)"
+_ACCEPT = re.compile(rf"^\W*{_YES}(?:\W+{_YES})*\W*$", re.IGNORECASE)
+_REMOVE = re.compile(r"\b(?:without|drop|ignor(?:e|ing)|remove|forget|skip|never\s?mind|leave\s+(?:out|off)|sin|quit[ae]|olvid[ae])\s+(?:about\s+)?(?:the\s+|el\s+|la\s+|esa?\s+|that\s+|this\s+|those\s+|these\s+)?"
+                     r"(?P<o>it|that|this|them|those|eso|esto|(?:[\w'’-]+\s*){1,5})|\b(?:for\s+)?(?:any|all)\s+(?:times?|hours|day|days|of\s+(?:them|it)|locations?|places)\b|\bregardless\b", re.IGNORECASE)
+
+
+def accepts_only(message: str) -> bool:
+    return bool(_ACCEPT.match(message))
+
+
+def removes(message: str, declined: list[Declined]) -> bool:
+    """"Without that", "forget the night part": the open limit is taken back."""
+    m = _REMOVE.search(message)
+    if not m:
+        return False
+    if not m["o"] or re.match(r"(?:it|that|this|them|those|eso|esto)\b|.*\b(?:limit|filter|part|condition|restriction|l[ií]mite|filtro)\b", m["o"].strip(), re.IGNORECASE):
+        return True
+    words = set(re.findall(r"[^\W\d_]{4,}", m["o"].lower()))
+    return any(words & set(re.findall(r"[^\W\d_]{4,}", d.what.lower())) for d in declined)
+
+
+def accepts(message: str, declined: list[Declined], alternative: bool) -> bool:
+    if alternative:
+        return accepts_only(message)
+    if not declined or not all(d.yes for d in declined):
+        return False
+    return accepts_only(message) or (removes(message, declined) and len(message.split()) <= 7)
+
+
+def still_open(declined: list[dict], message: str) -> list[Declined]:
+    """The earlier limits this message neither removes nor makes unnecessary."""
+    got = [Declined(**d) for d in declined]
+    if removes(message, got) or re.match(rf"^\W*{_YES}\b", message, re.IGNORECASE):
+        return []
+    rows = {_TIME: r"\b(?:by|each|per|which|what)\s+hour\b", _DAYS: r"\b(?:by|each|per|which|what)\s+(?:day\s+of\s+the\s+week|weekday)\b",
+            _MEANS: r"\btotals?\b", "age": r"\bby\s+age\b"}
+    return [d for d in got if not (d.kind in rows and re.search(rows[d.kind], message, re.IGNORECASE))]
+
+
+def without_note(declined: list[Declined]) -> str:
+    words = [d.what.split('"')[1] for d in declined if d.what.count('"') > 1]
+    named = f" ({' and '.join(words)})" if words else ""
+    return f"This is the figure without the limit that could not be applied{named}; it covers everything the header names, not only the part you first asked about."
+
+
+def names_subject(message: str) -> bool:
+    """The message says what to count, so it can stand alone."""
+    return bool(accounting.NOUN.search(message) or semantic.crime_types_in(message))
+
+
+_ONE = re.compile(r"\b(?:which|what|where)\s+(?:\w+\s+){0,3}?(?:neighbou?rhood|precinct|borough|district)\b(?!s)|\btop\s+1\b|\bnumber\s+one\b|"
+                  r"\bthe\s+(?:\w+\s+){0,2}?(?:neighbou?rhood|precinct|borough|district)\s+with\b", re.IGNORECASE)
+
+
+def asks_one(message: str) -> bool:
+    return bool(_ONE.search(message))
+
+
+_DATE_WORDS = re.compile(r"(?:\W*\b(?:exclud(?:e|es|ing)|except(?:ing)?|for|without|not|but|other|than|besides|the|month|of|and|in|years?|"
+                         + "|".join([*dates._NAMES, *dates._SHORT]) + r"|(?:19|20)\d\d)\b)+\W*", re.IGNORECASE)
+PLACE_NAME = re.compile(r"^[\w\s.,'’&#/()-]+$")
+_NUMBERED = re.compile(r"^\s*\d+[\w-]*\s+(?!(?:st|street|ave|avenue)\b)\w", re.IGNORECASE)
+_STREET = re.compile(r"\b(?:street|st|avenue|ave|boulevard|blvd|road|rd|parkway|pkwy|expressway|broadway|highway|drive|lane|calle|avenida)\b\.?", re.IGNORECASE)
+
+
+def no_such_place(name: str, spot: dict | None, es: bool) -> tuple[str, dict | None]:
+    """(the refusal for a street, address or building, the neighborhood offered instead). A whole
+    street runs through several neighborhoods, so none is offered for it."""
+    name = re.sub(r"\s+", " ", name).strip()[:80]
+    whole_street = bool(_STREET.search(name)) and not (_NUMBERED.match(name) and len(name.split()) > 2)
+    said = (f"No tengo una cifra para {name}: los datos llegan hasta barrios y comisarías, no hasta una calle, una dirección o un edificio." if es else
+            f"I can't give a figure for {name}: the data goes down to neighborhoods and police precincts, not to a street, an address or a building.")
+    if whole_street or not spot:
+        return said + (" Como alternativa más amplia, puedo contar un barrio o una comisaría si me dice cuál." if es else
+                       " As a wider alternative, I can count a whole neighborhood or precinct if you name one."), None
+    area = spot["primary"]["name"]
+    place = {k: v for k, v in spot.items() if k != "point"} | {"mentioned": area}
+    note = (f"Es la cifra de todo el barrio {area}, una zona más amplia que {name}; no hay cifra solo para {name}." if es else
+            f"This is the figure for the whole {area} neighborhood, a wider area than {name}; there is no figure for {name} alone.")
+    return said + (f" Como alternativa más amplia, puedo contar todo el barrio {area}, donde está. ¿Quiere esa cifra?" if es else
+                   f" As a wider alternative, I can count the whole {area} neighborhood, which it is in. Would you like that instead?"), {"place": place, "note": note}
+
+
+def unsupported(plan: dict, message: str) -> list[Declined]:
+    """Every limit in the user's words that the plan does not hold: the ones known to have no field,
+    and the unknown words that stand where a limit stands (accounting.py)."""
     text = message
-    dims = set(plan.get("dimensions") or [])
-    for t in ("average rate", "dangerous weapons", "weapons charges", "weapon possession"):
-        text = re.sub(t, " ", text, flags=re.IGNORECASE)
-    shown = {"I can't limit a figure to certain days": "day_of_week", "I can't limit a figure to a time of day": "hour"}
+    dims, types = set(plan.get("dimensions") or []), set(plan.get("crime_types") or [])
+    out: list[Declined] = []
+    taken: list[tuple[int, int]] = []
+    left_out = semantic.left_out(text)
+
+    def blank(rx: str, by: str = " ") -> None:
+        nonlocal text
+        text = re.sub(rx, lambda m: by * len(m[0]), text, flags=re.IGNORECASE)
+
+    dates_at = _date_spans(message)
+    if plan.get("completed") is not None:  # "attempted and not completed" is one limit
+        same = [x for x in left_out if re.fullmatch(r"\W*(?:completed|attempted)\W*", x[1], re.IGNORECASE)]
+        left_out = [x for x in left_out if x not in same]
+        taken += [x[0] for x in same]
+    if left_out and not plan.get("types_left_out"):
+        for (a, b), what in left_out:
+            if any(x < b and a < y for x, y in dates_at) or _DATE_WORDS.fullmatch(what):
+                taken.append((a, b))
+                continue  # read with the dates
+            if re.search(r"\barrests?\b", what, re.IGNORECASE) and plan.get("dataset") in (None, "complaints"):
+                out.append(Declined("arrest link", "the data does not link a complaint to an arrest",
+                                    "I can give arrests per 100 complaints."))
+                taken.append((a, b))
+                continue
+            out.append(Declined("left out", f"I can't leave {what.strip()} out of a figure", "I can give the full figure, or that part on its own."))
+            taken.append((a, b))
+    if plan.get("types_left_out"):
+        taken += [x[0] for x in left_out]
+    for a, b in taken:
+        text = text[:a] + " " * (b - a) + text[b:]
+    blank(r"average rate|dangerous weapons|weapons? (?:charges?|possession|offen[sc]es?|arrests?|crimes?)")
+    if types == {"Dangerous Weapons"} or plan.get("dataset") == "shootings":
+        blank(r"\b(?:guns?|weapons?|firearms?)\b")
+    if types and types <= {"Murder", "Negligent Homicide"} and plan.get("dataset") in (None, "complaints"):
+        blank(r"\b(?:killed|died|deaths?|dead|deadliest|muertos|murieron)\b")
+    for a in scope.find(text).areas:  # "White Plains Road", "Bayside": a name never holds a limit
+        text = text[:a.start] + " " * (a.end - a.start) + text[a.end:]
+    age_spans = [w for _, w in ages(message)]
+    shown = {_DAYS: "day_of_week", _TIME: "hour"}
+    known: list[tuple[int, int]] = [*dates_at, *age_spans, *taken]
+    known += [m.span() for rx in (*_KNOWN_WORDS, scope._BARE_NUMBER) for m in rx.finditer(message)]
+    if age_group(message)[1] and "age_group" not in dims:
+        out.append(Declined("age", *NO_BAND))
     for rx, what, offer in _NO_FIELD:
-        m = rx.search(text)
-        if not m:
-            continue
-        if plan.get("average_per") and what == "I can't work out averages":
-            continue  # over whole months or years, by code
-        if plan.get("dataset") == "compstat" and re.search("week|day", m[0], re.IGNORECASE):
-            continue  # its own period is the week
-        if plan.get("time_start") and plan.get("time_start") == plan.get("time_end") and \
-                _one_day(m[0], text, plan["time_start"]):
-            continue  # "on Christmas Day 2024" is one date, and the plan holds it
-        if m[0].lower().startswith("where") and dims & set(semantic.AREA_DIMENSIONS):
-            continue  # "where do most robberies happen": answered by area
-        if shown.get(what) in (plan.get("dimensions") or []) and not re.search(
-                r"\bon(?:ly)?\b|" + _CLOCK, m[0], re.IGNORECASE) and re.search(
-                r"\b(?:compare|vs\.?|versus|than|or)\b", text, re.IGNORECASE):
-            continue  # "are weekends worse than weekdays?" shown for each day of the week
-        return what, offer
-    return None
+        for m in rx.finditer(text):
+            if any(a < m.end() and m.start() < b for a, b in [*age_spans, *(x for x in dates_at if not re.search("week|day", m[0], re.IGNORECASE))]):
+                continue
+            known.append(m.span())
+            if plan.get("average_per") and what == _MEANS:
+                continue  # over whole months or years, by code
+            if plan.get("dataset") == "compstat" and re.search("week", m[0], re.IGNORECASE):
+                continue  # its own period is the week
+            if plan.get("time_start") and plan.get("time_start") == plan.get("time_end") and (
+                    _one_day(m[0], message, plan["time_start"]) or re.fullmatch(_WEEKDAY, m[0], re.IGNORECASE)
+                    and dates.names_day(message)):
+                continue  # "on Christmas Day 2024", "Friday, March 7": one date, and the plan holds it
+            if m[0].lower().startswith("where") and dims & set(semantic.AREA_DIMENSIONS):
+                continue  # "where do most robberies happen": answered by area
+            if what.startswith("I can't keep only") and semantic._MIN_RESIDENTS.match(message, m.start()):
+                continue  # rate rankings leave out areas with few residents
+            if what.startswith("I can't limit a figure to one race") and "race" in dims:
+                continue
+            if re.fullmatch(r"\bby\s+(?:day|date|week)|weekdays?", m[0], re.IGNORECASE) and _WEEKDAY_ROWS.search(message):
+                continue
+            if shown.get(what) in dims and not re.search(r"\bonly\b|" + _CLOCK, m[0], re.IGNORECASE) and re.search(
+                    r"\b(?:compare|vs\.?|versus|than|or|by\s+hour|each\s+hour|(?:which|what)\s+(?:hour|time|day))\b", message, re.IGNORECASE):
+                continue  # "are weekends worse than weekdays?" shown for each day of the week
+            if not any(d.kind == what for d in out):
+                out.append(Declined(what, what.format(m[0].strip()) if what == _NOT_SAID else what, offer))
+    names = [*(plan.get("places") or []), *(plan.get("buildings") or []), *(plan.get("cut_places") or [])]
+    got = accounting.account(message, known=known, names=[str(n) for n in names],
+                             has_types=bool(types) or plan.get("dataset") in ("arrests", "shootings", "subway", "compstat"),
+                             graph=bool(plan.get("requires_graph_relationships")))
+    for phrase in got.ambiguous:
+        if _DATE_WORDS.fullmatch(phrase):
+            continue  # "excluding December": periods.py ends the period before it, or asks
+        out.append(Declined("words", f'I have no filter for "{phrase}"', "I can give the figure without it.", ambiguous=True))
+    return out
+
+
+_KNOWN_WORDS = (re.compile(r"\b(?:dangerous\s+weapons?|weapons?\s+(?:charges?|possession|offen[sc]es?)|guns?\s+arrests?)\b", re.IGNORECASE),)
+_WEEKDAY_ROWS = re.compile(r"\b(?:which|what|by|each|every|per)\s+weekdays?\b", re.IGNORECASE)
+
+
+def _date_spans(message: str) -> list[tuple[int, int]]:
+    today = resolve_today()
+    return dates_in(message, today, today, today.year).at
 
 
 def restore(plan: dict, message: str) -> dict:
     """The plan with filters and breakdowns the message names and the planner left out."""
     p = dict(plan)
-    laws = {v for stem, v in semantic._LAW.items() if re.search(rf"\b{stem}(?!\w*\s+assault)", message, re.IGNORECASE)}
+    said = semantic.positive(scope.asked(message))  # "My kids go to school in Queens" is no age limit
+    laws = {v for stem, v in semantic._LAW.items() if re.search(rf"\b{stem}(?!\w*\s+assault)", said, re.IGNORECASE)}
     dims = list(p.get("dimensions") or [])
     share = p.get("metric") == "share"
-    if len(laws) == 1 and not p.get("law_category") and "law_category" not in dims and not any(
-            t in semantic.CATEGORIES for t in p.get("crime_types") or []):
-        p["law_category"] = laws.pop()
-    if re.search(r"\battempted\b", message, re.IGNORECASE) and p.get("completed") is None and not re.search(
-            r"\bcompleted\b", message, re.IGNORECASE):
-        p["completed"] = False
-    sexes = {"Female" if semantic._WOMEN.search(m[0]) else "Male" for m in semantic._SEX.finditer(message)}
+    if "law_category" not in dims and not any(t in semantic.CATEGORIES for t in p.get("crime_types") or []):
+        if len(laws) == 1 and not p.get("law_category"):
+            p["law_category"] = next(iter(laws))
+        elif len(laws) > 1 and not share:  # "felonies versus misdemeanors": a row for each
+            p["law_category"] = None
+            dims.append("law_category")
+    words = {w.lower()[:7] for w in re.findall(r"\b(?:attempted|completed)\b", said, re.IGNORECASE)}
+    if len(words) == 1 and p.get("completed") is None:
+        p["completed"] = "complet" in next(iter(words))
+    sexes = {"Female" if semantic._WOMEN.search(m[0]) else "Male" for m in semantic._SEX.finditer(said)}
     if len(sexes) == 1 and not p.get("sex") and "sex" not in dims:
         p["sex"] = sexes.pop()
     elif len(sexes) == 2 and not p.get("sex") and "sex" not in dims and not share:
         dims.append("sex")
+    band, _ = age_group(said)
+    if band and "age_group" not in dims:
+        p["age_group"] = band
     if not p.get("crime_types"):
-        for word, cat in (("violent", "Violent"), ("property", "Property")):
-            if re.search(rf"\b{word}\s+(?:crimes?|offenses|complaints)\b", message, re.IGNORECASE):
-                p["crime_types"] = [*(p.get("crime_types") or []), cat]
+        p["crime_types"] = semantic.categories_in(said)
     if p.get("dataset") != "compstat" and not semantic.compares_periods(p):
         dims += [d for rx, d in _BY if rx.search(message) and d not in dims]
+        kinds = list(dict.fromkeys(semantic.crime_types_in(said)))
+        if len(p.get("crime_types") or []) > 1 and _EACH_TYPE.search(message) and len(kinds) > 1 and "crime_type" not in dims \
+                and not semantic.assault_or_theft(kinds) and not share and len(dims) < 2:
+            dims.append("crime_type")
     p["dimensions"] = list(dict.fromkeys(dims))
     unit = average_per(message)
     if unit and set(dims) <= {unit} and p.get("metric") in (None, "count", "trend") and not semantic.compares_periods(p) \
@@ -150,4 +414,24 @@ def restore(plan: dict, message: str) -> dict:
     if m and p["dimensions"] and not p.get("top_n"):
         n = m[1].lower()
         p["top_n"] = _NUM.get(n) or int(n)
+    if (m := _NTH.search(message)) and p["dimensions"]:
+        # "the second most": the list down to it, so the place asked for is the last row
+        p["top_n"] = max(_NTHS[m[1].lower()], p.get("top_n") or 0)
     return p
+
+
+_EACH_TYPE = re.compile(r"\b(?:or|vs\.?|versus|compare[ds]?|than|ratio|difference|separately|each|respectively|how\s+many\s+more)\b", re.IGNORECASE)
+_NTHS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
+_NTH = re.compile(r"\b(second|third|fourth|fifth|2nd|3rd|4th|5th)[\s-]+(?:most|fewest|highest|lowest|largest|worst|safest)\b", re.IGNORECASE)
+_SEASONAL = re.compile(r"\b(?:months?\s+of\s+the\s+year|calendar\s+months?|time\s+of\s+(?:the\s+)?year|seasonal\w*|typical(?:ly)?|usually)\b", re.IGNORECASE)
+
+
+def split_months(plan: dict, message: str, start: str, end: str) -> dict:
+    """Rows by month over more than one year are months of a year, never the same month of
+    several years added together (unless the question is about the calendar month itself)."""
+    dims = list(plan.get("dimensions") or [])
+    if "month" not in dims or "year" in dims or start[:4] == end[:4] or plan.get("average_per") or \
+            semantic.compares_periods(plan) or _SEASONAL.search(message) or plan.get("dataset") in ("compstat", "subway"):
+        return plan
+    i = dims.index("month")
+    return {**plan, "dimensions": [*dims[:i], "year", *dims[i:]]}

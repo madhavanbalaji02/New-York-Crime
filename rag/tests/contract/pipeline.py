@@ -58,7 +58,7 @@ class _Conn:
         return None
 
 
-def converse(cur, turns, writer=unwritable, patch=None, graph_down=False) -> list[SimpleNamespace]:
+def converse(cur, turns, writer=unwritable, patch=None, graph_down=None) -> list[SimpleNamespace]:
     """turns: [(message, planner reply)]. `cur` is a cursor on the made-up database."""
     sent, now, out = [], {}, []
 
@@ -83,7 +83,7 @@ def converse(cur, turns, writer=unwritable, patch=None, graph_down=False) -> lis
     async def graph(query, params=None):
         assert "ADJACENT_TO" in query, "only the fixed border query may run"
         if graph_down:
-            raise agent.GraphUnavailable("down")
+            raise graph_down
         kind = KIND[re.search(r"\(:(\w+)", query)[1]]
         return [{"id": v, "name": world.name(kind, v)} for v in world.BORDERS.get((kind, params["id"]), [])]
 

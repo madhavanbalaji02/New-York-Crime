@@ -219,7 +219,7 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
         return False
     turn = {**turn, "question": message, "standalone_question": message}
     # The conversation remembers the cached turn and its plan, so a follow-up has its context.
-    await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last,
+    await app_state["graph"].aupdate_state(config, {"turns": [turn], "last": last, "open": {},
                                                     "safety_pending": {}}, as_node="answer")
     for e in events:
         await channel.send(e)

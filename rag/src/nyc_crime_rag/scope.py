@@ -180,8 +180,9 @@ _STREET = (r"(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Parkway|Pkwy|Express
            r"Zoo|College|University|Museum|Library|Mall|Terminal|Hospital|Courthouse|Highway|Station|"
            r"Drive|Turnpike|Lane|Plaza)")
 _LANDMARK = re.compile(
-    rf"\b(?:\d+\s+)?(?:[A-Z][\w.'’-]*\s+|\d+(?:st|nd|rd|th)\s+){{1,4}}{_STREET}\b\.?|"
-    rf"\b\d+(?:st|nd|rd|th)\s+(?:(?i:street|st|avenue|ave))\b")
+    rf"(?<![\w-])(?:\d+(?:-\d+)?\s+)?(?:[A-Z][\w.'’-]*\s+|\d+(?:st|nd|rd|th)\s+){{1,4}}{_STREET}\b\.?|"
+    rf"\b\d+(?:st|nd|rd|th)\s+(?:(?i:street|st|avenue|ave))\b|"
+    r"(?<=\b[oO]n )(?:the\s+)?Broadway\b(?!\s+Junction)|(?<=\b[aA]long )Broadway\b")
 
 # ── location filters ─────────────────────────────────────────────────────────────────────
 
@@ -292,6 +293,13 @@ def name(m: Mention) -> str:
         if kind in ("council_district", "borough"):
             return f"Council District {v}" if kind == "council_district" else str(v)
     return m.text
+
+
+def lookup_name(text: str) -> str:
+    """"CD 22" is written "Council District 22" where names are looked up."""
+    if not re.fullmatch(r"\s*cd\s*#?\s*\d{1,2}\s*", text, re.IGNORECASE):
+        return text
+    return f"Council District {int(re.sub(r'[^0-9]', '', text))}"
 
 
 @dataclass
@@ -501,6 +509,11 @@ def qualifiers(text: str, areas: list[Mention]) -> tuple[list[Mention], list[Men
     return ok, bad
 
 
+def close(a: str, b: str) -> bool:
+    """Two spellings of one name."""
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.82
+
+
 def _tokens_in(small: str, big: str) -> bool:
     return bool(small) and f" {small} " in f" {big} "
 
@@ -532,6 +545,20 @@ def spanish(message: str) -> bool:
 def _join(names: list[str], es: bool = False) -> str:
     names = list(dict.fromkeys(names))
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + (" y " if es else " and ") + names[-1]
+
+
+class Ask(str):
+    """A question back about a limit that could not be applied. `kind` says what the limit is about:
+    it stays with the conversation until a message removes it or names another of that kind.
+    `yes`: the question offers the figure without the limit, so "yes" takes it."""
+
+    kind: str
+    yes: bool
+
+    def __new__(cls, text: str, kind: str, yes: bool = False):
+        out = super().__new__(cls, text)
+        out.kind, out.yes = kind, yes
+        return out
 
 
 def _cut_reply(what: str, es: bool) -> str:
@@ -604,7 +631,8 @@ _TOGETHER = re.compile(r"\b(?:combined|together(?!\s+with)|altogether|in\s+total
                        r"collectively|juntos|en\s+total|sumados)\b", re.IGNORECASE)
 _BORDER = re.compile(r"\b(?:adjacent(?:\s+to)?|neighbou?ring|neighbou?rs?|bordering|borders?|next\s+to|"
                      r"surrounding|surrounds?|touch(?:es|ing)?|vecin[oa]s?|colindantes?)\b", re.IGNORECASE)
-_FAR_BORDER = re.compile(r"\b(?:within\s+)?(?:two|three|four|five|[2-9])\s+(?:borders?|hops?|steps?|"
+_FAR_BORDER = re.compile(r"\bwithin\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)\b|"
+                         r"\b(?:within\s+)?(?:two|three|four|five|[2-9])\s+(?:borders?|hops?|steps?|"
                          r"(?:precincts?|neighbou?rhoods?|districts?)\s+(?:away|over))\b|"
                          r"\bneighbou?rs?\s+of\s+(?:its\s+|the\s+|their\s+)?neighbou?rs?\b", re.IGNORECASE)
 _WITH_HOME = re.compile(r"\b(?:than|with|to|against|vs\.?|versus|and)\s+(?:all\s+)?(?:its|the|their|those|"
@@ -612,6 +640,10 @@ _WITH_HOME = re.compile(r"\b(?:than|with|to|against|vs\.?|versus|and)\s+(?:all\s
 _ELSEWHERE = re.compile(r"\b(?:borough|precinct|district|neighbou?rhood|area)\s+(?:that\s+)?(?:it|that|this)\s*"
                         r"(?:['’]s|is|was|lies)\s+in\b|\bits\s+(?:borough|precinct|district|neighbou?rhood)\b",
                         re.IGNORECASE)
+
+
+def asks_total(text: str) -> bool:
+    return bool(_TOGETHER.search(text))
 
 
 def _one(m: Mention) -> Key | None:
@@ -740,29 +772,29 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
         p["places"] = [n for n in p.get("places") or [] if n in names or not isinstance(n, str) or _NYC.match(n)]
     known = names + [str(b) for b in p.get("buildings") or []]
 
-    if f.cut_type:
-        return p, ("I can't leave one crime type out of a total. I can give the total for all crimes and the "
+    if f.cut_type and not p.get("types_left_out"):
+        return p, Ask("I can't leave one crime type out of a total. I can give the total for all crimes and the "
                    "figure for that type separately. Would that help?" if not es else
                    "No puedo dejar fuera un tipo de delito de un total. Puedo dar el total y la cifra de ese "
-                   "tipo por separado. ¿Le sirve?")
+                   "tipo por separado. ¿Le sirve?", "left out", True)
     if f.cut and not _left_out_already(p, f):
         ask = _read_cut(p, f, message, es)
         if ask:
-            return p, ask
+            return p, Ask(ask, "left out", True)
         names = [n for n in p.get("places") or [] if isinstance(n, str) and n.strip() and not _NYC.match(n)]
         known = names + [str(b) for b in p.get("buildings") or []]
     if f.near and data and not p.get("requires_graph_relationships"):
         n = f.near[0].label
-        return p, (f"I can't draw a line around \"near {n}\". I can count {n} itself, or show the "
+        return p, Ask(f"I can't draw a line around \"near {n}\". I can count {n} itself, or show the "
                    "areas that border it. Which would you like?" if not es else
                    f"No puedo delimitar \"cerca de {n}\". Puedo contar {n}, o las áreas vecinas. "
-                   "¿Cuál prefiere?")
+                   "¿Cuál prefiere?", "place")
     if f.rest or (follow_up and _ELSEWHERE.search(message)):
-        return p, ("Which boroughs, precincts or neighborhoods do you mean? Please name them: I can't "
+        return p, Ask("Which boroughs, precincts or neighborhoods do you mean? Please name them: I can't "
                    "work out which ones you mean safely." if not es else
-                   "¿Qué distritos, comisarías o barrios quiere decir? Nómbrelos, por favor.")
+                   "¿Qué distritos, comisarías o barrios quiere decir? Nómbrelos, por favor.", "place")
     if f.subway_cut and not (_WIDEN.search(message) and not f.subway):
-        return p, _cut_reply("el metro" if es else "the subway", es)
+        return p, Ask(_cut_reply("el metro" if es else "the subway", es), "premises", True)
     if p.get("intent") != "visit":
         if p.get("metric") == "rate_per_100k" and "neighborhood" in (p.get("dimensions") or []) and \
                 re.search(r"\b(?:exclud|except|leav|omit)", message, re.IGNORECASE):
@@ -771,32 +803,39 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
         if f.premises and not find(asked(message)).premises:
             f.premises = []  # "My kids go to school in Queens" is not a limit
         if f.premises and not all(any(k in norm(b) for b in known) for k in f.premises):
-            return p, _premises_reply(f.premises[0], es)
+            return p, Ask(_premises_reply(f.premises[0], es), "premises", True)
         if f.transit or f.subway_near:
-            return p, _premises_reply("cerca del metro o transporte público" if es else
-                                      "near the subway" if f.subway_near else "all public transit", es)
+            return p, Ask(_premises_reply("cerca del metro o transporte público" if es else
+                                          "near the subway" if f.subway_near else "all public transit", es), "premises", True)
     for m in [*f.regions, *f.landmarks]:
         if p.get("intent") == "forecast" and re.search(rf"{_PCT}|{_COUNCIL}", m.text, re.IGNORECASE):
             continue  # a number no area has: the forecast lookup says there is no such forecast
         kept = [n for n in known if named_by(n, m)]
+        if m.kind == "landmark" and data and norm(m.text) in ("broadway", "the broadway") and any(norm(n) == "broadway" for n in names):
+            p["places"] = [n for n in p.get("places") or [] if norm(n) != "broadway"]  # a street, not Murray Hill-Broadway Flushing
+            p["buildings"] = [*(p.get("buildings") or []), m.text]
+            continue
+        if m.kind == "landmark" and not kept and data:
+            p["buildings"] = [*(p.get("buildings") or []), m.text]  # said there: no figure that narrow
+            continue
         wide = [n for n in kept if norm(n) != norm(m.text) and (_BOROUGH.fullmatch(n.strip()) or m.kind == "region")]
         if not kept or wide or (m.kind == "region" and not _BOROUGH.search(m.text)):
-            return p, (f"No tengo cifras exactas para \"{m.text}\". ¿Puede dar un barrio, un número de "
+            return p, Ask(f"No tengo cifras exactas para \"{m.text}\". ¿Puede dar un barrio, un número de "
                        "comisaría (precinct), un distrito del consejo o un borough?" if es else
                        f"I don't have exact figures for \"{m.text}\". Could you give a neighborhood, a "
-                       "precinct number, a council district or a borough?")
+                       "precinct number, a council district or a borough?", "place")
     if data:
         strange = odd(message, f.areas)
         if strange:
             what, m = strange
             if what == "word":
-                return p, (f"I'm not sure how you want {m.label} treated. Should I count only {m.label}, or "
+                return p, Ask(f"I'm not sure how you want {m.label} treated. Should I count only {m.label}, or "
                            f"everything except {m.label}?" if not es else
                            f"No estoy seguro de cómo tratar {m.label}. ¿Cuento solo {m.label}, o todo menos "
-                           f"{m.label}?")
-            return p, (f"I can't give figures for {'part of' if what == 'part' else 'a distance from'} "
+                           f"{m.label}?", "place")
+            return p, Ask(f"I can't give figures for {'part of' if what == 'part' else 'a distance from'} "
                        f"{m.label}: there is no such boundary in the data. Would {m.label} as a whole help?"
-                       if not es else f"No puedo dar cifras para parte de {m.label}. ¿Le sirve {m.label} completo?")
+                       if not es else f"No puedo dar cifras para parte de {m.label}. ¿Le sirve {m.label} completo?", "place", True)
 
     # areas: the user's own words first; the planner's rewrite when they name none ("there")
     text, areas = message, f.areas
@@ -806,9 +845,9 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
     mode = joined(text, [a for a in areas if a not in ok])
     if bad and mode != "within":
         inner = next(a for a in areas if a.end <= bad[0].start and a not in bad)
-        return p, (f"{inner.label[0].upper() + inner.label[1:]} is not in {bad[0].label}. Which one do "
+        return p, Ask(f"{inner.label[0].upper() + inner.label[1:]} is not in {bad[0].label}. Which one do "
                    "you mean?" if not es else
-                   f"{inner.label} no está en {bad[0].label}. ¿Cuál quiere decir?")
+                   f"{inner.label} no está en {bad[0].label}. ¿Cuál quiere decir?", "place")
     share = data and bool(p.get("metric") == "share" or _SHARE_OF_CITY.search(message))
     if data and not follow_up:
         p["with_city"] = bool(f.areas) and f.citywide and not share
@@ -916,6 +955,27 @@ _BARE_NUMBER = re.compile(
     rf"\bthe\s+(?P<a>{_ORD}(?:{_SEP}{_ORD})*)(?!\s*(?:of\b|street|st\b|ave|precinct|century|{_COUNCIL}))|"
     r"^\W*(?:and|what\s+about|how\s+about|same\s+for)?\s*(?:number\s+|#\s*)?(?P<b>\d{1,3})\W*$", re.IGNORECASE)
 _ONLY_PART = re.compile(r"\b(?:only|just)\b", re.IGNORECASE)
+
+
+_THAT_AREA = re.compile(r"\b(?:that|this|the\s+same)\s+(?:one\s+|same\s+)?(?P<k>precinct|borough|neighbou?rhood|(?:council\s+)?district)\b|"
+                        r"\bes[ea]\s+(?P<e>comisar[ií]a|distrito|barrio)\b", re.IGNORECASE)
+_AREA_KIND = {"p": "precinct", "b": "borough", "n": "neighborhood", "c": "council_district", "d": "council_district"}
+
+
+def shown_area(previous: dict, top: dict | None, message: str, planned: list[str]) -> tuple[dict | None, str | None]:
+    """(the area a ranking put first, when the message points at it; a question when it can't be told)."""
+    m = _THAT_AREA.search(message)
+    kind = _AREA_KIND[(m["k"] or m["e"])[0].lower()] if m and m["k"] else None
+    ranked = [d for d in previous.get("dimensions") or [] if d in _KIND_WORD]
+    if m and not m["k"]:
+        kind = ranked[0] if ranked else None
+    if kind and kind in ranked:
+        if top and top.get("kind") == kind:
+            return top, None
+        return None, f"Which {kind.replace('_', ' ')} do you mean? Please name it."
+    if not m and top and not find(message).areas and any(norm(n) == norm(top["name"]) for n in planned):
+        return top, None  # "how many robberies there?", read by the planner as the one shown
+    return None, None
 
 
 def follow_up(plan: dict, previous: dict, places: list[dict], changed: list[str],

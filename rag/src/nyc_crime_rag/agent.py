@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -138,7 +139,13 @@ class State(TypedDict, total=False):
     # persisted: the previous turn's structured plan, resolved entities and query, so a
     # follow-up modifies it deterministically instead of re-reading a shortened answer
     last: dict
+    # persisted: the last question that got no figure because of a limit nothing here can apply:
+    # its plan, places and those limits, so that the next message ("what about Queens?") keeps
+    # them until one is removed ("without that") or replaced. Empty once a question is answered.
+    open: dict
     # per run
+    declined: list[dict]  # the limits this turn could not apply (limits.Declined)
+    alternative: dict | None  # the wider area offered beside a refusal, never used unasked
     follow_up: list[str]  # fields a follow-up changed (empty: not a follow-up)
     reuse_places: bool
     semantics: dict  # ResultSemantics.as_dict() of the result
@@ -246,7 +253,7 @@ _RESET = {
     "visit": None, "pattern": None, "semantics": {}, "params": {}, "description": {},
     "validation": {}, "caveats": [], "preset_places": None,
     "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
-    "evaluation": [], "partial_note": None, "parts": {},
+    "evaluation": [], "partial_note": None, "parts": {}, "declined": [], "alternative": None,
 }
 
 # Outcomes that commit the turn's proposed conversation state (forecast_slots, last). Every
@@ -425,6 +432,8 @@ async def plan_node(state: State) -> dict:
             return await _slot_reply_turn(state, ctx, slots, reply, today)
     # A forecast request that names every slot itself (one supported crime type, one numbered
     # area, one date range) is planned by code; anything else goes to the planner model.
+    if (waiting := state.get("open") or {}) and (resumed := _without_limits(ctx, waiting, state["message"])):
+        return resumed
     explicit = None if limited else await forecast_slots.explicit_request(
         state["message"], today, _lookup_area)
     if explicit is not None:
@@ -461,26 +470,47 @@ async def plan_node(state: State) -> dict:
     # crime types, borough aliases, ranking direction, allowlists (see resolve.py).
     last = state.get("last") or {}
     previous, had = last.get("semantic"), list(last.get("places") or [])
+    if waiting:  # the last question got no figure: its limits still stand
+        previous, had = waiting.get("plan"), list(waiting.get("places") or [])
     raw = planned
     checked = resolve.check_plan(planned, message, ctx, today, before=_names(had))
     planned, period_note, clarification = checked.plan, checked.period_note, checked.clarification
     clarification = clarification or ask_type
     changed: list[str] = []
     reuse_places = False
-    follow_up = semantic.is_follow_up(message, planned, previous)
+    follow_up = semantic.is_follow_up(message, planned, previous) or bool(
+        waiting and planned.get("intent") == "data" == (previous or {}).get("intent") and not limits.names_subject(message))
+    keep = limits.still_open(waiting.get("limits") or [], message) if follow_up else []
     if follow_up:
         # The merged plan is checked below: a question about the planner's own reading of a
         # fragment ("What about the 75th?") is not one for the user.
         data = planned.get("intent") == "data"
         if data and not resolve.privacy_request(message):
             clarification = raw.get("clarification")
-        planned, changed = semantic.merge_follow_up(
-            previous, raw if data and checked.clarification else planned, message,
-                                                    types_in=resolve.crime_types_in_text)
+        period, period_question = None, None
+        if data:
+            period, note, period_question = resolve.follow_up_period(
+                previous, message, dt.date.fromisoformat(str(ctx["data_through"])), today)
+            period_note = note if period else period_note
+        fragment = raw if data and checked.clarification else planned
+        planned, changed = semantic.merge_follow_up(previous, fragment, message,
+                                                    types_in=resolve.crime_types_in_text, period=period)
         ask = None
         if data:
-            planned, changed, ask = scope.follow_up(planned, previous, had, changed, message)
-        if data and not ask and not changed and not semantic.repeats(message):
+            top, ask = scope.shown_area(previous, last.get("top") if not waiting else None, message, fragment.get("places") or [])
+            if top:  # "that borough": the one the ranking put first, not another ranking
+                planned = {**planned, "places": [top["name"]], "buildings": [], "cut_places": [], "area_mode": "each",
+                           "dimensions": [d for d in planned.get("dimensions") or [] if d != top["kind"]], "sort": None, "top_n": None,
+                           "metric": "count" if planned.get("metric") == "ranking" else planned.get("metric")}
+                changed.append("places")
+            elif not ask:
+                planned, changed, ask = scope.follow_up(planned, previous, had, changed, message)
+            ask = ask or period_question
+            band, no_band = limits.age_group(message)
+            if band or no_band:
+                planned["age_group"] = band
+                changed.append("age_group")
+        if data and not ask and not changed and not semantic.repeats(message) and not limits.unsupported(planned, message):
             ask = ("I couldn't tell what to change from the previous question. Please name the place, "
                    "the dates or the crime type you want.")
         planned = semantic.normalize(planned, message)
@@ -489,6 +519,8 @@ async def plan_node(state: State) -> dict:
         period_note = again.period_note or (period_note if "period" in changed else None)
         clarification = clarification or ask or again.clarification
         reuse_places = "places" not in changed and bool(had)
+        keep = [d for d in keep if not (d.kind == "period" and "period" in changed or d.kind == "place" and "places" in changed
+                                        or d.kind == "age" and planned.get("age_group"))]
         if reuse_places and _spans_all(planned, changed, had, message):
             planned, reuse_places = {**planned, "places": []}, False
         log.info("follow-up: changed %s", changed or "nothing")
@@ -510,20 +542,56 @@ async def plan_node(state: State) -> dict:
         if kept:
             preset = kept
             planned = {**planned, "places": list(_names(kept))}
-    if planned.get("intent") == "data" and not clarification and \
-            not safety.historical_pattern_request(message):
-        planned = {**planned, "average_per": None} if follow_up else limits.restore(planned, message)
-        cannot = limits.unsupported(planned, scope.asked(message))
-        if cannot:
-            clarification = Unsupported([cannot[0]], cannot[1])
-            clarification = clarification.reply_es if scope.spanish(message) else clarification.reply
+            named = " and ".join(str((k.get("primary") or {}).get("name")) for k in kept)
+            note = f"Read as still about {named}, from your previous question; say \"citywide\" for the whole city."
+            period_note = " ".join(x for x in (period_note, note) if x)
+    declined: list[limits.Declined] = []
+    if planned.get("intent") == "data" and not safety.historical_pattern_request(message) and \
+            not resolve.privacy_request(message):
+        if follow_up:
+            same = not {"dimensions", "time_grain"} & set(changed)
+            planned = {**planned, "average_per": planned.get("average_per") if same else limits.average_per(message)}
+        elif not clarification:
+            planned = limits.restore(planned, message)
+        planned = limits.split_months(planned, message, *(d.isoformat() for d in plan_period(planned, ctx)))
+        # Every limit in the words that no part of the plan holds: named, and no figure given.
+        declined = limits.unsupported(planned, scope.asked(message))
+        if isinstance(clarification, scope.Ask):
+            declined.insert(0, limits.Declined(clarification.kind, str(clarification), "", yes=clarification.yes))
+        elif not clarification and declined:
+            clarification = limits.reply(declined, message)
+        declined += [d for d in keep if d.kind not in {x.kind for x in declined} or d.kind == "words" and d.what not in {x.what for x in declined}]
+        if not clarification and declined:
+            clarification = limits.reply(declined, message, again=True)
+        if reuse_places and waiting:
+            preset = had
     if clarification and not planned.get("clarification"):
         planned = {**planned, "clarification": clarification}
     turn_metrics().set(follow_up=bool(changed), dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "plan": planned, "context": ctx, "follow_up": changed,
             "reuse_places": reuse_places, "period_note": period_note,
             "turn_slots": new_slots, "preset_places": preset,
+            "declined": [dataclasses.asdict(d) for d in declined],
             "quant": req.as_dict() if planned.get("intent") == "forecast" else {}}
+
+
+def _without_limits(ctx: dict, waiting: dict, message: str) -> dict | None:
+    """"Yes", "without that": the question that got no figure, now without the limit it named (or
+    for the wider area offered). No planner call; the answer says what it covers instead."""
+    other = waiting.get("alternative")
+    left = [limits.Declined(**d) for d in waiting.get("limits") or []]
+    if not limits.accepts(message, left, bool(other)):
+        return None
+    plan = {k: v for k, v in (waiting.get("plan") or {}).items() if k != "clarification"}
+    places = [other["place"]] if other else list(waiting.get("places") or [])
+    plan |= {"clarification": None, "buildings": [], "scope_note": other["note"] if other else limits.without_note(left),
+             "language": semantic.language(message) if not limits.accepts_only(message) else plan.get("language") or "en",
+             "standalone_question": "The question before, for the figures shown here."}
+    if other:
+        plan["places"] = [other["place"]["mentioned"]]
+    turn_metrics().set(planner="deterministic", follow_up=True, dataset_version=ctx.get("dataset_version"))
+    return {**_RESET, "plan": plan, "context": ctx, "follow_up": ["limits"], "reuse_places": False,
+            "period_note": None, "turn_slots": {}, "preset_places": places, "quant": {}}
 
 
 def _names(places: list[dict]) -> tuple[str, ...]:
@@ -563,7 +631,7 @@ async def route_node(state: State) -> dict:
             cuts = [] if intent != "data" else list(plan.get("cut_places") or [])
             for name, cut in [(n, False) for n in plan.get("places", [])] + [(n, True) for n in cuts]:
                 try:
-                    res = await aresolve_place(read_cypher, name)
+                    res = await aresolve_place(read_cypher, scope.lookup_name(name))
                 except (GraphUnavailable, CypherError):
                     res = {"primary": None}
                 if res.get("ambiguous") and not plan.get("clarification"):
@@ -597,6 +665,19 @@ async def route_node(state: State) -> dict:
                  len(places))
         intent = "data"
         plan = semantic.normalize({**plan, "intent": "data"}, state["message"])
+    alternative = None
+    spots = [p for p in places if p.get("point")]
+    pattern = safety.historical_pattern_request(state.get("message", ""))
+    lost = [u for u in unresolved if u in (plan.get("buildings") or []) and limits.PLACE_NAME.match(u)]
+    if intent == "data" and not pattern and not plan.get("clarification") and (spots or lost):
+        # A street, an address or a building: the records are not published that finely, so there
+        # is no figure for it. The neighborhood is offered as what it is, a wider alternative.
+        name = spots[0]["mentioned"] if spots else lost[0]
+        text, alternative = limits.no_such_place(name, spots[0] if len(spots) == 1 == len(places) and not unresolved else None,
+                                                 scope.spanish(state.get("message", "")))
+        plan = {**plan, "clarification": text}
+        places = [p for p in places if not p.get("point")]
+        state = {**state, "declined": [*(state.get("declined") or []), dataclasses.asdict(limits.Declined("place", text, ""))]}
     if unresolved and intent == "data" and not plan.get("clarification"):
         # Never answer for fewer places than were asked about without saying so.
         names = ", ".join(f'"{u}"' for u in unresolved)
@@ -631,7 +712,7 @@ async def route_node(state: State) -> dict:
             "places": [{"mentioned": p.get("mentioned"), "name": p["primary"]["name"],
                         "type": p["primary"]["area_type"]} for p in places if not p.get("cut")]})
     return {"route": route, "places": places, "unresolved_places": unresolved, "plan": plan,
-            **updates}
+            "alternative": alternative, "declined": state.get("declined") or [], **updates}
 
 
 def _forecast_gate(state: State, plan: dict, places: list[dict],
@@ -785,7 +866,7 @@ async def _bordering(state: State) -> tuple[dict | None, list[dict] | None, str 
         return None, None, GRAPH_DOWN_REPLY
     if not found:
         return None, None, f"No area in the data shares a land border with {homes[0]['name']}."
-    if scope.includes_home(state.get("message", "")):
+    if plan.get("with_home"):
         found = [homes[0], *found]
     return homes[0], found, None
 
@@ -1338,6 +1419,7 @@ def build_evidence(state: State) -> Evidence:
         limits={k: v for k, v in (desc.get("filters") or {}).items() if k in scope.LIMIT_KEYS}
         if desc.get("area_keys") is not None else {},
         comparison=comparison, average=average,
+        share_part=[k for k in plan.get("share_part") or [] if k != "both"],
     )
 
 
@@ -1519,9 +1601,21 @@ def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dic
         # What the answer covers: a stored answer is replayed only for a question it covers.
         **({"covers": scope.Covered.of(state["description"]).as_dict()}
            if (state.get("description") or {}).get("area_keys") is not None else {}),
+        "top": _top(state, plan, columns, rows),
         **({"period_source": forecast_slots.period_source(state["turn_slots"])}
            if plan.get("intent") == "forecast" and state.get("turn_slots") else {}),
     }
+
+
+def _top(state: State, plan: dict, columns: list[str], rows: list[dict]) -> dict | None:
+    """The one area a ranking put first, when the question asked for one and nothing ties with it."""
+    kinds = [d for d in plan.get("dimensions") or [] if d in semantic.AREA_DIMENSIONS]
+    if len(kinds) != 1 or len(plan.get("dimensions") or []) != 1 or not rows or kinds[0] not in columns or not plan.get("sort"):
+        return None
+    order = (state.get("semantics") or {}).get("order_by")
+    if len(rows) > 1 and (order not in columns or rows[0][order] == rows[1][order] or not limits.asks_one(state.get("message", ""))):
+        return None
+    return {"kind": kinds[0], "name": str(rows[0][kinds[0]])}
 
 
 async def answer(state: State) -> dict:
@@ -1594,6 +1688,8 @@ async def answer(state: State) -> dict:
                             lineage[0] if lineage else None,
                             evaluation[0] if evaluation else None, outcome)
         turn_metrics().set(parts=parts)
+    if outcome == "answered" and plan.get("scope_note"):
+        text = text.rstrip() + "\n\n" + plan["scope_note"]
     if safety.advice(text):
         # Defence in depth: whatever route or fallback wrote it, an answer that recommends a time
         # or states someone's risk is replaced by the fixed limitation (no further model call).
@@ -1635,6 +1731,11 @@ async def answer(state: State) -> dict:
         out["safety_pending"] = pending
         if outcome == "answered" and plan.get("intent") in ("data", "forecast", "visit"):
             out["last"] = _last(state, plan, rows, columns)
+    if outcome == "answered" or plan.get("intent") != "data":
+        out["open"] = {}
+    elif outcome in ("clarify", "unavailable") and state.get("route") != "safety" and not resolve.privacy_request(state["message"]):
+        out["open"] = {"plan": {k: v for k, v in plan.items() if k != "clarification"}, "places": state.get("places") or [],
+                       "limits": state.get("declined") or [], "alternative": state.get("alternative")}
     return out
 
 

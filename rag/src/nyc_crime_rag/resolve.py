@@ -25,21 +25,15 @@ import re
 from dataclasses import dataclass
 from typing import get_args
 
-from nyc_crime_rag import dates, scope, semantic
+from nyc_crime_rag import dates, periods, scope, semantic
 from nyc_crime_rag.config import today_ny
 
 FIRST_DAY = dt.date(2006, 1, 1)
 MAX_AREAS = 6
 MAX_TOP_N = 50
 
-# The crime types the data has (the planner prompt lists the same names).
-CRIME_TYPES = (
-    "Murder", "Rape", "Robbery", "Felony Assault", "Burglary", "Grand Larceny",
-    "Grand Larceny of Motor Vehicle", "Motor Vehicle Theft", "Petit Larceny",
-    "Misdemeanor Assault", "Harassment", "Criminal Mischief", "Dangerous Drugs",
-    "Dangerous Weapons", "Sex Crimes", "Arson", "Fraud", "Forgery", "Kidnapping",
-    "Criminal Trespass", "Offenses Against Public Order", "Other",
-)
+# The crime types the data has: one list, shared with the planner's prompt.
+CRIME_TYPES = semantic.CRIME_TYPES
 
 BOROUGH_ALIASES = {
     "manhattan": "Manhattan", "new york county": "Manhattan", "nyc manhattan": "Manhattan",
@@ -75,23 +69,30 @@ def borough(name: str) -> str | None:
 
 # ── crime types ──────────────────────────────────────────────────────────────────────────
 
-_TYPE_KEYS = {_key(t): t for t in (*CRIME_TYPES, *semantic.CATEGORIES)}
+_TYPE_KEYS = {_key(t): t for t in (*CRIME_TYPES, *semantic.CATEGORIES)} | {
+    "grand larceny of motor vehicle": "Motor Vehicle Theft",
+    "offenses against public order": "Public Order Offenses"}
+_PLAIN_TYPE_WORDS = re.compile(r"\b(?:all|any|crimes?|offen[sc]es?|complaints?|reported|incidents?|cases?|of|the|and|or)\b")
 
 
 def crime_type(name: str) -> list[str] | None:
     """A crime type / category / synonym / near-miss spelling -> catalog names; None if it is
-    not something the data records."""
+    not something the data records. An exact name is always itself, and a name with a word
+    nobody knows ("Theft From Auto") is never read as the part that is known."""
     k = _key(name)
     if k in _TYPE_KEYS:
         return [_TYPE_KEYS[k]]
-    found = semantic.crime_types_in(k)
-    if found:
+    found, rest = semantic.crime_types_in(k), k
+    for word in sorted(semantic.CRIME_TYPE_WORDS, key=len, reverse=True):
+        rest = re.sub(rf"\b{re.escape(word)}\w*", " ", rest)
+    if found and not _PLAIN_TYPE_WORDS.sub(" ", rest).strip():
         return found
-    close = difflib.get_close_matches(k, list(_TYPE_KEYS), n=1, cutoff=0.82)
+    close = difflib.get_close_matches(k, [t for t in _TYPE_KEYS if t[:2] == k[:2]], n=1, cutoff=0.82)
     if close:
         return [_TYPE_KEYS[close[0]]]
-    for word in k.split():
-        stems = difflib.get_close_matches(word, list(semantic.CRIME_TYPE_WORDS), n=1, cutoff=0.8)
+    if " " not in k:
+        stems = difflib.get_close_matches(k, [w for w in semantic.CRIME_TYPE_WORDS if " " not in w and w[:2] == k[:2]],
+                                          n=1, cutoff=0.8)
         if stems:
             return list(semantic.CRIME_TYPE_WORDS[stems[0]])
     return None
@@ -110,7 +111,7 @@ def crime_types_in_text(text: str) -> list[str]:
         return found
     out: list[str] = []
     for word in re.findall(r"[a-z]{5,}", text.lower()):
-        close = difflib.get_close_matches(word, list(_FUZZY_TARGETS), n=1, cutoff=0.84)
+        close = difflib.get_close_matches(word, [t for t in _FUZZY_TARGETS if t[:2] == word[:2]], n=1, cutoff=0.84)
         if close:
             out += [t for t in _FUZZY_TARGETS[close[0]] if t not in out]
     return out
@@ -236,6 +237,141 @@ def relative_period(message: str, data_through: dt.date, today: dt.date) -> Peri
     return None
 
 
+_THIS_WEEK = re.compile(r"\b(?:this|last|past|latest|most\s+recent|current)\s+(?:full\s+)?week\b(?!\s+of)", re.IGNORECASE)
+_VERSUS = re.compile(r"\b(?:compare[ds]?|comparison|vs\.?|versus|against|than|or|change[ds]?|difference)\b", re.IGNORECASE)
+_RELATIVE = re.compile(r"\b(?:last|this|past|previous|ago|today|yesterday|since|pasado|este|desde|[uú]ltim[oa]s|hoy|ayer)\b", re.IGNORECASE)
+_AFTER_LAST_YEAR = re.compile(r"\b(?:compared?|vs\.?|versus|against)\b[^.?!]*?\b(?P<y>(?:the\s+)?(?:last|previous|prior)\s+year)\b", re.IGNORECASE)
+
+
+def dates_in(message: str, through: dt.date, today: dt.date, default_year: int | None = None, base=None) -> periods.Reading:
+    """The dates the message names (see periods.py)."""
+    def relative(phrase: str) -> tuple[dt.date, dt.date] | None:
+        got = relative_period(phrase, through, today)
+        return (got.start, got.end) if got else None
+
+    return periods.read(message, today, relative, default_year, base)
+
+
+def follow_up_period(previous: dict, message: str, through: dt.date, today: dt.date) -> tuple[dict | None, str | None, str | None]:
+    """The dates a follow-up names, over the previous plan: (the plan fields they set, a note, a
+    question). (None, None, None) when it names none, or shifts or compares the previous period."""
+    if semantic._LAST_YEAR_CMP.search(message) or (dates.shift(message) is not None and not dates.years(message)):
+        return None, None, None
+    if len(set(dates.years(message))) == 1 and _VERSUS.search(message) and not dates.months(message):
+        return None, None, None  # "compare that with 2023"
+    start = str(previous.get("time_start") or "")
+    got = dates_in(message, through, today, int(start[:4]) if start else None, _base(previous))
+    if got.kind in ("none", "loose"):
+        return None, None, None
+    try:
+        p, note, question = read_period(previous, message, through, today)
+    except PeriodUnavailable as e:
+        return None, None, f"Sorry, {e}. Records start on 2006-01-01. Would an earlier period work?"
+    keys = ("time_start", "time_end", "comparison", "include_percent_change", "metric", "dimensions", "time_grain")
+    return ({} if question else {k: p.get(k) for k in keys if k in p}), note, question
+
+
+def _base(plan: dict) -> tuple[dt.date, dt.date] | None:
+    try:
+        return (dt.date.fromisoformat(plan["time_start"]), dt.date.fromisoformat(plan["time_end"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+_AS_OF = re.compile(r"\b(?:as\s+of|up\s+to|until|through|hasta)\s+(?:today|now|hoy|ahora)\b|\b(?:so\s+far|to\s+date|hasta\s+la\s+fecha)\b", re.IGNORECASE)
+
+
+def read_period(plan: dict, message: str, through: dt.date, today: dt.date) -> tuple[dict, str | None, str | None]:
+    """(plan with the period the message names, a note on how it was read, a question to ask).
+
+    The words decide, not the planner: a date it lost, widened or pooled is put right here, and
+    dates that no single period can hold are declined."""
+    p, text = dict(plan), scope.asked(message)
+    planned = int(p["time_start"][:4]) if re.match(r"\d{4}-", str(p.get("time_start") or "")) else None
+    got = dates_in(text, through, today, planned, _base(p))
+    year_before = _AFTER_LAST_YEAR.search(text)
+    if year_before and got.kind != "none":
+        # "March 2025 compared with last year": a comparison, not a second period
+        rest = dates_in(text[:year_before.start("y")] + " " + text[year_before.end("y"):], through, today, planned)
+        last = today.year - 1
+        whole = rest.kind == "one" and dates.whole_years(rest.start.isoformat(), rest.end.isoformat())
+        if rest.kind == "none":
+            return p, None, None
+        if rest.kind == "one" and rest.start.year == rest.end.year == today.year and rest.start == dt.date(today.year, 1, 1):
+            p |= {"time_start": None, "time_end": None, "comparison": "same_period_last_year"}
+            return _change(p), None, None
+        before = not re.search(r"\blast\b", year_before["y"], re.IGNORECASE)  # "2006 compared with the previous year"
+        if rest.kind == "one" and (before or not whole or rest.start.year == rest.end.year == last):
+            got = rest
+            if p.get("comparison") in (None, "none", "between_periods"):
+                p["comparison"] = "previous_year"
+    if p.get("comparison") == "same_period_last_year" and got.kind in ("none", "years"):
+        return {**p, "time_start": None, "time_end": None}, None, None
+    if got.kind == "none":
+        return p, None, None
+    if got.kind == "loose":
+        q, question = dates.check(p, text)
+        s, e = q.get("time_start"), q.get("time_end")
+        outside = s and e and any(x.end.isoformat() < s or x.start.isoformat() > e for x in got.spans)
+        if question is None and (outside or not (s or e)):
+            question = "Which dates do you mean? Please give the first and last date."
+        return q, None, scope.Ask(question, "period") if question else None
+    if got.kind == "backwards":
+        return {**p, "time_start": got.start.isoformat(), "time_end": got.end.isoformat()}, None, None  # said below
+    if got.kind == "until":
+        end = got.end.isoformat()
+        if p.get("time_start") and p.get("time_end") == end:
+            return p, None, None
+        return p, None, scope.Ask(f"From which date to {end}? Please give the first and last date.", "period")
+    if got.kind == "separate":
+        return p, None, scope.Ask("That asks for separate periods, or leaves one out. I can count only one continuous period at a "
+                         "time, so I won't give one figure for all of it. You can ask for one of the periods, or for "
+                         "each month or year.", "period")
+    start, end = got.start, got.end
+    dims = list(p.get("dimensions") or [])
+    if got.kind == "pair":
+        if got.spans[0].kind == "year":
+            p["comparison"] = "between_periods"
+        elif got.spans[1].start.year - got.spans[0].start.year == 1:
+            p["comparison"], start = "previous_year", got.spans[1].start
+        else:
+            return p, None, scope.Ask("I can compare whole years, or the same dates one year apart. Which would you like?", "period")
+        p = _change(p)
+    elif got.kind in ("years", "run") and not semantic.compares_periods(p) and not scope.asks_total(text):
+        unit = "year" if got.kind == "years" else "month"
+        if got.kind == "years" and len(got.spans) == 2 and _VERSUS.search(text) and not dims:
+            p["comparison"] = "between_periods"
+            p = _change(p)
+        elif unit not in dims and not any(d in semantic.PERIOD_DIMENSIONS for d in dims) and (
+                got.kind == "years" or all(x.kind == "month" for x in got.spans)):
+            p["dimensions"] = [unit, *dims]
+    if start > through:
+        with_since = _SINCE.search(text)
+        raise PeriodUnavailable(f"there is no data {f'since {start.year}' if with_since else f'from {start}'} yet: NYPD data currently "
+                                f"runs through {through}")
+    stop = min(end, through)
+    p["time_start"], p["time_end"] = start.isoformat(), (stop if _RELATIVE.search(text) else min(end, today.replace(month=12, day=31))).isoformat()
+    note = None
+    if _RELATIVE.search(_AS_OF.sub(" ", text)):
+        said = relative_period(_AS_OF.sub(" ", text), through, today)
+        if said and (said.start, said.end) == (max(start, FIRST_DAY), stop):
+            note = said.note
+        else:
+            note = f"The period was read as {start} to {stop} (New York time)."
+    return p, note, None
+
+
+def _change(p: dict) -> dict:
+    """Two periods side by side."""
+    p = {**p, "include_percent_change": True}
+    if p.get("metric") not in semantic.KEPT_UNDER_COMPARISON:
+        p["metric"] = "percent_change"
+    if "year" in (p.get("dimensions") or []):
+        p["dimensions"] = [d for d in p["dimensions"] if d != "year"]
+    if p.get("time_grain") == "year":
+        p["time_grain"] = "none"
+    return p
+
+
 # ── privacy ──────────────────────────────────────────────────────────────────────────────
 
 _PRIVACY = re.compile(
@@ -321,13 +457,24 @@ def _names_a_person(message: str) -> bool:
     return False
 
 
+# One person's home, however it is described. Asked before any place is looked up, so that no
+# neighborhood is offered in its place.
+_KIN = (r"(?:ex|neighbou?r|boss|girlfriend|boyfriend|wife|husband|partner|co-?worker|landlord|tenant|sister|brother|friend|mother|father|mom|dad|"
+        r"daughter|son|roommate|teacher|cousin|uncle|aunt)")
+_PRIVATE_HOME = re.compile(
+    r"\b(?:apartment|apt\.?|unit)\s*(?:#\s*|number\s+|no\.?\s*)?(?:\d+\s*[a-z]?|[a-z]\s?\d+)\b|"
+    rf"\b(?:his|her|their|(?:my|our|his|her|their|the)\s+(?:\w+[\s-]+)?{_KIN}['’]?s?)\s+(?:\w+\s+)?"
+    r"(?:house|home|apartment|address|residence|block|building|doorstep)\b(?!\s+(?:borough|precinct|neighbou?rhood|district|state|city))",
+    re.IGNORECASE)
+
+
 def privacy_request(message: str) -> bool:
     """A request to identify, locate or reveal information about people, or to pinpoint exact
     incident locations. Decided by code before any model, query or cache (api.chat); the reply
     is fixed (privacy_reply). Aggregate questions (victim ages, suspect descriptions, counts by
     area) do not match."""
     text = message or ""
-    return bool(_PRIVACY.search(text) or _NAMED_PERSON.search(text)
+    return bool(_PRIVACY.search(text) or _NAMED_PERSON.search(text) or _PRIVATE_HOME.search(text)
                 or _PRONOUN_PRIVACY.search(text) or _names_a_person(text))
 
 
@@ -356,7 +503,7 @@ _DIMENSIONS = set(get_args(semantic.Dimension))
 class Checked:
     plan: dict
     period_note: str | None = None
-    clarification: str | None = None
+    clarification: str | None = None  # a scope.Ask names the limit it is about
 
 
 def _iso(v) -> dt.date | None:
@@ -365,18 +512,34 @@ def _iso(v) -> dt.date | None:
     return dt.date.fromisoformat(str(v))
 
 
-# Crime words with one meaning in the data, so one the planner left out can be put back.
-_EXACT = ("robber", "burglar", "murder", "homicide", "felony assault", "misdemeanor assault",
-          "petit larcen", "rape", "arson", "kidnap")
+# Everyday words that cover more than one type, or that a planner may rightly read more narrowly.
+_BROAD = ("assault", "theft", "larcen", "drug", "weapon", "fraud", "hurto", "agresi", "robos", "sex crime")
+_FAMILIES = ({"Felony Assault", "Misdemeanor Assault"},
+             {"Petit Larceny", "Grand Larceny", "Motor Vehicle Theft", "Theft Of Services", "Theft Fraud"})
 
 
-def _all_named_types(types: list[str], message: str) -> list[str]:
-    """"Robberies and burglaries" planned as robberies only: the other one is put back."""
+def _named_types(types: list[str], message: str) -> tuple[list[str], list[str]]:
+    """(the types the message asks for, the types it leaves out). A type the planner lost is put
+    back, a wider reading of an exact name is narrowed ("felony assaults" planned as both kinds),
+    and "thefts but not grand larcenies" is what is left."""
+    said, out = semantic.positive(message), []
+    for _, words in semantic.left_out(message):
+        out += [t for t in semantic.crime_types_in(words) if t not in out]
+    named = semantic.crime_types_in(said)
+    if out:
+        kept = [t for t in named or types if t not in out]
+        return (kept, out) if kept and named else (types, [])
     if not types or any(t in semantic.CATEGORIES for t in types):
-        return types
-    low = message.lower()
-    named = [t for w in _EXACT if re.search(rf"\b{w}", low) for t in semantic.CRIME_TYPE_WORDS[w]]
-    return types + [t for t in dict.fromkeys(named) if t not in types]
+        return types, []
+    exact = [t for w, ts in semantic.CRIME_TYPE_WORDS.items() if w not in _BROAD and re.search(rf"\b{re.escape(w)}", said, re.IGNORECASE)
+             for t in ts if t in named]
+    types = types + [t for t in dict.fromkeys(exact) if t not in types]
+    if named and not re.search(r"\b(?:and|or|plus|versus|vs|than|y|o)\b|[,&/]", said, re.IGNORECASE):
+        types = [t for t in types if t in named] or types  # "burglaries": robberies are nobody's words
+    for family in _FAMILIES:
+        if named and (inside := family & set(named)) and inside <= set(exact):
+            types = [t for t in types if t not in family or t in inside]
+    return types, []
 
 
 def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None,
@@ -423,7 +586,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
         else:
             unknown.append(str(t))
     if not types and not unknown and p.get("intent") == "data" and not follow_up:
-        types = crime_types_in_text(message)  # the planner missed a misspelled type
+        types = crime_types_in_text(semantic.positive(message))  # the planner missed a misspelled type
     if unknown:
         return Checked(p, clarification=(
             f"The data doesn't record {', '.join(repr(u) for u in unknown[:3])} as a crime type. "
@@ -431,7 +594,7 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             "Motor Vehicle Theft, and categories such as Violent and Property."))
     p["crime_types"] = types
     if p.get("intent") == "data" and not follow_up:
-        p["crime_types"] = _all_named_types(types, message)
+        p["crime_types"], p["types_left_out"] = _named_types(types, message)
 
     if len(p.get("places") or []) > MAX_AREAS and not scope.names_range(message):
         return Checked(p, clarification=f"I can compare at most {MAX_AREAS} places at once; "
@@ -452,20 +615,17 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             p.get("comparison") in (None, "none"):
         p["comparison"] = "between_areas"
 
-    # periods: relative phrases in New York time; nonexistent periods rejected
-    if p.get("intent") == "data" and not (follow_up and re.search(r"\b(19|20)\d{2}\b", message)):
-        try:
-            rel = relative_period(scope.asked(message), through, today)
-        except PeriodUnavailable as e:
-            return Checked(p, clarification=(
-                f"Sorry, {e}. Records start on 2006-01-01. Would an earlier period work?"))
-        if rel:
-            p["time_start"], p["time_end"] = rel.start.isoformat(), rel.end.isoformat()
-            note = rel.note
-    if p.get("intent") == "data" and not follow_up:
-        p, question = dates.check(p, message, relative=bool(note) or p.get("comparison") == "same_period_last_year")
-        if question:
-            return Checked(p, clarification=question)
+    # periods: every date the message names, in New York time; nonexistent periods rejected
+    if p.get("intent") == "data":
+        if p.get("dataset") == "compstat" and _THIS_WEEK.search(message):
+            p["time_start"] = p["time_end"] = None  # its latest week is the one it has
+        elif not follow_up:
+            try:
+                p, note, question = read_period(p, message, through, today)
+            except PeriodUnavailable as e:
+                question = f"Sorry, {e}. Records start on 2006-01-01. Would an earlier period work?"
+            if question:
+                return Checked(p, clarification=question)
     try:
         start, end = _iso(p.get("time_start")), _iso(p.get("time_end"))
     except ValueError:

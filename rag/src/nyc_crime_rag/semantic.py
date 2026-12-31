@@ -26,7 +26,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from nyc_crime_rag import dates
+from nyc_crime_rag import dates, prompts
 
 Dataset = Literal["complaints", "arrests", "demographics", "shootings", "subway", "compstat",
                   "forecast", "glossary"]
@@ -91,6 +91,10 @@ class DerivedFields(BaseModel):
     # that lies in all of them). See compiler.Scope.
     area_mode: Literal["each", "together", "within"] = "each"
     cut_places: list[str] = Field(default_factory=list)  # areas to leave out
+    types_left_out: list[str] = Field(default_factory=list)  # "thefts but not grand larcenies"
+    with_home: bool = False  # bordering areas: the area itself is a row too
+    language: str = "en"  # of the question: an answer is never reused for another language
+    scope_note: str = ""  # said under the answer: a wider area or a dropped limit, on request
     with_city: bool = False  # the whole city as one more figure beside the areas
     # A share: the plan fields that are the part ("... were in the subway"). None: not said.
     share_part: list[str] | None = None
@@ -111,7 +115,9 @@ _SAFETY_WORDS = re.compile(r"\b(safest|safe|safer|(?:most\s+)?dangerous(?!\s+(?:
 _SHOOTING = re.compile(r"\bshoot|\bshot\b|\bgunfire\b|\bgunshot", re.IGNORECASE)
 _PEOPLE_SHOT = re.compile(r"\b(people|persons?|victims?)\s+(were\s+)?shot\b|\bshooting\s+victims?",
                           re.IGNORECASE)
-_GRAPH = re.compile(r"\b(adjacent|neighbou?ring|bordering|borders?|next\s+to|surrounding|"
+_GRAPH = re.compile(r"\b(adjacent|neighbou?ring|bordering|borders?|next\s+to|surround(?:ing|s)?|touch(?:es|ing)?|"
+                    r"(?:precincts?|neighbou?rhoods?|districts?)\s+(?:that\s+are\s+|right\s+|just\s+)?(?:around|close\s+(?:by|to)|near|nearest|beside)|"
+                    r"within\s+(?:one|two|three|four|five|\d)\s+(?:precincts?|neighbou?rhoods?|districts?)|"
                     r"within\s+(one|two|three|\d)\s+(borders?|hops?)|nearby\s+(precincts|"
                     r"neighbou?rhoods|districts))\b", re.IGNORECASE)
 _PCT_CHANGE = re.compile(r"\b(percent(age)?\s+change|by\s+what\s+percent|how\s+much\s+did\b.*"
@@ -208,8 +214,22 @@ def mentions_safety(text: str) -> bool:
     return bool(_SAFETY_WORDS.search(text or ""))
 
 
+_ENGLISH = re.compile(r"\b(?:the|how|many|what|which|were|was|is|are|did|does|in|of|for|and|by|show|with|compare|there|from|to)\b", re.IGNORECASE)
+
+
+def language(message: str) -> str:
+    """"en", "es", or a mark of its own for anything else: an answer is reused only for its language."""
+    from nyc_crime_rag import scope
+
+    if scope.spanish(message) or re.search(r"\b(?:cu[aá]nt[oa]s|hubo|en\s+20\d\d|robos|delitos)\b", message, re.IGNORECASE):
+        return "es"
+    return "en" if _ENGLISH.search(message) or not re.search(r"[^\W\d_]{3,}", message) or crime_types_in(message) else "other: " + message[:40].lower()
+
+
 def normalize(plan: dict, message: str) -> dict:
     """Deterministic corrections of the planner's semantic fields (returns a new dict)."""
+    from nyc_crime_rag import scope
+
     p = {**DerivedFields().model_dump(), **plan}
     text = f"{message}\n{p.get('standalone_question', '')}"
     intent = p.get("intent")
@@ -227,8 +247,10 @@ def normalize(plan: dict, message: str) -> dict:
         p["dataset"], p["metric"], p["other_dataset"] = "subway", "per_million_riders", True
     elif p.get("about_people") and p.get("dataset") not in ("demographics",):
         p["dataset"] = "demographics"
-    elif p.get("about_arrests") and p.get("dataset") == "complaints":
-        p["dataset"] = "arrests"
+    elif p.get("dataset") in (None, "complaints") and (p.get("about_arrests") or (
+            re.search(r"(?<!not )(?<!just )\barrest(?:s|ed|ees?)\b", positive(message), re.IGNORECASE) and not re.search(
+                r"\b(?:complaints?|reports?|reported|crimes|incidents?|with(?:out)?|lead|led|leads|result\w*|end(?:ed)?)\b", message, re.IGNORECASE))):
+        p["dataset"], p["about_arrests"] = "arrests", True  # "arrested for robbery" counts arrests
     if _ARREST_RATE.search(text):
         p["dataset"], p["metric"] = "arrests", "arrests_per_100_complaints"
     if _RATE.search(text) and p.get("metric") not in ("arrests_per_100_complaints",
@@ -243,8 +265,13 @@ def normalize(plan: dict, message: str) -> dict:
             p["sort"] = "asc"
         elif _HIGH.search(text):
             p["sort"] = "desc"
+    low, high = _LOW.search(message), _HIGH.search(message)
+    if p.get("sort") and p.get("dimensions") and bool(low) != bool(high) and not _MOVED.search(message):
+        p["sort"] = "asc" if low else "desc"  # the direction is in the words, whatever the planner sent
     if _GRAPH.search(text):
         p["requires_graph_relationships"] = True
+    p["with_home"] = bool(p.get("requires_graph_relationships")) and scope.includes_home(message)
+    p["language"] = language(message)
     if p.get("metric") == "share":
         p["share_part"] = share_part(message) if share_part(message) is not None else \
             share_part(p.get("standalone_question") or "")
@@ -296,7 +323,11 @@ def normalize(plan: dict, message: str) -> dict:
 def _area_dimension(p: dict, text: str) -> None:
     """"Which five neighborhoods ..." is a question about neighborhood rows, even when the
     planner leaves out the dimension: without it the answer would be one citywide total."""
-    if p.get("places") or any(d in AREA_DIMENSIONS for d in p.get("dimensions") or []):
+    asked = {_AREA_WORD[m.group(3).lower().split()[0].rstrip("s")] for m in _WHICH_AREAS.finditer(text)}
+    dims = [d for d in p.get("dimensions") or [] if d in AREA_DIMENSIONS]
+    if len(asked) == 1 and dims and not asked & set(dims):  # "which neighborhood", planned by precinct
+        p["dimensions"] = [*asked, *(d for d in p["dimensions"] if d not in AREA_DIMENSIONS)]
+    if p.get("places") or dims:
         return
     if not (p.get("top_n") or p.get("sort") or p.get("metric") in ("ranking", "rate_per_100k")):
         return
@@ -403,13 +434,31 @@ _LAW = {"felon": "Felony", "misdemeanou?r": "Misdemeanor", "violation": "Violati
 
 # Crime type words a follow-up can name ("only robberies", "and how many burglaries?").
 CRIME_TYPE_WORDS = {
-    "robber": ["Robbery"], "burglar": ["Burglary"], "murder": ["Murder"],
-    "homicide": ["Murder"], "felony assault": ["Felony Assault"],
+    "robber": ["Robbery"], "mugging": ["Robbery"], "burglar": ["Burglary"], "murder": ["Murder"],
+    "homicide": ["Murder"], "negligent homicide": ["Negligent Homicide"],
+    "vehicular homicide": ["Negligent Homicide"], "felony assault": ["Felony Assault"],
     "misdemeanor assault": ["Misdemeanor Assault"],
     "assault": ["Felony Assault", "Misdemeanor Assault"], "grand larcen": ["Grand Larceny"],
     "petit larcen": ["Petit Larceny"], "larcen": ["Petit Larceny", "Grand Larceny"],
     "theft": ["Petit Larceny", "Grand Larceny"], "shoplift": ["Petit Larceny"],
     "car theft": ["Motor Vehicle Theft"], "vehicle theft": ["Motor Vehicle Theft"],
+    "auto theft": ["Motor Vehicle Theft"], "stolen car": ["Motor Vehicle Theft"],
+    "stolen vehicle": ["Motor Vehicle Theft"], "cars were stolen": ["Motor Vehicle Theft"],
+    "larceny of motor vehicle": ["Motor Vehicle Theft"], "larceny auto": ["Motor Vehicle Theft"],
+    "theft of service": ["Theft Of Services"], "theft fraud": ["Theft Fraud"], "theft-fraud": ["Theft Fraud"],
+    "stolen property": ["Possession Of Stolen Property"],
+    "unauthorized use of a vehicle": ["Unauthorized Use Of A Vehicle"],
+    "prostitution": ["Prostitution"], "gambling": ["Gambling"], "cannabis": ["Cannabis"],
+    "marijuana": ["Cannabis"], "impaired driving": ["Impaired Driving"], "drunk driving": ["Impaired Driving"],
+    "drunken driving": ["Impaired Driving"], "dwi": ["Impaired Driving"], "dui": ["Impaired Driving"],
+    "disorderly conduct": ["Disorderly Conduct"], "loitering": ["Loitering"], "jostling": ["Jostling"],
+    "alcohol law": ["Alcohol Law Violation"], "health code": ["Health Code"],
+    "administrative code": ["Administrative Code"], "traffic infraction": ["Traffic Infraction"],
+    "traffic law": ["Vehicle And Traffic Laws"], "public order offense": ["Public Order Offenses"],
+    "miscellaneous penal law": ["Miscellaneous Penal Law"], "other state law": ["Other State Laws"],
+    "offenses against public administration": ["Offenses Against Public Administration"],
+    "offenses against the person": ["Offenses Against The Person"],
+    "offenses involving children": ["Offenses Involving Children"],
     "rape": ["Rape"], "arson": ["Arson"], "drug": ["Dangerous Drugs"],
     "weapon": ["Dangerous Weapons"], "harassment": ["Harassment"], "fraud": ["Fraud"],
     "vandal": ["Criminal Mischief"], "criminal mischief": ["Criminal Mischief"],
@@ -420,6 +469,51 @@ CRIME_TYPE_WORDS = {
     "allanamiento": ["Burglary"], "hurto": ["Petit Larceny", "Grand Larceny"],
     "agresi": ["Felony Assault", "Misdemeanor Assault"],
 }
+
+
+_CUE = (r"(?:\bnon[\s-]?(?=[a-z])|\b(?:but\s+)?not\s+(?!(?:just|only|sure|necessarily|to\s+mention|in|from|near)\b)(?:(?:counting|including|for|a|an|the|any)\s+)*|"
+        r"\b(?:except(?:ing)?(?:\s+for)?|exclud(?:e|es|ing)|other\s+than|besides|apart\s+from|aside\s+from|without|minus|ignor(?:e|ing)|leaving\s+out|leave\s+out|"
+        r"omit(?:ting)?|(?:do\s+not|don['’]t)\s+(?:count|include|want)|that\s+(?:are|were)(?:n['’]t|\s+not)|excepto|salvo|sin(?:\s+contar)?)\s+(?:the\s+|any\s+|all\s+|for\s+)*)")
+_LEFT_OUT = re.compile(_CUE + r"(?P<w>[^,.;:?!]{2,60})", re.IGNORECASE)
+_LEFT_END = re.compile(r"\s+(?:in|during|for|from|on|at|were|was|are|is|did|there|en|durante)\b.*$|\s+(?:19|20)\d{2}\b.*$", re.IGNORECASE)
+_LEFT_KIND = re.compile(r"\b(?:violent|violence|property|felon\w*|misdemeanou?rs?|violations?|completed|attempted|arrests?|shootings?|crimes?|"
+                        r"wom[ae]n|females?|m[ae]n|males?|minors?|juveniles?|children|teen\w*|seniors?)\b", re.IGNORECASE)
+
+
+def left_out(text: str) -> list[tuple[tuple[int, int], str]]:
+    """(where, words) of every crime type, category or group of people the text leaves out. Areas
+    and dates left out are read by scope.py and periods.py."""
+    out = []
+    for m in _LEFT_OUT.finditer(text):
+        words = _LEFT_END.sub("", m["w"])
+        if crime_types_in(words) or _LEFT_KIND.search(words):
+            out.append(((m.start(), m.start("w") + len(words)), words))
+    return out
+
+
+def positive(text: str) -> str:
+    """The text without what it leaves out: "thefts but not grand larcenies" -> "thefts"."""
+    for (a, b), _ in left_out(text):
+        text = text[:a] + " " * (b - a) + text[b:]
+    return text
+
+
+def categories_in(text: str) -> list[str]:
+    return [cat for word, cat in (("violent", "Violent"), ("property", "Property"))
+            if re.search(rf"\b{word}\s+(?:crimes?|offen[sc]es|complaints|incidents|arrests)\b|\bcr[ií]menes\s+violentos\b" if cat == "Violent" else
+                         rf"\b{word}\s+(?:crimes?|offen[sc]es|complaints|incidents|arrests)\b", text, re.IGNORECASE)]
+
+
+_FAMILIES = ({"Felony Assault", "Misdemeanor Assault"}, {"Petit Larceny", "Grand Larceny"})
+
+
+def assault_or_theft(types: list[str]) -> bool:
+    """One everyday word that means both types: "assaults", "thefts"."""
+    return set(types) in _FAMILIES
+
+
+# Every crime type the data has: the planner's own list, so the two can never differ.
+CRIME_TYPES = tuple(t.strip() for t in prompts.CRIME_TYPES.split(","))
 
 
 def crime_types_in(text: str) -> list[str]:
@@ -583,7 +677,7 @@ def repeats(message: str) -> bool:
 
 
 def merge_follow_up(previous: dict, plan: dict, message: str,
-                    types_in=None) -> tuple[dict, list[str]]:
+                    types_in=None, period: dict | None = None) -> tuple[dict, list[str]]:
     """Apply the latest message to the previous structured plan.
 
     Returns (merged plan, the fields that changed). Fields the message doesn't mention keep
@@ -596,7 +690,10 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
     merged["refers_to_previous_result"] = True
     merged["clarification"] = None
 
-    if not _follow_up_dates(merged, previous, plan, message, changed) and \
+    if period:  # the dates of the message, read by code (resolve.follow_up_period)
+        merged |= period
+        changed.append("period")
+    elif not _follow_up_dates(merged, previous, plan, message, changed) and \
             _TIME_WORDS.search(message) and plan.get("time_start") and not _LAST_YEAR_CMP.search(message):
         merged["time_start"], merged["time_end"] = plan.get("time_start"), plan.get("time_end")
         changed.append("period")
@@ -606,7 +703,16 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
         merged["places"], merged["buildings"] = named, []
         changed.append("places")
 
-    types = (types_in or crime_types_in)(message)
+    whole, message = message, positive(message)
+    out = [t for _, words in left_out(whole) for t in crime_types_in(words)]
+    types = (types_in or crime_types_in)(message) or categories_in(message)
+    had = list(previous.get("crime_types") or [])
+    if out and not types and (rest := [t for t in had if t not in out]) and set(out) & set(had):
+        types = rest  # "without the burglaries"
+        merged["types_left_out"] = out
+    new = [t for t in plan.get("crime_types") or [] if t not in had]
+    if not types and not out and new and new == list(plan.get("crime_types") or []):
+        types = new  # a name only the planner knew ("what about fare evasion?")
     narrow = bool(re.search(r"\b(?:only|just)\b", message, re.IGNORECASE))
     law = next((v for stem, v in _LAW.items() if re.search(rf"\b{stem}", message, re.IGNORECASE)
                 and not re.search(rf"\b{stem}\w*\s+assault", message, re.IGNORECASE)), None)
@@ -614,6 +720,8 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
         merged["crime_types"] = types
         if not narrow and not law:
             merged["law_category"] = None
+        if merged.get("dataset") == "shootings" and not _SHOOTING.search(message):
+            merged |= {"dataset": "complaints", "other_dataset": False, "shooting_measure": "incidents"}
         changed.append("crime_types")
     elif _ALL_CRIMES.search(message):
         merged["crime_types"], merged["law_category"] = [], None

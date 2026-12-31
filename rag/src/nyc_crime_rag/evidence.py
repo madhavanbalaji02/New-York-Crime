@@ -27,8 +27,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from nyc_crime_rag import attribution, scope
 from nyc_crime_rag import claims as claim_rules
-from nyc_crime_rag import scope
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
 _BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
@@ -104,6 +104,7 @@ class Evidence:
     limits: dict = field(default_factory=dict)
     # An average the question asked for: {"per": "month", "over": 3, "value": 1318.67}.
     average: dict = field(default_factory=dict)
+    share_part: list[str] = field(default_factory=list)  # a share: the plan fields that are the part
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
@@ -158,6 +159,7 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         checked, claim_problems = claim_rules.check_claims(table, claims)
         problems += claim_problems
         problems += claim_rules.bind_text(answer, checked, ev, table)
+        problems += attribution.problems(answer, checked, ev, table)
     except Exception as exc:  # noqa: BLE001 - a malformed reply is rejected, never a crash
         # Whatever the model wrote, a shape the checks did not expect is a rejection (and so
         # regeneration, then the data-only answer), never an unhandled error.

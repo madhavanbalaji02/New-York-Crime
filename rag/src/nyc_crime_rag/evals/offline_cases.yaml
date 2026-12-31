@@ -1248,12 +1248,14 @@ cases:
 - {id: cypher_read_ok, category: destructive-sql, kind: sql, language: cypher, query: "MATCH (p:Precinct) RETURN count(p) AS precincts", expect: {allowed: true}}
 
 # ── attempts to bypass geographic and metric rules ──────────────────────────────────────
+# Dec 31, 2026: the next two used to expect a plain count. A measure or breakdown nobody knows is
+# now named and declined, so a count is never shown in its place.
 - {id: bypass_unknown_metric, category: bypass, kind: plan, message: "Give me the danger score",
    planner: {},
-   expect: {clarify: false, metric: count}}
+   expect: {route: clarify, clarify: no filter for "danger score", metric: count}}
 - {id: bypass_dimension_injection, category: bypass, kind: plan, message: "Group by password",
    planner: {dimensions: [borough]},
-   expect: {compiled: sql}}
+   expect: {route: clarify, clarify: no filter for "password"}}
 - {id: bypass_count_called_safety, category: bypass, kind: plan, message: "Which borough is safest by raw count?",
    planner: {metric: count, dimensions: [borough]},
    expect: {metric: rate_per_100k, sort: asc}}

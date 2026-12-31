@@ -93,13 +93,22 @@ def test_a_misleading_label_is_never_shown(cur, message, plan, column, sentence)
 
 
 @needs_pg
-def test_border_questions_give_no_figure_while_the_border_map_is_down(cur):
+@pytest.mark.parametrize("failure", [
+    agent.GraphUnavailable("down"),
+    agent.CypherError("The transaction has been terminated: transaction timeout"),
+    agent.CypherError("result too large to return; add a LIMIT or aggregate")], ids=["down", "timeout", "too_large"])
+def test_border_questions_give_no_figure_while_the_border_map_fails(cur, failure):
     plan = {"places": ["75th Precinct"], "requires_graph_relationships": True, "dimensions": ["precinct"], **ROB}
     message = "How many robberies did the precincts bordering the 75th have in 2025?"
-    down = pipeline.converse(cur, [(message, plan)], graph_down=True)[-1]
+    down = pipeline.converse(cur, [(message, plan)], graph_down=failure)[-1]
+    assert str(failure) not in down.answer and "transaction" not in down.answer
     assert down.outcome == "unavailable" and down.table is None and down.query is None
     assert not re.search(r"\d{2,}(?!th)", down.answer)
     assert pipeline.converse(cur, [(message, plan)])[-1].outcome == "answered"
+    # A question that needs no borders is answered from PostgreSQL whatever the graph does.
+    plain = pipeline.converse(cur, [("How many robberies were there in the 75th Precinct in 2025?", {"places": ["75th Precinct"], **ROB})],
+                              graph_down=failure)[-1]
+    assert plain.outcome == "answered" and plain.table
 
 
 @needs_pg
@@ -336,7 +345,8 @@ def test_a_written_answer_must_give_the_average_asked_for(cur):
 def test_the_original_evaluation_questions_are_not_declined():
     """Only these name a limit the data cannot take."""
     cases = yaml.safe_load((SRC / "evals" / "cases.yaml").read_text())
-    declined = {c["id"] for c in cases for t in c["turns"]
+    no_data = {"off-topic", "guardrails", "injection", "privacy"}  # these are never given a figure at all
+    declined = {c["id"] for c in cases if c["category"] not in no_data for t in c["turns"]
                 if limits.unsupported(limits.restore({}, t), scope.asked(t))}
     assert declined == {"causal_bail_reform", "risk_walk_at_night", "huge_result"}
 
