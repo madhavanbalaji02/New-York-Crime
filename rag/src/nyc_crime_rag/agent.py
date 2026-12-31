@@ -487,6 +487,8 @@ async def plan_node(state: State) -> dict:
     reuse_places = False
     follow_up = semantic.is_follow_up(message, planned, previous) or bool(
         waiting and planned.get("intent") == "data" == (previous or {}).get("intent") and not limits.names_subject(message))
+    shown, which = (None, None) if waiting or planned.get("intent") != "data" else scope.shown_rows(last.get("shown"), message)
+    follow_up = follow_up or bool(previous and (shown or which))
     keep = limits.still_open(waiting.get("limits") or [], message) if follow_up else []
     if follow_up:
         # The merged plan is checked below: a question about the planner's own reading of a
@@ -505,7 +507,15 @@ async def plan_node(state: State) -> dict:
         ask = None
         if data:
             top, ask = scope.shown_area(previous, last.get("top") if not waiting else None, message, fragment.get("places") or [])
-            if top:  # "that borough": the one the ranking put first, not another ranking
+            if shown or which:  # "those five", "the second one": rows of the list on the page
+                kind, ask = last["shown"]["kind"], which
+                ranks = len(shown or []) > 1 and (semantic._LOW.search(message) or semantic._HIGH.search(message))
+                planned = {**planned, "places": list(shown or []), "buildings": [], "cut_places": [], "area_mode": "each", "top_n": None,
+                           "dimensions": [d for d in planned.get("dimensions") or [] if d != kind],
+                           "sort": ("asc" if semantic._LOW.search(message) else "desc") if ranks else None,
+                           "metric": "count" if planned.get("metric") == "ranking" else planned.get("metric")}
+                changed.append("places")
+            elif top:  # "that borough": the one the ranking put first, not another ranking
                 planned = {**planned, "places": [top["name"]], "buildings": [], "cut_places": [], "area_mode": "each",
                            "dimensions": [d for d in planned.get("dimensions") or [] if d != top["kind"]], "sort": None, "top_n": None,
                            "metric": "count" if planned.get("metric") == "ranking" else planned.get("metric")}
@@ -517,7 +527,7 @@ async def plan_node(state: State) -> dict:
             if band or no_band:
                 planned["age_group"] = band
                 changed.append("age_group")
-        if data and not ask and not changed and not semantic.repeats(message) and not limits.unsupported(planned, message):
+        if data and not ask and not changed and not keep and not semantic.repeats(message) and not limits.unsupported(planned, message):
             ask = ("I couldn't tell what to change from the previous question. Please name the place, "
                    "the dates or the crime type you want.")
         planned = semantic.normalize(planned, message)
@@ -1622,10 +1632,17 @@ def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dic
         # What the answer covers: a stored answer is replayed only for a question it covers.
         **({"covers": scope.Covered.of(state["description"]).as_dict()}
            if (state.get("description") or {}).get("area_keys") is not None else {}),
-        "top": _top(state, plan, columns, rows),
+        "top": _top(state, plan, columns, rows), "shown": _shown(plan, columns, rows),
         **({"period_source": forecast_slots.period_source(state["turn_slots"])}
            if plan.get("intent") == "forecast" and state.get("turn_slots") else {}),
     }
+
+
+def _shown(plan: dict, columns: list[str], rows: list[dict]) -> dict | None:
+    """The areas of a list by one kind of area, in the order on the page, for "the second one"."""
+    kinds = [d for d in plan.get("dimensions") or [] if d in semantic.AREA_DIMENSIONS and d in columns]
+    names = list(dict.fromkeys(str(r[kinds[0]]) for r in rows if r.get(kinds[0]) is not None)) if len(kinds) == 1 else []
+    return {"kind": kinds[0], "names": names[:10], "more": len(names) > 10} if names else None
 
 
 def _top(state: State, plan: dict, columns: list[str], rows: list[dict]) -> dict | None:

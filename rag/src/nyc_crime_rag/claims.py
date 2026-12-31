@@ -317,7 +317,7 @@ class Table:
             through = dt.date.fromisoformat(m.group(1))
         table = cls(query_id(ev.query, ev.params), list(ev.columns), list(ev.rows), kinds, cols,
                     dict(ev.summary or {}), bool(ev.truncated),
-                    bool(re.search(r"\bLIMIT\b", ev.query or "", re.IGNORECASE)),
+                    _cut_short(ev),
                     list(ev.entities), [str(t) for t in ev.crime_types],
                     period_bounds(ev.period), through)
         table.derived = {d["id"]: d for d in (getattr(ev, "derived", None) or [])
@@ -343,6 +343,12 @@ class Table:
 
 
 # ── claim validation ─────────────────────────────────────────────────────────────────────
+
+
+def _cut_short(ev) -> bool:
+    """Did the query's own LIMIT leave rows out? Fewer rows than the limit are all there are."""
+    limits = re.findall(r"\bLIMIT\b\s*(\d+)?", ev.query or "", re.IGNORECASE)
+    return bool(limits) and not (limits[-1] and len(ev.rows) < int(limits[-1]) and (ev.row_count or 0) < int(limits[-1]))
 
 
 @dataclass

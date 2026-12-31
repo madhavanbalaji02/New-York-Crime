@@ -27,7 +27,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from nyc_crime_rag import attribution, response, scope
+from nyc_crime_rag import attribution, response, scope, wording
 from nyc_crime_rag import claims as claim_rules
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
@@ -160,6 +160,7 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         problems += claim_problems
         problems += claim_rules.bind_text(answer, checked, ev, table)
         problems += attribution.problems(answer, checked, ev, table)
+        problems += wording.problems(answer, checked, ev, table)
     except Exception as exc:  # noqa: BLE001 - a malformed reply is rejected, never a crash
         # Whatever the model wrote, a shape the checks did not expect is a rejection (and so
         # regeneration, then the data-only answer), never an unhandled error.

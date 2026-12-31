@@ -71,7 +71,7 @@ situation six size slice small smaller smallest so some somebody someone somethi
 then there these they thing things think thinking third this those though thought thousand three through throughout thus tied time times title to today together told too took top topic total totaled totalled totals touch toward track tracked trend trending trends tried trouble true truth try trying turn turned two type types typical typically under understand unique unit until up update updated updates upon us use used useful user using usual usually value values various versus very view visual visualize visualise vs walk want wanted wants was way ways we week's week weeks weekly well went were what what's whatever when where whether which while who whole whom whose why wide will wish
 with within without wonder wondered wondering word words work working works world worse worsen worsened worst worth would write writing wrong year yearly years yes yet yield you your yours zero
 witness witnessed register registers clocked tallied notched posted post endure endured compute computed tabulate determine identify fetch retrieve pulled seek seeking gather analyse analyze analysis assess examine explore evaluate illustrate outline highlight compiled handle handled
-adjust adjusted normalize normalized control controlling proportionally capita headcount cumulative respectively side-by-side number-one leader leaders leading board overnight's
+mid affected affects affecting commits committing described describe publishes collects collect adjust adjusted normalize normalized control controlling proportionally capita headcount cumulative respectively side-by-side number-one leader leaders leading board overnight's
 approx rough ballpark maximum minimum peak peaked busiest busy quiet quietest heaviest lightest hottest worst-hit hardest hot commonest rarest rare frequent dominant major minor serious trending
 article assignment blog book briefing college colleague boss coworker customer daughter son wife husband mom dad mother father family kid's landlord presentation paper teacher thesis essay homework newsletter reporter journalist researcher analyst lawyer realtor dashboard excel spreadsheet slide slides csv format bullet bullets sentence paragraph
 heads-up pandemic covid lockdown era moment apartment rent renting buy buying relocate relocating considering visit visiting commute commuting
@@ -81,9 +81,18 @@ _ORDINARY_ES = _w("""
 a adem\u00e1s ahora algo alg\u00fan alguna algunos al alto alta altos altas ambos a\u00f1o a\u00f1os antes aproximadamente aqu\u00ed as\u00ed aumentado aumentaron aument\u00f3 aumento aumentar ayuda ayudar bajado bajar bajaron baj\u00f3 bajo baja barrio barrios bien borough boroughs buenas buenos busco cada cambi\u00f3 cambio cambiado cambiaron cantidad casi categor\u00eda ciudad como c\u00f3mo comisar\u00eda comisar\u00edas com\u00fan comunes comparado
 comparar compara comparaci\u00f3n con conocer cometidos cometieron creo cu\u00e1l cu\u00e1les cual cuales cu\u00e1ndo cu\u00e1nto cu\u00e1nta cu\u00e1ntos cu\u00e1ntas cuanto cuanta cuantos cuantas dame dar datos de decir decirme del denunciados denunciaron denunciado d\u00eda d\u00edas diferencia diga dime disminuido disminuy\u00f3 disminuyeron distrito distritos d\u00f3nde e el ella ellos en entre era es esa ese eso esos esta est\u00e1 est\u00e1n estad\u00edsticas este esto estos favor fue fueron general gr\u00e1fico gr\u00e1fica gracias gran grande ha haber hab\u00eda han hasta hay hizo hola hora horas hubo igual
 incluye informaci\u00f3n informe juntos la las le lista lo los lugar lugares m\u00e1s mayor mayores me media menor menos mes meses mi mientras mostrar muestra mu\u00e9strame mucho mucha muchos muchas muy necesito no nos n\u00famero n\u00fameros o ocurren ocurre ocurrieron ocurri\u00f3 otra otro otros para parte pasado pasados pasaron pas\u00f3 periodo per\u00edodo pero persona policiales por porcentaje primer primero produjeron producen promedio proporci\u00f3n puede puedes pueden que qu\u00e9 quiero quisiera ranking registrado registrados registradas registr\u00f3 registraron relaci\u00f3n reportado reportados reportadas reportaron reporte resumen
-saber se seg\u00fan ser si s\u00ed sido sobre solo s\u00f3lo son su subido subieron subi\u00f3 sucedieron tabla tambi\u00e9n tasa tasas tener tiene tienen tipo tipos todo todos toda todas tot\u00e1l total totales tuvo tuvieron tendencia un una uno unos us\u00f3 usted veces ver vez y ya zona zonas nueva york ny nyc residentes habitantes
+edad edades sexo robo robos asalto asaltos saber se seg\u00fan ser si s\u00ed sido sobre solo s\u00f3lo son su subido subieron subi\u00f3 sucedieron tabla tambi\u00e9n tasa tasas tener tiene tienen tipo tipos todo todos toda todas tot\u00e1l total totales tuvo tuvieron tendencia un una uno unos us\u00f3 usted veces ver vez y ya zona zonas nueva york ny nyc residentes habitantes
 """)
 _ORDINARY_ALL = _ORDINARY | _ORDINARY_ES | _DET | _AUX
+# Ordinary around a question ("my boss wants the figures"), a limit when tied to what is counted
+# ("assaults by a boss", "student robberies", "robberies at work").
+_SITUATED = _w("""
+friend friends boss bosses coworker coworkers colleague colleagues customer customers client daughter daughters son sons wife wives husband husbands mom dad mother mothers father fathers parent parents family families kid kids landlord landlords
+teacher teachers student students lawyer lawyers realtor reporter reporters journalist researcher analyst college school class work working home homes online open opened reopened closed cold hot warm rain raining snow snowing weather late early casual
+commute commuting visit visiting visitors rent renting income money cash phone phones apartment apartments police government private public witness witnesses witnessed book paper picture walk walking running living alone together sleep sleeping
+hard fast quick long big small little happy fun good bad single unique random stand buy buying entrance entrances platform exit exits party meeting job jobs lunch dinner nothing nobody somebody someone anybody mental policy presentation newsletter
+""")
+_PRONOUN = _w("it they he she i we you someone somebody anyone nobody everybody victim victims person people suspect suspects")
 # Whole phrases that limit nothing though a word in them might look like it.
 _TALK = [re.compile(rx, re.IGNORECASE) for rx in (
     r"\bby\s+the\s+way\b", r"\bin\s+(?:other\s+words|short|general|particular|fact|detail|total|all|a\s+nutshell|terms\s+of|comparison)\b",
@@ -119,7 +128,7 @@ _MEASURE = re.compile(
 _SUBWAY = re.compile(r"\b(?:(?:in|on|inside|en)\s+(?:the\s+|el\s+)?)?(?:nyc\s+)?(?:subways?(?:\s+(?:system|stations?|trains?|crimes?|cars?|platforms?))?|trains?|metro|underground)\b", re.IGNORECASE)
 _TOPN = re.compile(r"\b(?:top|bottom|first|the|which|what)\s+(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\b", re.IGNORECASE)
 _ORDINAL = re.compile(r"\b(?:second|third|fourth|fifth|2nd|3rd|4th|5th)[\s-]+(?:most|fewest|highest|lowest|largest|worst|safest)\b", re.IGNORECASE)
-_BORDER = re.compile(r"\b(?:adjacent|neighbou?r(?:s|ing)?|border(?:s|ing)?|surround(?:s|ing)?|touch(?:es|ing)?|next\s+to|vecin[oa]s?|colindantes?)\b", re.IGNORECASE)
+_BORDER = re.compile(r"\b(?:adjacent|neighbou?r(?:s|ing)?|adjoin(?:s|ing)?|abut(?:s|ting)?|shar(?:e|es|ing)\s+(?:an?\s+)?(?:border|boundary|edge|line)s?|contiguous|border(?:s|ing)?|surround(?:s|ing)?|touch(?:es|ing)?|next\s+to|vecin[oa]s?|colindantes?)\b", re.IGNORECASE)
 _COMPSTAT = re.compile(r"\bcompstat\b|\b(?:this|last|latest|current|past|most\s+recent)\s+week\b", re.IGNORECASE)
 _AREA_WORD = re.compile(r"\b(?:nyc|new\s+york(?:\s+city)?|ny|(?:police\s+)?precincts?|boroughs?|neighbou?rhoods?|(?:city\s+)?council(?:\s+districts?)?|nueva\s+york|"
                         r"city[\s-]?wide|the\s+(?:whole\s+|entire\s+)?city|county)\b", re.IGNORECASE)
@@ -178,6 +187,8 @@ def _tag(text: str, known: Iterable[tuple[int, int]], nouns: Iterable[tuple[int,
             tag = "tie"
         elif low in _AUX:
             tag = "aux"
+        elif low in _SITUATED:
+            tag = "situated"
         elif low in _ORDINARY_ALL or (low.endswith("'s") and low[:-2] in _ORDINARY_ALL) or len(low) == 1 and not low.isdigit():
             tag = "plain"
         elif _fuzzy(low):
@@ -216,11 +227,47 @@ def account(message: str, *, known: Iterable[tuple[int, int]] = (), names: Itera
             if (hit := _negates(toks, i)) is not None:
                 found.append((i, hit))
             continue
+        if t.tag == "situated":
+            if _situates(toks, i):
+                found.append((i, i))
+            continue
         if t.tag != "unknown" and not (t.tag in ("plain", "tie") and t.text.lower() in _WHERE and _beside_area(toks, i, text)):
             continue
         if _limits(toks, i, subject, has_types):
             found.append((i, i))
     return Account(supported=[t.text for t in toks if t.tag == "known"], ambiguous=_phrases(toks, found, text))
+
+
+def _situates(toks: list[_Tok], i: int) -> bool:
+    """Does an everyday word stand where a limit stands: right before the counted noun, or tied to it?"""
+    j = i + 1
+    while j < len(toks) and (toks[j].tag in ("situated", "unknown", "known") or toks[j].text == "-") and j - i < 4:
+        j += 1
+    if j < len(toks) and toks[j].tag == "noun" and toks[j].a - toks[i].b < 25 and toks[i].text.lower() not in ("work", "working", "stand", "single", "big", "small", "good", "bad", "long", "hard", "quick", "fast", "little",
+                                                                                                            "police", "public", "unique", "buy", "living", "early", "visit", "home", "fun", "class", "government"):
+        return i == 0 or toks[i - 1].text.lower() not in ("my", "our", "for", "as")
+    if toks[i].text.lower() in ("home", "public", "police") and i + 1 < len(toks) and toks[i + 1].tag == "noun" and toks[i].text.lower() == "home":
+        return True
+    if i and toks[i - 1].tag == "known" and toks[i].text.lower() in ("entrance", "entrances", "exit", "exits", "platform"):
+        return True
+    if i > 1 and (toks[i - 1].tag == "noun" or toks[i - 1].tag == "known" and toks[i - 1].text.islower()) and toks[i - 2].text.lower() in ("for", "over", "with", "by") and any(x.tag == "noun" for x in toks[max(0, i - 6):i - 2]):
+        return True  # "robberies for drug money"
+    if i + 1 < len(toks) and toks[i + 1].text.lower() in ("one", "ones") and any(x.tag == "noun" for x in toks[:i]):
+        return True  # "new robberies against reopened ones"
+    # back to a tying word, over the words that may stand between: "on his own wife", "when it was raining"
+    j = i - 1
+    while j >= 0 and (toks[j].tag in ("aux", "situated", "unknown", "not") or toks[j].text.lower() in _DET or toks[j].text.lower() in _PRONOUN or toks[j].text in "-'’"
+                      or toks[j].tag == "plain" and j == i - 1):
+        if toks[j].tag == "stop":
+            return False
+        j -= 1
+    if j < 0:
+        return False
+    if toks[j].tag == "tie" or toks[j].tag == "noun" and any(x.tag == "aux" for x in toks[j + 1:i]):
+        k = j if toks[j].tag == "noun" else j - 1
+        # what is tied must be the thing counted, a few words back at most ("robberies reported at work")
+        return any(x.tag == "noun" for x in toks[max(0, k - 5):k + 1]) and not any(x.tag == "stop" for x in toks[max(0, k - 5):j])
+    return False
 
 
 def _beside_area(toks: list[_Tok], i: int, text: str) -> bool:
@@ -283,7 +330,19 @@ def _limits(toks: list[_Tok], i: int, subject: bool, has_types: bool) -> bool:
         return True
     if re.match(r"\$?\d", t.text):
         return j >= 0 and toks[j].tag in ("tie", "not")
-    # the thing counted is itself unknown: "how many carjackings"
+    # "robberies that went to court": tied through a verb of its own
+    for k in range(max(0, i - 6), i):
+        if toks[k].text.lower() in ("that", "who", "which", "where", "while", "when") and k and any(x.tag == "noun" for x in toks[max(0, k - 2):k]) \
+                and not any(x.tag in ("known", "stop") for x in toks[k + 1:i]):
+            return True
+    if i > 1 and (toks[i - 1].tag == "noun" or toks[i - 1].tag == "known" and toks[i - 1].text.islower()) and toks[i - 2].text.lower() in ("for", "over", "with", "by") and any(x.tag == "noun" for x in toks[max(0, i - 6):i - 2]):
+        return True  # "robberies for drug proceeds"
+    # "subway station entrances": part of a place
+    if i and toks[i - 1].tag == "known" and _SUBWAY.fullmatch(toks[i - 1].text) and i + 1 < len(toks) and t.tag == "unknown":
+        return True
+    # the thing counted is itself unknown: "how many carjackings", "car break-ins" that a planner filed as burglary
+    if not subject and has_types and i and any(re.search(r"\bhow\s+many\s+(?:\w+\s+)?$", x) for x in [" ".join(y.text for y in toks[max(0, i - 4):i]) + " "]):
+        return True
     return not subject and not has_types
 
 

@@ -14,7 +14,17 @@ import pytest
 from contract import pipeline, reference, score, world
 from contract.ordinary import D, Y
 
-from nyc_crime_rag import accounting, agent, attribution, limits, prompts, resolve, scope, semantic
+from nyc_crime_rag import (
+    accounting,
+    agent,
+    attribution,
+    dates,
+    limits,
+    prompts,
+    resolve,
+    scope,
+    semantic,
+)
 from nyc_crime_rag.tools import places as place_tools
 
 DSN = os.environ.get("RAG_TEST_PG_DSN")
@@ -166,6 +176,14 @@ def test_each_safeguard_works_without_the_others(cur):
     # a patrol borough is half of a borough, said by its name
     ask = scope.reconcile({"intent": "data", "places": ["Staten Island"]}, "Robberies in Patrol Borough Staten Island North in 2025")[1]
     assert ask and "North" in ask
+
+
+def test_the_first_layers_work_without_the_second():
+    # each also has a later safeguard, so only a direct test shows that it is still there
+    assert dates.check({**R, **Y(2023)}, "robberies in 2024")[1] and not dates.check({**R, **Y(2024)}, "robberies in 2024")[1]
+    for words in ("Brooklyn North", "Manhattan South"):
+        assert scope.find(f"robberies in {words} in 2025").regions, words
+    assert not scope.find("robberies in Brooklyn in 2025").regions
 
 
 # ── references and limits that stay open ─────────────────────────────────────────────────
@@ -324,7 +342,7 @@ def _all_claims(sentence: str):
                    "dimensions": {}, "evidence": {"query_id": qid, "row_id": f"r{i}", "column": c}} for i, c, _ in cells]
         shown = [f"{nums[i]:,}" for i in sorted(nums)]
         names = [m[1] for r in re.findall(r'\{"row_id": "r\d+"[^}]*\}', user) if (m := re.search(r': "([A-Z0-9][^"]*)"[,}]', r.split(",", 1)[1]))]
-        said = sentence.replace("{A}", names[0] if names else "").replace("{B}", names[-1] if names else "")  # the order rows came in
+        said = sentence.replace("{A}", names[0] if names else "").replace("{B}", names[-1] if names else "").replace("{C}", names[1] if len(names) > 1 else "")  # the order rows came in
         return said.format(*shown) + "\n" + prompts.META_MARKER + "\n" + json.dumps({"claims": claims, "chart": None})
     return write
 

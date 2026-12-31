@@ -129,7 +129,7 @@ SHOOTINGS = Source(
     borough="s.borough", precinct="s.precinct", nta="s.nta_code",
     council="s.council_district", hour="s.hour", noun="shooting records")
 SHOOTING_VICTIMS = Source(
-    "shooting_incidents", "s", "sum(s.victims)", "people_shot", "s.occur_date", "s.year",
+    "shooting_incidents", "s", "coalesce(sum(s.victims), 0)", "people_shot", "s.occur_date", "s.year",
     borough="s.borough", precinct="s.precinct", nta="s.nta_code",
     council="s.council_district", hour="s.hour", noun="shooting records")
 DEMOGRAPHICS = Source(

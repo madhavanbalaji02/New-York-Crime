@@ -25,7 +25,7 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
      rf"during\s+the\s+day(?!s)|rush\s+hour|(?:school|business|work(?:ing)?|office)\s+hours|after\s+hours|{_CLOCK}|"
      r"noches?|madrugada|por\s+la\s+(?:tarde|ma[nñ]ana)|mediod[ií]a|medianoche)\b"),
      _TIME, "I can show it for each hour of the day."),
-    ((rf"\b(?:week[\s-]?ends?|weekdays?|work\s?days?|{_WEEKDAY}|"
+    ((rf"\b(?:week[\s-]?ends?|weekdays?|work\s?days?|(?:working|business|school|hot|cold|rainy|snowy|sunny|warm)\s+days?|{_WEEKDAY}|"
      r"holidays?|christmas|thanksgiving|halloween|new\s+year['’]?s|fin(?:es)?\s+de\s+semana)\b"),
      _DAYS, "I can show it for each day of the week."),
     ((r"\b(?:(?:each|every|per|single|individual)\s+(?:single\s+)?(?:day|date|week)(?!\s+of\s+the)|daily|weekly|day\s+by\s+day|"
@@ -51,7 +51,7 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
       r"\b(?:over|under|above|below|worth|valued\s+at)\s+\$?\d[\d,.]*|\$\s?\d[\d,.]*|\b\d+\s+or\s+(?:more|fewer|less)\b"),
      "I can't keep only what is above or below a number", "I can give the full list, ranked, or the total."),
     ((r"\b(?:car[\s-]?jack\w*|pick[\s-]?pocket\w*|identity\s+theft\w*|porch\s+pira\w*|home\s+invasions?|road\s+rage|domestic\s+violence|elder\s+abuse|"
-      r"human\s+trafficking|stalking|graffiti|looting)\b"),
+      r"human\s+trafficking|stalking|car\s+break[\s-]?ins?|break[\s-]?ins?\s+(?:to|into|of)\s+(?:cars?|vehicles?)|smash[\s-]and[\s-]grabs?|(?:purse|chain|phone|bag)[\s-]?snatch\w*|hit[\s-]and[\s-]runs?|cyber\s?crimes?|graffiti|looting)\b"),
      "the data does not record that as a crime type of its own", "I can give the wider crime type it is recorded under, if you name it."),
     ((r"\bby\s+(?:streets?|blocks?|address(?:es)?|premises|location\s+types?|weapons?|zip|zip\s+codes?|motives?)\b|"
      r"\b(?:which|what)\s+(?:streets?|blocks?|address(?:es)?|premises|corners?|intersections?)\b|"
@@ -64,6 +64,23 @@ _NO_FIELD = [(re.compile(rx, re.IGNORECASE), what, offer) for rx, what, offer in
       r"\baverage\s+(?:number|count|daily|weekly|monthly|yearly|annual)\b|"
      r"\b(?:average|mean|median)\s+(?:\w+\s+){1,4}(?:per|an?|each|every|by)\b"),
      _MEANS, "I can give the totals."),
+    ((r"\b(?:cumulative(?:ly)?|running\s+(?:total|sum|count)s?|rolling|moving\s+average|year[\s-]over[\s-]year\s+average)\b"),
+     "I can't add a figure up from month to month", "I can show each month on its own, or the total."),
+    ((r"\b(?:an?|one|the\s+(?:typical|usual|normal|average))\s+(?:(?:typical|usual|normal|given|single|average)\s+)?(?:day|night|week)\b(?!\s+(?:ago|before|after|earlier|later|of|with|by|in\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)))|"
+      r"\b(?:at|during)\s+(?:its|the|their)\s+peak\b|\bpeak\s+(?:day|week|time)s?\b|\btypical\s+(?:day|week|month|year)\b(?!.*\b(?:month\s+by\s+month|by\s+month|each\s+month)\b)"),
+     "I can't give a figure for one day or a typical week", "I can show it by month, day of the week or hour, or the total."),
+    ((r"\b(?:arrested|robbed|shot|assaulted|attacked|burgled|burglari[sz]ed|victimi[sz]ed|charged|hit|reported)\s+(?:again|twice|repeatedly|(?:more|less)\s+than\s+once|(?:multiple|several|many|two|three|\d+)\s+times|only\s+once)\b|"
+      r"\bfirst[\s-]time\b|\brepeat(?:ed)?\s+(?:arrest|victim|offen[cd]|crime|robber|burglar)\w*|\b(?:by|of|against|from|involving)\s+the\s+same\s+(?:person|people|man|woman|suspect|victim|offender|perpetrator|group)\b|\brecidivis\w+"),
+     "the data does not follow one person from record to record", "I can give the count of records."),
+    ((r"\b(?:involving|by|against|with|of|between|among)\s+(?:more\s+than\s+|at\s+least\s+)?(?:one|two|three|four|five|\d+|multiple|several|a\s+group\s+of|groups?\s+of|many)\s+(?:people|persons?|suspects?|victims?|men|women|offenders?|perpetrators?|attackers?|kids|teens)\b"),
+     "the data does not say how many people were involved", "I can give the count of records."),
+    ((r"\b(?:low|lower|high|higher|middle)[\s-](?:income|rent|poverty|wealth)\b|\b(?:poor(?:er|est)?|rich(?:er|est)?|wealth(?:y|ier|iest)|affluent|gentrif\w+|deprived)\s+(?:\w+\s+)?(?:areas?|neighbou?rhoods?|parts?|precincts?|districts?|places?)\b|"
+      r"\b(?:areas?|neighbou?rhoods?|precincts?|districts?|places?)\s+(?:with|where)\s+(?:\w+\s+)?(?:low|high|higher|lower|the\s+highest|the\s+lowest)\s+(?:\w+\s+)?(?:rents?|incomes?|poverty|wealth|unemployment)\b"),
+     "I can't choose areas by income or rent", "I can give figures for areas you name."),
+    ((r"\b(?:in\s+the\s+open|out\s+in\s+the\s+open|outdoors?|indoors?)\b"), "the data here does not say what kind of place it was", "I can give the figure without it, or subway only."),
+    ((r"\b(?:reported|filed|made)\s+(?:online|late|by\s+phone|in\s+person|the\s+same\s+day|days?\s+later)\b|\bnothing\s+(?:was\s+)?(?:taken|stolen)\b|\b(?:cost|costing)\s+(?:the\s+)?(?:victims?|people|someone)\b|"
+      r"(?<=ies\s)went\s+to\b|\b(?:robberies|burglaries|assaults|crimes|murders|thefts|arrests|cases|complaints|felonies)\s+(?:went\s+(?:to|un)|turned\s+|ended\s+up\b|led\s+to\b|resulted\s+in\b)"),
+     "the data does not say how it was reported or how it ended", "I can give the figure without it."),
     (r"\b(?:correlat\w+|cause[ds]?|because|predict(?:s|ed)?\s+by|linked\s+to|due\s+to)\b",
      "the data can't show causes or links between things", "I can give the counts side by side."),
 )]
@@ -214,8 +231,27 @@ def removes(message: str, declined: list[Declined]) -> bool:
         return False
     if not m["o"] or re.match(r"(?:it|that|this|them|those|eso|esto)\b|.*\b(?:limit|filter|part|condition|restriction|l[ií]mite|filtro)\b", m["o"].strip(), re.IGNORECASE):
         return True
-    words = set(re.findall(r"[^\W\d_]{4,}", m["o"].lower()))
-    return any(words & set(re.findall(r"[^\W\d_]{4,}", d.what.lower())) for d in declined)
+    return any(_about(m["o"], d) for d in declined)
+
+
+_ABOUT = {_GUN: r"kni(?:fe|ves)|guns?|weapons?|armed|pistols?|firearms?", _TIME: r"times?|nights?|hours?|mornings?|evenings?|afternoons?|dark|late", _DAYS: r"days?|week\w*|holidays?",
+          _DEAD: r"fatal\w*|kill\w*|death\w*|injur\w*|dead"}
+
+
+def _about(words: str, d: Declined) -> bool:
+    """Do the words a person takes back name this limit?"""
+    if d.kind in _ABOUT and re.search(rf"\b(?:{_ABOUT[d.kind]})\b", words, re.IGNORECASE):
+        return True
+    return bool(set(re.findall(r"[^\W\d_]{4,}", words.lower())) & set(re.findall(r"[^\W\d_]{4,}", d.what.lower())))
+
+
+def _taken_back(message: str, declined: list[Declined]) -> list[Declined]:
+    """The limits "forget the knife" takes back: that one only. "Without that" takes back all."""
+    m = _REMOVE.search(message)
+    if not m or not m["o"]:
+        return list(declined)
+    named = [d for d in declined if _about(m["o"], d)]
+    return named or list(declined)
 
 
 def accepts(message: str, declined: list[Declined], alternative: bool) -> bool:
@@ -223,14 +259,17 @@ def accepts(message: str, declined: list[Declined], alternative: bool) -> bool:
         return accepts_only(message)
     if not declined or not all(d.yes for d in declined):
         return False
-    return accepts_only(message) or (removes(message, declined) and len(message.split()) <= 7)
+    return accepts_only(message) or (removes(message, declined) and len(message.split()) <= 7 and len(_taken_back(message, declined)) == len(declined))
 
 
 def still_open(declined: list[dict], message: str) -> list[Declined]:
     """The earlier limits this message neither removes nor makes unnecessary."""
     got = [Declined(**d) for d in declined]
-    if removes(message, got) or re.match(rf"^\W*{_YES}\b", message, re.IGNORECASE):
+    if re.match(rf"^\W*{_YES}\b", message, re.IGNORECASE) and not _REMOVE.search(message):
         return []
+    if removes(message, got):
+        gone = _taken_back(message, got)
+        return [d for d in got if d not in gone]
     rows = {_TIME: r"\b(?:by|each|per|which|what)\s+hour\b", _DAYS: r"\b(?:by|each|per|which|what)\s+(?:day\s+of\s+the\s+week|weekday)\b",
             _MEANS: r"\btotals?\b", "age": r"\bby\s+age\b"}
     return [d for d in got if not (d.kind in rows and re.search(rows[d.kind], message, re.IGNORECASE))]
@@ -319,6 +358,8 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
         blank(r"\b(?:guns?|weapons?|firearms?)\b")
     if types and types <= {"Murder", "Negligent Homicide"} and plan.get("dataset") in (None, "complaints"):
         blank(r"\b(?:killed|died|deaths?|dead|deadliest|muertos|murieron)\b")
+    if (back := _REMOVE.search(text)) and back["o"] and not re.search(r"\bhow\s+many\b", back["o"], re.IGNORECASE):
+        text = text[:back.start()] + " " * (back.end() - back.start()) + text[back.end():]  # "forget the knife" sets no limit
     for a in scope.find(text).areas:  # "White Plains Road", "Bayside": a name never holds a limit
         text = text[:a.start] + " " * (a.end - a.start) + text[a.end:]
     age_spans = [w for _, w in ages(message)]
@@ -380,7 +421,7 @@ def restore(plan: dict, message: str) -> dict:
     laws = {v for stem, v in semantic._LAW.items() if re.search(rf"\b{stem}(?!\w*\s+assault)", said, re.IGNORECASE)}
     dims = list(p.get("dimensions") or [])
     share = p.get("metric") == "share"
-    if "law_category" not in dims and not any(t in semantic.CATEGORIES for t in p.get("crime_types") or []):
+    if "law_category" not in dims:
         if len(laws) == 1 and not p.get("law_category"):
             p["law_category"] = next(iter(laws))
         elif len(laws) > 1 and not share:  # "felonies versus misdemeanors": a row for each
@@ -399,6 +440,8 @@ def restore(plan: dict, message: str) -> dict:
         p["age_group"] = band
     if not p.get("crime_types"):
         p["crime_types"] = semantic.categories_in(said)
+    if _MAJOR_SEVEN.search(message) and p.get("dataset") in (None, "complaints", "arrests"):
+        p["crime_types"], p["law_category"] = list(semantic.MAJOR_SEVEN), None
     if p.get("dataset") != "compstat" and not semantic.compares_periods(p):
         dims += [d for rx, d in _BY if rx.search(message) and d not in dims]
         kinds = list(dict.fromkeys(semantic.crime_types_in(said)))
@@ -421,8 +464,9 @@ def restore(plan: dict, message: str) -> dict:
 
 
 _EACH_TYPE = re.compile(r"\b(?:or|vs\.?|versus|compare[ds]?|than|ratio|difference|separately|each|respectively|how\s+many\s+more)\b", re.IGNORECASE)
-_NTHS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
-_NTH = re.compile(r"\b(second|third|fourth|fifth|2nd|3rd|4th|5th)[\s-]+(?:most|fewest|highest|lowest|largest|worst|safest)\b", re.IGNORECASE)
+_MAJOR_SEVEN = re.compile(r"\b(?:(?:seven|7)\s+major|major\s+(?:seven|7))\s+(?:felon(?:y|ies)|crimes?|offen[sc]es)\b|\bindex\s+crimes\b", re.IGNORECASE)
+_NTHS = {w: n for n, ws in enumerate(("second 2nd", "third 3rd", "fourth 4th", "fifth 5th", "sixth 6th", "seventh 7th", "eighth 8th", "ninth 9th", "tenth 10th"), 2) for w in ws.split()}
+_NTH = re.compile(rf"\b({'|'.join(_NTHS)})[\s-]+(?:most|fewest|highest|lowest|largest|worst|safest)\b", re.IGNORECASE)
 _SEASONAL = re.compile(r"\b(?:months?\s+of\s+the\s+year|calendar\s+months?|time\s+of\s+(?:the\s+)?year|seasonal\w*|typical(?:ly)?|usually)\b", re.IGNORECASE)
 
 
