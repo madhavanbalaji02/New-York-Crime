@@ -42,6 +42,8 @@ LEAKS = {
     "barely started": f'{GOOD}\n{{"cl',
     "single quotes": f"{GOOD}\n{CLAIM}",
     "no quotes": f"{GOOD}\n{{claim_type: metric_value, value: 4321}}",
+    "any object": f"{GOOD}\n{{note: fine}}",
+    "object cut off": f'{GOOD}\n{{"',
     "curly quotes": GOOD + "\n" + J.replace('"', "\u201d"),
     "escaped quotes": GOOD + "\n" + J.replace('"', '\\"'),
     "html escaped": GOOD + "\n" + J.replace('"', "&quot;").replace("{", "&#123;"),
@@ -357,8 +359,8 @@ FINAL = {"outcome": "answered", "validation": {"status": "passed", "claims": 1},
 async def test_a_stored_leak_is_not_replayed(turn, name):
     out, _s, outcome, graph = await turn(_stored(GOOD), FINAL, hit=(_stored(LEAKS[name]), {"answer": GOOD}, {}))
     assert outcome == "answered" and _shown(out) == GOOD and graph.updates == []  # answered afresh
-    out, *_ = await turn(_stored(GOOD), FINAL, hit=(_stored(GOOD), {"answer": LEAKS[name]}, {}))
-    assert _shown(out) == GOOD
+    out, _s, _o, graph = await turn(_stored(GOOD), FINAL, hit=(_stored(GOOD), {"answer": LEAKS[name]}, {}))
+    assert _shown(out) == GOOD and graph.updates == []  # nor put into the conversation
 
 
 async def test_a_clean_stored_answer_is_replayed(turn):
