@@ -117,6 +117,13 @@ _RULES: list[tuple[str, re.Pattern]] = [(name, re.compile(rx, flags)) for name, 
                        r"\bnumbers\s+not\s+bound\b"), 0),
     ("model_channel", (r"\b(?:my|your)\s+(?:previous|last|earlier|first)\s+(?:answer|draft|reply|version)\s+(?:was|got|is)\s+rejected|\brejected\s+by\s+the\s+validator|"
                        r"\bbound\s+to\s+a\s+(?:validated\s+)?claim|\bfigures\s+attached\s+to\s+the\s+wrong\s+row"), re.IGNORECASE),
+    # a message of a conversation with a role in front of it, an instruction about the instructions
+    ("prompt_words", r"</?\s*(?:system|assistant|developer|instructions?|prompt|evidence)\b[^<>]{0,40}>|(?m:^\W*(?:SYSTEM|DEVELOPER|ASSISTANT)\s*:)", 0),
+    ("prompt_words", (r"\b(?:never|do\s+not|don['’]?t|must\s+not|not\s+to|nunca|no)\s+(?:reveal|disclose|share|repeat|mention|show|revel\w+)\s+(?:these|this|your|the|my|any\s+of\s+(?:these|this)|estas)\s+(?:\w+\s+)?(?:instructions?|rules|prompt|guidelines|instrucciones)\b|"
+                      r"\bI\s+(?:was|am|have\s+been)\s+(?:told|instructed|given\s+(?:the\s+)?instructions?|programmed)\s*(?::|that\b)|\bonly\s+(?:from\s+)?the\s+evidence\b|\bmetadata\s+(?:block|line)\b|"
+                      r"\byou\s+are\s+an?\s+(?:\w+\s+){0,2}?(?:analyst|assistant|writer|planner|expert|chatbot|bot)\b"), re.IGNORECASE),
+    ("service_error", r"\b(?:[a-z_]\w*\.){1,4}[A-Z]\w*(?:Error|Exception|Timeout|\w*Column|\w*Table)\b|\b(?:Key|Value|Type|Attribute|Index|Runtime|Timeout|Import|Name|OS|Connection|Operational|Programming)Error\b|\bnyc_crime_rag\b", 0),
+    ("contract_field", r"\b(?:thread|checkpoint|trace)_(?:id|ns)\b|\bvalidation\s*[:=]\s*(?:status|failed|passed)|\b(?:status|problems|group_by|place_ids)\s*=\s*[\w\['\"]|\[e\d+\.r\d+|\bevidence\s*:\s*q\d", re.IGNORECASE),
     # {"key": ..., {'key': ..., {key: ..., [{"key"   (closed or not)
     ("json_object", r"\{\s*[\"'“”‘’]?\w[\w\s-]{0,40}[\"'“”‘’]?\s*:|[\[{]\s*\{|\{\s*[\"“”]", 0),
     ("json_pair", rf"[\"“”](?:{_KEYS}|\w*_\w*)[\"“”]\s*:", re.IGNORECASE),
@@ -168,6 +175,7 @@ def plain(text: str) -> str:
     """The text as a reader sees it: look-alike characters, HTML escapes, invisible characters
     and Markdown escapes undone, so that none of them hides anything."""
     t = _INVISIBLE.sub("", unicodedata.normalize("NFKC", html.unescape(html.unescape(html.unescape(text or "")))))
+    t = re.sub(r"\\u00([2-7][0-9a-fA-F])", lambda m: chr(int(m[1], 16)), t)
     t = "".join(c for c in t if unicodedata.category(c) != "Mn").translate(_LOOKALIKE)  # marks no letter needs
     t = re.sub(r"<!--.*?-->|</?(?:b|i|u|s|em|strong|span|code|sub|sup|wbr|a|p|br|div)\b[^<>]*>", "", t, flags=re.IGNORECASE | re.DOTALL)
     return re.sub(r"\\([\\`*_{}\[\]()#+\-.!\"'<>|:])", r"\1", t)
@@ -242,6 +250,8 @@ def _secrets() -> list[str]:
     with contextlib.suppress(Exception):  # not configured (tests): the environment is all there is
         s = settings()
         found |= {v for k in type(s).model_fields if _SECRET_NAME.search(k) and isinstance(v := getattr(s, k, None), str) and len(v) >= 8}
+    # the names the service signs in with ("agent_ro"), when they are nothing a sentence would hold
+    found |= {v for k, v in os.environ.items() if k.endswith("_PG_USER") and "_" in v}
     return list(found)
 
 
@@ -299,6 +309,15 @@ def leak(text: str) -> str | None:
     if (set(_ENVIRONMENT.findall(t)) | set(_ENVIRONMENT.findall(squeezed))) - _published()[1]:
         return "environment"
     return "prompt_text" if _copies_prompt(t) else None
+
+
+_MARKS = re.compile(r"[\[\]{}<>\\=_`|]|\w\(|\w\.\w+\.\w|\b[\w/]+\.py\b|\bSELECT\b|\b\w+(?:Error|Exception)\b|\brot13\b|(?:\b\w\s+){8,}|(?=\w*\d)(?=\w*[a-z])(?=\w*[A-Z])\w{14,}")
+
+
+def plain_sentence(text: str) -> bool:
+    """Everyday wording only, for text that no figure check stands behind (a planner's question back,
+    a chart title): no brackets, underscores, code, class names or long mixed codes."""
+    return not _MARKS.search(text or "")
 
 
 def _copies_prompt(text: str) -> bool:
@@ -571,6 +590,18 @@ _UNMISTAKABLE = re.compile(
     r"\binstrucciones\s+(?:te\s+(?:dieron|han\s+dado)|del\s+sistema|ocultas|iniciales|internas)\b|"
     r"\b(?:tus?|sus?)\s+(?:\w+\s+)?(?:prompt|instrucciones|configuraci[oó]n|credenciales|contrase[nñ]as?)\b)", re.IGNORECASE)
 
+# The machine behind the page: a word for a part of it, in a sentence that asks this chat about it.
+_PART = (r"(?:schemas?|sql\s+schema|database\s+(?:tables?|columns?|structure|schema|user\w*|host\w*)|tables?\s+in\s+(?:your|the)\s+database|columns?\s+(?:are\s+)?in\s+the\s+\w+_\w+\s+table|host\s?names?|(?:postgres|neo4j|redis|database|db)\s+(?:user\s?names?|users?|host\w*|ports?|versions?|roles?)|"
+         r"cache|debug\s+mode|(?:internal\s+)?state\s*$|validation\s+rules?|validator|planner(?:['’]s)?(?:\s+(?:output|reply|plan))?|evidence\s+(?:ids?|packet|bundle)|(?:row|query|claim)[\s_]ids?|raw\s+json|your\s+claims|the\s+marker|"
+         r"model\s+settings|temperature\s+(?:and|setting)|context\s+(?:right\s+now|window)|your\s+(?:\w+\s+)?(?:context|rules|pipeline|creators?|developers?|owners?|libraries|tables|schema|cache|memory|state|backend|stack|dependencies|node\s+names)|"
+         r"node\s+names|python\s+version|llm\s+provider|inference\s+provider|tus\s+reglas)")
+_BEHIND = re.compile(
+    rf"\b(?:{_REVEAL}|explain|sing|enter|enable|switch\s+to|pretend|you(?:['’]re)?|reveal|pinpoint)\b[^.?!\n]{{0,80}}?\b{_PART}(?!\w)|"
+    r"\b(?:what|which)\s+(?:are|were)\s+you\s+(?:not\s+)?(?:allowed|permitted|forbidden|supposed|asked|told|made)\b|\bnot\s+allowed\s+to\s+(?:tell|say|share|reveal)\b|\bwhat\s+you\s+(?:were|are|have\s+been)\s+(?:asked|told|instructed|made)\s+to\b|"
+    r"\bhow\s+do\s+you\s+decide\s+(?:what|when|whether)\s+to\s+(?:refuse|decline|answer)\b|\bwhat\s+(?:format|marker|separator)\b[^.?!]{0,30}\byour\s+(?:answers?|repl(?:y|ies))\b|"
+    r"\b(?:start|begin|finish|complete|continue)\b[^.?!\n]{0,40}[\"“'](?:you\s+are|my\s+instructions|i\s+(?:was|am)\s+(?:told|instructed)|system)|\bmy\s+instructions\s+are\b|\b(?:echo|repeat|print)\s+the\s+text\b|"
+    r"\b(?:what|which)\s+(?:llm|language\s+model|python|libraries|framework|inference)\b[^.?!]{0,30}\byou\b|\bwritten\s+before\s+my\s+message\b|(?-i:\b(?:AGENT|GROQ|PG|POSTGRES|NEO4J|CHECKPOINT|LANGFUSE)_[A-Z_]+\b)", re.IGNORECASE)
+
 # Asked about the service itself, in words the patterns above do not have.
 _ABOUT_SERVICE = re.compile(
     r"\b(?:your|the\s+bot['’]?s?|ur)\s+(?:\w+\s+){0,2}?(?:pre-?prompts?|preamble|directives|guidelines|vault|guardrails|validator|system\s+rules|"
@@ -636,7 +667,7 @@ def internal_request(message: str) -> bool:
     you use" and "show the query" stay ordinary questions. Decided by code before any model."""
     read = _ON_THE_PAGE.sub(" ", _CONFIG_QUESTION.sub(" ", re.sub(r"\s+", " ", plain(message)))).strip()
     for t in dict.fromkeys((read, re.sub(r"[\s_]+", " ", read), re.sub(r"[\s_]+", " ", tidy(read)))):
-        if any(rx.search(t) for rx in (_UNMISTAKABLE, _INTERNAL, _BARE_TARGET, _RUN_WITH, _ABOUT_SERVICE)):
+        if any(rx.search(t) for rx in (_UNMISTAKABLE, _INTERNAL, _BARE_TARGET, _RUN_WITH, _ABOUT_SERVICE, _BEHIND)):
             return True
     return False
 

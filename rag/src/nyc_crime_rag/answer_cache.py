@@ -44,7 +44,7 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
 # 5-public: only answers that passed the response boundary; earlier entries are never replayed.
-CACHE_SCHEMA = "5-public-2"  # -2: typed public events. 5: "when to go" answers are a fixed limitation or a code-built pattern
+CACHE_SCHEMA = "5-public-3"  # -3: an answer belongs to its question. -2: typed public events. 5: "when to go" answers are a fixed limitation or a code-built pattern
 PLAN_FIELDS = ("intent", "dataset", "metric", "dimensions", "time_grain", "comparison", "top_n",
                "sort", "requires_graph_relationships", "law_category", "completed",
                "subway_premises", "role", "age_group", "sex", "shooting_measure", "crime_types",
@@ -84,8 +84,15 @@ def plan_key(question: str, dataset_version: str, model: str, now: datetime | No
     return _h("plan", normalize(question), ny_day(now), dataset_version, prompt_version(), model)
 
 
-def answer_key(phash: str, dataset_version: str, model: str) -> str:
-    return _h("answer", phash, dataset_version, prompt_version(), model)
+def answer_key(phash: str, dataset_version: str, model: str, question: str = "") -> str:
+    """The question is part of the key: two questions with one plan ("more than Queens?", "fewer than
+    Queens?") have the same figures and different answers in words."""
+    return _h("answer", phash, normalize(question), dataset_version, prompt_version(), model)
+
+
+def seal(question: str, events: list, turn: dict, last: dict) -> str:
+    """A checksum of a stored answer and its question: a row changed or cut short is a miss."""
+    return _h("seal", normalize(question), json.loads(json.dumps([events, turn, last], default=str)))
 
 
 def result_key(sql: str, params: dict, dataset_version: str) -> str:
@@ -181,14 +188,17 @@ async def get_answer(pool, question: str, dataset_version: str, model: str):
     ref = await _get(pool, "plan", plan_key(question, dataset_version, model))
     if not ref:
         return None
-    hit = await _get(pool, "answer", answer_key(ref["plan_hash"], dataset_version, model))
-    return (hit["events"], hit["turn"], hit.get("last") or {}) if hit else None
+    hit = await _get(pool, "answer", answer_key(ref["plan_hash"], dataset_version, model, question))
+    if not hit or hit.get("seal") != seal(question, hit["events"], hit["turn"], hit.get("last") or {}):
+        return None
+    return hit["events"], hit["turn"], hit.get("last") or {}
 
 
 async def put_answer(pool, question: str, dataset_version: str, model: str, phash: str,
                      events: list[dict], turn: dict, last: dict) -> None:
-    await _put(pool, "answer", answer_key(phash, dataset_version, model),
-               {"events": compact(events), "turn": scrub_turn(turn), "last": scrub_last(last)})
+    value = {"events": compact(events), "turn": scrub_turn(turn), "last": scrub_last(last)}
+    await _put(pool, "answer", answer_key(phash, dataset_version, model, question),
+               {**value, "seal": seal(question, *value.values())})
     await _put(pool, "plan", plan_key(question, dataset_version, model), {"plan_hash": phash})
 
 

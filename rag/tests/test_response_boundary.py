@@ -260,18 +260,19 @@ async def test_every_route_shows_its_own_safe_text(monkeypatch, sent, path):
     assert "A plain, safe sentence." in out["answer"]
 
 
-async def test_a_chart_title_written_by_the_model_is_checked(monkeypatch, sent):
+@pytest.mark.parametrize("title", ['x {"claim_type": 1}', "Rows of crime_incidents, 5f3e = 75"])
+async def test_a_chart_title_written_by_the_model_is_checked(monkeypatch, sent, title):
     async def write(system, user):
         qid = re.search(r'"query_id": "(q_[0-9a-f]{10})"', user)[1]
         return GOOD, {"claims": [{**CLAIM, "evidence": {**CLAIM["evidence"], "query_id": qid}}],
                       "chart": {"mark": "bar", "x": "borough", "y": "robberies", "x_type": "nominal",
-                                "title": 'x {"claim_type": 1}'}}, []
+                                "title": title}}, []
 
     monkeypatch.setattr(agent, "_write", write)
     rows = [{"borough": b, "robberies": n} for b, n in (("Brooklyn", 4321), ("Queens", 5), ("Bronx", 6))]
     out = await agent.answer(_state(rows=rows, plan={**_state()["plan"], "wants_chart": "yes"}))
     charts = [e["data"] for e in sent if e["event"] == "chart"]
-    assert charts and "claim_type" not in json.dumps(charts + [out["chart"]])
+    assert charts and not any(x in json.dumps(charts + [out["chart"]]) for x in ("claim_type", "5f3e"))
 
 
 async def test_an_old_leak_in_the_conversation_does_not_reach_the_next_prompt():
