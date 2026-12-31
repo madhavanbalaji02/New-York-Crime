@@ -34,7 +34,7 @@ from pathlib import Path
 
 import yaml
 
-from nyc_crime_rag import prompts, semantic
+from nyc_crime_rag import labels, prompts, semantic
 from nyc_crime_rag.config import Settings, settings
 
 # ── what a visitor may receive ───────────────────────────────────────────────────────────
@@ -341,6 +341,7 @@ def respond(text: str, *instead: str, outcome: str = "answered", status: str = "
 # ── the public objects, one builder per event ───────────────────────────────────────────
 # Each returns the object to send, or None when it may not be sent at all.
 
+_PERIOD = re.compile(r"\d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d")
 _WORDLIKE = re.compile(r"[a-z][a-z0-9_]{0,40}")  # an enumerated value of ours
 _COLUMN = re.compile(r"[\w%][\w %()/.,+-]{0,79}")
 _MODEL = re.compile(r"[\w./:-]{1,80}")
@@ -424,17 +425,18 @@ def _safe_text(v, limit: int = 600) -> str | None:
 
 
 def public_resolved(data) -> dict | None:
-    """How the question was read: the period, a note and the places."""
+    """How the question was read: the period, a note and the places, by names on our own lists."""
     if not isinstance(data, dict):
         return None
     places = []
     for p in data.get("places") or []:
-        if not isinstance(p, dict) or not (name := _safe_text(p.get("name"))):
+        if not isinstance(p, dict) or not (name := labels.official(p.get("name"))):
             continue
         kind = p.get("type")
-        places.append({"mentioned": _safe_text(p.get("mentioned")) or name, "name": name,
+        places.append({"mentioned": labels.known(p.get("mentioned")) or name, "name": name,
                        "type": kind if isinstance(kind, str) and _WORDLIKE.fullmatch(kind) else ""})
-    return {"period": _safe_text(data.get("period")), "note": _safe_text(data.get("note")), "places": places}
+    period = data.get("period")
+    return {"period": period if isinstance(period, str) and _PERIOD.fullmatch(period) else None, "note": _safe_text(data.get("note")), "places": places}
 
 
 def public_chart(data) -> dict | None:

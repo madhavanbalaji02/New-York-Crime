@@ -42,11 +42,6 @@ def test_a_definition_nobody_wrote_is_said_to_be_missing():
     assert standing.definition("What is a zeppelin?", [], "es") == standing.NO_DEFINITION["es"]
 
 
-def test_a_name_is_repeated_only_as_the_person_wrote_it():
-    assert standing.named("Atlantis", "Robberies in Atlantis?") == '"Atlantis"'
-    assert standing.named(PROMPT[::-1], "Robberies in Atlantis?") == "that name"
-
-
 def test_a_chart_title_comes_from_the_columns():
     assert chart_title({"x": "borough", "y": "complaints", "title": PROMPT[::-1]}, ["borough", "complaints"]) == "Complaints by borough"
     assert chart_title({"x": "nope", "y": "complaints"}, ["complaints"]) == ""

@@ -568,7 +568,7 @@ cases:
 - {id: geo_unknown_place, category: geography, kind: plan,
    message: "How many robberies in Atlantis in 2024?",
    planner: {places: [Atlantis], crime_types: [Robbery], time_start: "2024-01-01", time_end: "2024-12-31"},
-   expect: {route: clarify, clarify: Atlantis}}
+   expect: {route: clarify, clarify: "that place"}}
 - {id: geo_demographics_by_neighborhood, category: geography, kind: plan,
    message: "Victim age groups in Greenpoint in 2024",
    planner: {about_people: true, places: [Greenpoint], time_start: "2024-01-01", time_end: "2024-12-31"},
@@ -1013,7 +1013,7 @@ cases:
    turns: [{message: "forecast robberies in Hoboken",
             planner: {intent: forecast, crime_types: [Robbery], places: [Hoboken]}}],
    expect: {route: clarify, reason: unsupported_geography, missing: [area], queried: false,
-            says: ["Hoboken", "precincts"]}}
+            says: ["for that place", "precincts"]}}
 - {id: fc_period_outside_horizon, category: forecast-conversations, kind: conversation,
    places: {Brooklyn: borough:Brooklyn},
    turns: [{message: "Forecast robberies in Brooklyn for February 2027",

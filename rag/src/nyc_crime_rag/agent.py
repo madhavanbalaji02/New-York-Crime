@@ -29,6 +29,7 @@ from nyc_crime_rag import (
     diagnostics,
     forecast_answer,
     forecast_slots,
+    labels,
     llm,
     prompts,
     quant,
@@ -531,7 +532,7 @@ async def route_node(state: State) -> dict:
                 if res.get("ambiguous") and not plan.get("clarification"):
                     options = res["ambiguous"]
                     plan = {**plan, "clarification": (
-                        f'{standing.named(name, state.get("message", ""))} matches several neighborhoods: '
+                        "That place name matches several neighborhoods: "
                         + ", ".join(options[:-1]) + f" and {options[-1]}. Which one do you "
                         "mean (or say \"all of them\")?")}
                 if res.get("primary"):
@@ -561,11 +562,7 @@ async def route_node(state: State) -> dict:
         plan = semantic.normalize({**plan, "intent": "data"}, state["message"])
     if unresolved and intent == "data" and not plan.get("clarification"):
         # Never answer for fewer places than were asked about without saying so.
-        names = " and ".join(dict.fromkeys(standing.named(u, state.get("message", "")) for u in unresolved))
-        plan = {**plan, "clarification": (
-            f"I couldn't find {names} among New York City's neighborhoods, precincts, council "
-            "districts or boroughs. Could you give a neighborhood name, a precinct number or a "
-            "street address?")}
+        plan = {**plan, "clarification": labels.not_found(places, len(set(unresolved)))}
     updates: dict = {}
     if intent == "forecast":
         plan, updates = _forecast_gate(state, plan, places, unresolved)
@@ -587,8 +584,7 @@ async def route_node(state: State) -> dict:
             "period": (f"{plan['time_start']} to {plan['time_end']}"
                        if plan.get("time_start") and plan.get("time_end") else None),
             "note": state.get("period_note"),
-            "places": [{"mentioned": p.get("mentioned"), "name": p["primary"]["name"],
-                        "type": p["primary"]["area_type"]} for p in places]})
+            "places": [_read_as(p) for p in places]})
     return {"route": route, "places": places, "unresolved_places": unresolved, "plan": plan,
             **updates}
 
@@ -653,7 +649,7 @@ async def _locate_building(name: str) -> dict | None:
     candidates = [primary] + ([_lookup_match("Precinct", int(pct["id"]), pct["name"], 1.0)]
                               if pct else [])
     return {"mentioned": name, "primary": primary, "candidates": candidates,
-            "point": {"label": string.capwords(hit["label"].split(",")[0]), "lat": hit["lat"],
+            "point": {"label": labels.landmark(string.capwords(hit["label"].split(",")[0])) or primary["name"], "lat": hit["lat"],
                       "lon": hit["lon"]}}
 
 
@@ -1260,11 +1256,22 @@ async def hourly_pattern(place: dict, weekday: int | None, ctx: dict, lang: str 
         "midnight": midnight, "lang": lang, "rows": rows}}
 
 
+def _place_of(state: State) -> str | None:
+    """The place of a visit question, by its official name; a planner's own words are not kept."""
+    return next((n for p in state.get("places") or [] if (n := labels.shown(p))), None)
+
+
 def resolved_event(place: dict) -> dict:
-    """How the place was read: the landmark as typed, and the area the counts are for."""
-    return {"period": None, "note": None, "places": [
-        {"mentioned": place.get("mentioned"), "name": place["primary"]["name"],
-         "type": place["primary"]["area_type"]}]}
+    """How the place was read: the area the counts are for."""
+    return {"period": None, "note": None, "places": [_read_as(place)]}
+
+
+def _read_as(place: dict) -> dict:
+    """One place of a "resolved" event. The everyday name is ours, from the alias list; the words
+    the planner or the visitor used are not repeated."""
+    name = place["primary"]["name"]
+    return {"mentioned": labels.known(place.get("mentioned")) or name, "name": name,
+            "type": place["primary"]["area_type"]}
 
 
 async def pattern_analyst(state: State) -> dict:
@@ -1608,10 +1615,8 @@ async def answer(state: State) -> dict:
     pending: dict = {}
     if state.get("route") == "safety":
         # Fixed and code-written, whatever the planner said: never a model, never data.
-        where = (state.get("plan") or {}).get("buildings") or \
-            (state.get("plan") or {}).get("places") or []
         text, pending = safety.notice(state["message"], resolve.today_nyc(),
-                                      place=where[0] if where else None)
+                                      place=_place_of(state))
         outcome = "clarify"
         validation = {"status": "guardrail", "problems": []}
     elif withheld:
@@ -1672,9 +1677,8 @@ async def answer(state: State) -> dict:
     if safety.advice(text):
         # Defence in depth: whatever route or fallback wrote it, an answer that recommends a time
         # or states someone's risk is replaced by the fixed limitation (no further model call).
-        where = plan.get("buildings") or plan.get("places") or []
         text, pending = safety.notice(state.get("message", ""), resolve.today_nyc(),
-                                      place=where[0] if where else None,
+                                      place=_place_of(state),
                                       lang=safety.language(state.get("message", "")))
         outcome, parts = "clarify", {}
         validation = {"status": "safety_guard", "problems": ["advice"]}
