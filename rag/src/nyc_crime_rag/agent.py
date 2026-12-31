@@ -34,6 +34,7 @@ from nyc_crime_rag import (
     quant,
     resolve,
     safety,
+    scope,
     semantic,
 )
 from nyc_crime_rag.charts import build_chart
@@ -402,7 +403,9 @@ async def plan_node(state: State) -> dict:
     if slots is None:  # never set in this thread (e.g. an answer replayed from the cache)
         slots = forecast_slots.from_last(state.get("last"))
     req = quant.read(state["message"])
-    if quant.is_arithmetic_follow_up(
+    # "except Manhattan", "only in the subway": never read by the code-only shortcuts below.
+    limited = scope.needs_planner(state["message"])
+    if not limited and quant.is_arithmetic_follow_up(
             state["message"], req, bool(forecast_slots.explicit_window(state["message"], today)),
             forecast_slots.names_past_period(state["message"], today)):
         prior = slots if (slots or {}).get("status") == "complete" else \
@@ -412,17 +415,18 @@ async def plan_node(state: State) -> dict:
             # Arithmetic on the forecast shown, or (no forecast yet) a clarification. Anything
             # else ("the average of these neighborhoods") is an ordinary question.
             return _arithmetic_turn(ctx, prior, req, state.get("forecast_slots"))
-    if (slots or {}).get("status") == "complete" and quant.is_bare_arithmetic(
+    if not limited and (slots or {}).get("status") == "complete" and quant.is_bare_arithmetic(
             state["message"], req):
         return _arithmetic_turn(ctx, slots, req, state.get("forecast_slots"))
-    if slots:
+    if slots and not limited:
         # A reply to a forecast ("murder", "Brooklyn", "next week"): read without the planner.
         reply = await forecast_slots.read_reply(state["message"], today, _lookup_area)
         if reply is not None:
             return await _slot_reply_turn(state, ctx, slots, reply, today)
     # A forecast request that names every slot itself (one supported crime type, one numbered
     # area, one date range) is planned by code; anything else goes to the planner model.
-    explicit = await forecast_slots.explicit_request(state["message"], today, _lookup_area)
+    explicit = None if limited else await forecast_slots.explicit_request(
+        state["message"], today, _lookup_area)
     if explicit is not None:
         plan = _explicit_plan(explicit)
         log.info("explicit forecast request: planned without the planner model")
@@ -465,6 +469,8 @@ async def plan_node(state: State) -> dict:
     if follow_up:
         planned, changed = semantic.merge_follow_up(previous, planned, message,
                                                     types_in=resolve.crime_types_in_text)
+        planned, changed = scope.follow_up(
+            planned, previous, (state.get("last") or {}).get("places") or [], changed, message)
         planned = semantic.normalize(planned, message)
         again = resolve.check_plan(planned, message, ctx, today, follow_up=True)
         planned = again.plan
@@ -483,6 +489,15 @@ async def plan_node(state: State) -> dict:
             preset = [explicit.place]  # resolved already: not looked up again
         if preset is not None:
             reuse_places = False
+    if not follow_up and previous and not clarification:
+        # "How many were there in 2023?": the area of the previous answer, never the whole city.
+        kept, ask = scope.missing_reference(planned, (state.get("last") or {}).get("places") or [],
+                                            message)
+        clarification = ask
+        if kept:
+            preset = kept
+            planned = {**planned, "places": [str(x.get("mentioned") or x["primary"]["name"])
+                                             for x in kept]}
     if clarification and not planned.get("clarification"):
         planned = {**planned, "clarification": clarification}
     turn_metrics().set(follow_up=bool(changed), dataset_version=ctx.get("dataset_version"))
@@ -748,6 +763,10 @@ async def graph_analyst(state: State) -> dict:
         except GraphUnavailable:
             log.warning("graph unavailable; falling back to SQL")
             return {"fallback": True, **got}
+        if scope.enabled() and scope.query_problems(
+                state["places"], bool(plan.get("subway_premises")), "cypher", cypher):
+            log.warning("cypher attempt %d does not cover the requested scope; using SQL", attempt)
+            return {"fallback": True, **got}
         columns = list(rows[0].keys()) if rows else []
         columns, rows, stripped = strip_locations(columns, rows)
         if stripped:
@@ -938,6 +957,14 @@ async def sql_analyst(state: State) -> dict:
             log.warning("sql attempt %d failed the plan contract: %s", attempt, problems)
             continue
         contract_failed = False
+        gap = scope.query_problems(state.get("places", []), bool(plan.get("subway_premises")),
+                                   "sql", sql) if scope.enabled() else []
+        if gap and attempt < s.max_query_attempts:
+            # The last attempt goes on to `answer`, which gives the limitation, not a figure.
+            error = ("The query ran, but it does not cover exactly what was asked. Every read of a "
+                     "data table must be filtered to: " + ", ".join(gap) + ".")
+            log.warning("sql attempt %d does not cover the requested scope", attempt)
+            continue
         turn_metrics().set(llm_sql_fallback=True)
         return {**got, "language": "sql", "query": sql, "columns": columns, "rows": rows,
                 "truncated": truncated, "attempts": attempt, "outcome": "answered",
@@ -1562,16 +1589,26 @@ async def answer(state: State) -> dict:
     emit("status", {"step": "writing"})
     plan = state["plan"]
     rows, columns = state.get("rows", []), state.get("columns", [])
+    gap = scope.check_turn(state)
+    if gap:
+        # The query covers something wider, narrower or other than the question: no figure, no
+        # table and no query are shown, whatever route or cache they came from.
+        log.warning("answer withheld: the query does not cover the requested scope (%s)",
+                    state.get("route"))
+        rows, columns = [], []
     if rows:
         emit("table", {"columns": columns, "rows": rows, "truncated": state.get("truncated", False)})
-    if state.get("query"):
+    if state.get("query") and not gap:
         emit("query", {"language": state.get("language"), "text": state["query"],
                        "source": {"cypher": "graph", "sql": "sql", "forecast": "forecast"}
                        .get(state.get("language"), "")})
     validation: dict = {"status": "not_needed", "problems": []}
     meta: dict = {}
     pending: dict = {}
-    if state.get("route") == "safety":
+    if gap:
+        text, outcome = scope.limitation(gap, state.get("message", "")), "query_error"
+        validation = {"status": "scope_violation", "problems": []}
+    elif state.get("route") == "safety":
         # Fixed and code-written, whatever the planner said: never a model, never data.
         where = (state.get("plan") or {}).get("buildings") or \
             (state.get("plan") or {}).get("places") or []
@@ -1644,7 +1681,8 @@ async def answer(state: State) -> dict:
 
     turn: Turn = {"question": state["message"], "standalone_question": plan["standalone_question"],
                   "route": state.get("route", ""), "language": state.get("language") or "",
-                  "query": state.get("query") or "", "row_count": len(rows), "answer": text[:600]}
+                  "query": "" if gap else state.get("query") or "", "row_count": len(rows),
+                  "answer": text[:600]}
     turns = (state.get("turns", []) + [turn])[-settings().history_turns:]
     out = {"answer": text, "chart": chart, "outcome": outcome, "turns": turns,
            "validation": validation, "parts": parts,

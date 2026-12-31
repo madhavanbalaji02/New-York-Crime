@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import get_args
 
-from nyc_crime_rag import semantic
+from nyc_crime_rag import scope, semantic
 from nyc_crime_rag.config import today_ny
 
 FIRST_DAY = dt.date(2006, 1, 1)
@@ -416,6 +416,11 @@ def check_plan(plan: dict, message: str, ctx: dict, today: dt.date | None = None
             "It has types such as Robbery, Burglary, Felony Assault, Grand Larceny and "
             "Motor Vehicle Theft, and categories such as Violent and Property."))
     p["crime_types"] = types
+
+    # places and locations the user named but the planner dropped: put back, or asked about
+    p, scope_question = scope.reconcile(p, message)
+    if scope_question:
+        return Checked(p, clarification=scope_question)
 
     # places: borough aliases and misspellings; a sane number of areas
     places = []

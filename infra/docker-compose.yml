@@ -329,6 +329,8 @@ services:
       CHECKPOINT_POSTGRES_URI: postgresql://chat_checkpointer:${CHAT_CHECKPOINTER_PASSWORD}@postgres:5432/nyc_crime_chat
       EMBEDDINGS_URL: http://embeddings:80
       GRAPH_WINDOW_YEARS: ${GRAPH_WINDOW_YEARS:-5}
+      # off: answers are no longer checked against the places and locations asked (rollback only)
+      SCOPE_CHECK: ${SCOPE_CHECK:-on}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}

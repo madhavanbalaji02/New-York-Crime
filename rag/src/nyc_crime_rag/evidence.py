@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass, field
 
 from nyc_crime_rag import claims as claim_rules
+from nyc_crime_rag import scope
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
 _BOROUGHS = ("Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island")
@@ -156,6 +157,7 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         m = rx.search(answer)
         if m:
             problems.append(f"'{m.group(0)}': {why}")
+    problems += scope.answer_problems(answer, ev)
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -247,6 +249,10 @@ def comparison_label(comparison: dict) -> str:
 
 def data_only_answer(ev: Evidence) -> str:
     """A short, code-built answer used when the written answer fails validation."""
+    covers = scope.covered(ev) if scope.enabled() else None
+    gap = scope.evidence_gap(ev)
+    if gap:
+        return scope.limitation(gap, covered=covers.describe())
     head = []
     if ev.comparison:
         head.append("Comparison: " + comparison_label(ev.comparison))
@@ -256,6 +262,8 @@ def data_only_answer(ev: Evidence) -> str:
         head.append(f"Period: {ev.period}{default}")
     if ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
+    elif covers is not None and covers.citywide and not covers.area_keys():
+        head.insert(0, "Area: citywide")
     if ev.crime_types:
         head.append("Crime types: " + ", ".join(ev.crime_types))
     lines = [("Here are the figures from the data (a written summary could not be verified, so "
