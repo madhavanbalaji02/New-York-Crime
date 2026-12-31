@@ -222,7 +222,7 @@ _CITYWIDE = re.compile(
     r"new\s+york\s+city|the\s+(?:whole\s+|entire\s+)?city)|toda\s+la\s+ciudad)\b", re.IGNORECASE)
 _CITY = re.compile(r"\b(?:nyc|new\s+york(?:\s+city)?|the\s+city|la\s+ciudad)\b", re.IGNORECASE)
 _REST = re.compile(r"\b(?:(?:the\s+)?rest\s+of\s+(?:the\s+)?(?:city|nyc|new\s+york|manhattan|bronx|"
-                   r"brooklyn|queens|staten\s+island)|(?:the\s+)?other\s+(?:\w+\s+)?(?:boroughs?|"
+                   r"brooklyn|queens|staten\s+island)|(?:the\s+)?rest\s+of\s+the\s+(?:boroughs|precincts|districts|neighbou?rhoods)|(?:the\s+)?(?:other|remaining)\s+(?:\w+\s+)?(?:boroughs?|"
                    r"precincts?|neighbou?rhoods?|districts?|areas?)|elsewhere\s+in\s+(?:the\s+)?(?:city|nyc))\b",
                    re.IGNORECASE)
 _OTHERS_ONLY = re.compile(r"^\W*(?:and|what\s+about|how\s+about)?\s*the\s+others?\W*$", re.IGNORECASE)
@@ -233,8 +233,9 @@ _FILL = (r"(?:(?:for|those|these|the|ones|any|anything|crimes?|complaints?|incid
          r"on|of|from|reported|that|which|happened|occurred|were|are|took|place|all|inside|de|en|el|la|"
          r"los|las|del|area|borough|borough\s+of)\s+){0,6}")
 _CUT = re.compile(
-    r"(?:\b(?P<swap>instead\s+of|rather\s+than|not|en\s+vez\s+de)|\b(?:except(?:ing)?|exclud(?:e|es|ing)|"
-    r"excl\.?|other\s+than|outside(?:\s+of)?|besides|apart\s+from|aside\s+from|without|minus|less|"
+    r"(?:\b(?P<swap>instead\s+of|rather\s+than|not|forget(?:ting)?(?:\s+about)?|en\s+vez\s+de)|\b(?:except(?:ing)?|exclud(?:e|es|ing)|"
+    r"excl\.?|other\s+than|outside(?:\s+of)?|besides|apart\s+from|aside\s+from|without(?:\s+(?:counting|including))?|minus|less|"
+    r"(?:do\s+not|don['’]?t|never)\s+(?:count|include|want|add|consider)|"
     r"(?:tak(?:e|es|ing)|strip(?:ping)?)\s+(?:away|out)|skip(?:s|ping)?|subtract(?:s|ing)?|disregard(?:s|ing)?|"
     r"remov(?:e|es|ing)|deduct(?:s|ing)?|drop(?:s|ping)?|"
     r"leaving\s+out|leave\s+out|ignor(?:e|ing)|omit(?:ting)?|(?:any|every)where\s+but|all\s+but|neither|nor|"
@@ -407,6 +408,18 @@ _CUT_CRIME = re.compile(r"\b(?:other\s+than|except(?:\s+for)?|excluding|besides|
                         r"\w+(?:\s+\w+)?", re.IGNORECASE)
 
 
+_BARE_CUT = re.compile(rf"\bthe\s+(?P<a>{_ORD}(?:{_SEP}{_ORD})*)(?!\s*(?:of\b|street|st\b|ave|century|{_PCT}|{_COUNCIL}))", re.IGNORECASE)
+
+
+def _bare_cuts(text: str, had: list[Mention]) -> list[Mention]:
+    """"Which Bronx precincts ..., not counting the 40th": a number alone, left out of precincts."""
+    if not re.search(rf"\b{_PCT}", text, re.IGNORECASE):
+        return []
+    return [Mention(m["a"], "area" if exists(("precinct", n)) else "region", frozenset([("precinct", n)] if exists(("precinct", n)) else []), m.start("a"), m.end("a"))
+            for m in _BARE_CUT.finditer(text) if _CUT.search(text[:m.start("a")]) and not any(k.start < m.end() and m.start() < k.end for k in had)
+            for n in _numbers(m["a"], "precinct")]
+
+
 def _names_crime(text: str) -> bool:
     from nyc_crime_rag.semantic import crime_types_in
 
@@ -431,7 +444,8 @@ def find(text: str) -> Found:
     text = text or ""
     f = Found()
     mentions, previous = [], None
-    for m in _raw_mentions(text):
+    raw = _raw_mentions(text)
+    for m in sorted([*raw, *_bare_cuts(text, raw)], key=lambda x: x.start):
         before = text[:m.start]
         cut = ""
         c = _CUT.search(before)
@@ -598,7 +612,7 @@ def limitation(what: list[str], message: str = "", covered: str = "") -> str:
 _PLAIN_BEFORE = re.compile(
     r"(?:^|[\s(\"'“¿¡,;:/&.?!-])(?:in|at|from|for|of|on|across|within|inside|into|to|through|between|"
     r"among|and|or|nor|vs\.?|versus|than|with|against|by|plus|is|was|are|were|did|does|do|has|had|have|"
-    r"will|would|can|could|the|a|all|both|each|every|only|just|also|then|now|same|that|this|which|what|"
+    r"will|would|can|could|the|a|two|three|four|five|six|seven|eight|nine|ten|all|both|each|every|only|just|also|then|now|same|that|this|which|what|"
     r"where|how|when|if|as|like|see|show|chart|plot|map|graph|give|me|get|list|compare|compared|about|"
     r"rank|whole|entire|overall|total|totals|count|counts|number|numbers|rate|rates|many|much|crime|"
     r"crimes|complaints?|incidents?|cases?|reports?|arrests?|shootings?|felon(?:y|ies)|misdemeanors?|"
@@ -782,25 +796,50 @@ def without_written_out(plan: dict, message: str) -> dict:
     return {**plan, "places": [n for n in plan.get("places") or [] if not written_out(n)]}
 
 
+_OF_KIND = re.compile(r"\b(?:every|each|all|any|other|remaining|rest\s+of(?:\s+the)?|the|four|three|two|which|what|across|in|of)\s+(?:the\s+)?(?:(?:other|remaining|four|three|two|city['’]s|nyc|police)\s+)*"
+                      r"(?:(?P<borough>boroughs)|(?P<precinct>precincts)|(?P<council_district>(?:council\s+)?districts)|(?P<neighborhood>neighbou?rhoods))\b|"
+                      r"\b(?:every|each|any)\s+(?:other\s+|single\s+)?(?:(?P<b1>borough)|(?P<p1>precinct)|(?P<c1>(?:council\s+)?district)|(?P<n1>neighbou?rhood))\b", re.IGNORECASE)
+
+
+def named_kind(message: str) -> str | None:
+    """What an exclusion takes areas away from: "every borough except Queens" -> "borough", areas each
+    known by name. None when it is the city, or a larger area: "the city except Queens"."""
+    f = find(message)
+    if not f.cut:
+        return None
+    rest = message
+    for m in [*f.areas, *f.cut]:  # "except the 73rd and 75th precincts" names areas, not every precinct
+        rest = rest[:m.start] + " " * (m.end - m.start) + rest[m.end:]
+    kinds = {next(k for k, v in x.groupdict().items() if v)[0] for x in _OF_KIND.finditer(rest)}
+    kinds &= {k[0][0] for m in f.cut for k in m.keys}
+    return _AREA_KIND[kinds.pop()] if len(kinds) == 1 else None
+
+
 def other_boroughs(plan: dict, message: str) -> dict:
     """Boroughs left out of the whole city, where the question is about boroughs or needs whole areas.
 
-    A total, a share, a rate or another breakdown of "every borough except Brooklyn" is that of the
-    other four, the same as naming them. A plain count stays the city less the borough left out."""
+    "Every borough except Brooklyn" is the other four, the same as naming them: a record with no borough
+    is in none of them, so it is not counted. "The city except Brooklyn" is every record not in Brooklyn,
+    also those with no borough, and the answer says so. (`named_kind` tells the two apart.)"""
     cut = {n for n in plan.get("cut_places") or [] if n in BOROUGHS}
     if not cut or len(cut) != len(plan["cut_places"]) or plan.get("places") or plan.get("buildings") or \
             plan.get("requires_graph_relationships"):
         return plan
     dims = list(plan.get("dimensions") or [])
-    rate, worded = plan.get("metric") == "rate_per_100k", bool(_BOROUGH_WORD.search(message))
+    rate, worded = plan.get("metric") == "rate_per_100k", named_kind(message) == "borough"
     if not (worded or rate) or plan.get("top_n") or plan.get("sort") or plan.get("metric") == "ranking":
         return plan
-    types = plan.get("crime_types") or []
-    more = [d for d in dims if d not in ("borough", "year") and not (d == "crime_type" and len(types) == 1)]
-    if _TOGETHER.search(message) or plan.get("metric") == "share" or more or rate and not worded:
-        return {**plan, "places": [b for b in BOROUGHS if b not in cut], "cut_places": [], "area_mode": "together",
+    if "borough" not in dims or _TOGETHER.search(message) or plan.get("metric") == "share" or rate and not worded:
+        return {**plan, "places": [b for b in BOROUGHS if b not in cut], "cut_places": [], "cut_within": None, "area_mode": "together",
                 "dimensions": [d for d in dims if d != "borough"]}
     return plan
+
+
+def _counts_the_rest(f: Found) -> bool:
+    """"Forget about Queens ... the other four boroughs": five less the ones left out."""
+    m = re.search(r"\b(one|two|three|four|1|2|3|4)\s+boroughs?$", f.rest, re.IGNORECASE)
+    n = {"one": 1, "two": 2, "three": 3, "four": 4}.get(m[1].lower()) or int(m[1]) if m else 0
+    return bool(n) and n == len(BOROUGHS) - len({_one(x) for x in f.cut})
 
 
 def reconcile(plan: dict, message: str, follow_up: bool = False,
@@ -835,8 +874,8 @@ def reconcile(plan: dict, message: str, follow_up: bool = False,
                    "areas that border it. Which would you like?" if not es else
                    f"No puedo delimitar \"cerca de {n}\". Puedo contar {n}, o las áreas vecinas. "
                    "¿Cuál prefiere?", "place")
-    if f.rest and f.cut and not f.areas and _LEFT_OUT.search(message) and re.search(r"boroughs?$|city$|nyc$|new\s+york$", f.rest, re.IGNORECASE) and \
-            all(k[0] == "borough" for m in f.cut for k in m.keys):
+    if f.rest and f.cut and not f.areas and (_LEFT_OUT.search(message) or all(m.cut == "out" for m in f.cut) or _counts_the_rest(f)) and re.search(r"boroughs?$|precincts?$|districts?$|neighbou?rhoods?$|city$|nyc$|new\s+york$", f.rest, re.IGNORECASE) and \
+            all(k[0] == (named_kind(message) or "borough") for m in f.cut for k in m.keys):
         f.rest = ""  # "the other boroughs, not counting Brooklyn": said which
     if f.rest or (follow_up and _ELSEWHERE.search(message)):
         return p, Ask("Which boroughs, precincts or neighborhoods do you mean? Please name them: I can't "
@@ -982,6 +1021,7 @@ def _read_cut(p: dict, f: Found, message: str, es: bool) -> str | None:
                     "Which area should I count?" if not es else
                     f"{m.label} no forma parte de {_join([a.label for a in f.areas], es)}. ¿Qué área cuento?")
     p["cut_places"] = list(dict.fromkeys(name(m) for m in f.cut))
+    p["cut_within"] = named_kind(message) if not f.areas else None
     p["places"] = [n for n in p.get("places") or [] if not any(named_by(n, m) for m in f.cut)]
     return None
 

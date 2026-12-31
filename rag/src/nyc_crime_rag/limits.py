@@ -332,6 +332,34 @@ def no_such_place(name: str, spot: dict | None, es: bool) -> tuple[str, dict | N
                    f" As a wider alternative, I can count the whole {area} neighborhood, which it is in. Would you like that instead?"), {"place": place, "note": note}
 
 
+# ── one kind of record at a time ────────────────────────────────────────────────────────
+
+_VICTIMS = re.compile(r"\b(?:victims?|v[ií]ctimas?)\b", re.IGNORECASE)
+_REPORTS = re.compile(r"\b(?:complaints?|denuncias?|(?:reported|recorded)\s+(?!arrest)\w+)\b", re.IGNORECASE)
+_BESIDE = re.compile(r"\b(?:and|versus|vs\.?|than|against|compared?|to|exceed\w*|outnumber\w*|y)\b", re.IGNORECASE)
+_BOTH_ROLES = re.compile(r"\b(?:victims?\b[^.?!]{0,30}\b(?:and|or|vs\.?|versus|than|to|with)\s+(?:\w+\s+)?suspects?|suspects?\b[^.?!]{0,30}\b(?:and|or|vs\.?|versus|than|to|with)\s+(?:\w+\s+)?victims?)\b", re.IGNORECASE)
+
+
+def records_mixed(plan: dict, message: str) -> str | None:
+    """Two kinds of records in one question, where the plan counts one of them."""
+    if plan.get("metric") == "arrests_per_100_complaints" or plan.get("requires_graph_relationships"):
+        return None
+    said = semantic.positive(message)
+    arrested, victims = semantic.ARRESTED.search(said), _VICTIMS.search(said)
+    if plan.get("dataset") == "shootings" and semantic.ARRESTED.search(said):
+        return "the arrest records do not say which arrests were for a shooting"
+    if plan.get("dataset") == "demographics" and (both := _BOTH_ROLES.search(said)) and "race" not in both[0]:
+        return "I count victims or suspects, one at a time"
+    if arrested and victims:
+        return "the data does not link an arrest to a victim, and I count one kind of record at a time"
+    reports = _REPORTS.search(said)
+    if arrested and reports and plan.get("dataset") in ("arrests", "complaints", None):
+        a, b = sorted((arrested.span(), reports.span()))
+        if a[1] <= b[0] and _BESIDE.search(said[a[1]:b[0]]):
+            return "I count one kind of record at a time, arrests or reported complaints"
+    return None
+
+
 def unsupported(plan: dict, message: str) -> list[Declined]:
     """Every limit in the user's words that the plan does not hold: the ones known to have no field,
     and the unknown words that stand where a limit stands (accounting.py)."""
@@ -355,6 +383,9 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
             if any(x < b and a < y for x, y in dates_at) or _DATE_WORDS.fullmatch(what):
                 taken.append((a, b))
                 continue  # read with the dates
+            if (kind := _RECORD_KIND.fullmatch(what.strip())) and re.match(r"\W*(?:but\s+)?not\b", message[a:b], re.IGNORECASE) and plan.get("dataset") != ("arrests" if kind["a"] else "complaints" if kind["c"] else "shootings"):
+                taken.append((a, b))  # "complaints, not arrests": which records to count, and those are counted
+                continue
             if re.search(r"\barrests?\b", what, re.IGNORECASE) and plan.get("dataset") in (None, "complaints"):
                 out.append(Declined("arrest link", "the data does not link a complaint to an arrest",
                                     "I can give arrests per 100 complaints."))
@@ -362,6 +393,11 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
                 continue
             out.append(Declined("left out", f"I can't leave {what.strip()} out of a figure", "I can give the full figure, or that part on its own."))
             taken.append((a, b))
+    if plan.get("dataset") == "arrests":
+        taken += [m.span() for m in _NOT_REPORTS.finditer(message)]
+        if m := _DONE_TO.search(message):
+            out.append(Declined("arrest link", f'the arrest records do not say who the crime was against ("{m[0]}")', "I can give all arrests for it, or its recorded victims."))
+    taken += [m.span() for m in scope._REST.finditer(message) if plan.get("cut_places") or len(plan.get("places") or []) > 1]
     if plan.get("types_left_out"):
         taken += [x[0] for x in left_out]
     if (m := re.search(r"\bminus\b", message, re.IGNORECASE)) and (a := semantic.crime_types_in(message[:m.start()])) and \
@@ -417,6 +453,8 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
                 out.append(Declined(what, what.format(m[0].strip()) if what == _NOT_SAID else what, offer))
     if plan.get("area_mode") == "within":  # "the Brooklyn side of Council District 37": the overlap is counted
         known += [m.span() for m in re.finditer(r"\bside\s+of\b", message, re.IGNORECASE)]
+    if (mixed := records_mixed(plan, message)) and not any(d.kind == "arrest link" for d in out):
+        out.append(Declined("arrest link", mixed, "I can give each count on its own."))
     names = [*(plan.get("places") or []), *(plan.get("buildings") or []), *(plan.get("cut_places") or [])]
     got = accounting.account(message, known=known, names=[str(n) for n in names],
                              has_types=bool(types) or plan.get("dataset") in ("arrests", "shootings", "subway", "compstat"),
@@ -428,6 +466,11 @@ def unsupported(plan: dict, message: str) -> list[Declined]:
     return out
 
 
+_RECORD_KIND = re.compile(r"(?:just\s+|only\s+)?(?:the\s+)?(?:(?P<a>arrests?)|(?P<c>complaints?|reports?)|(?P<s>shootings?))", re.IGNORECASE)
+_NOT_REPORTS = re.compile(r"\b(?:not|rather\s+than|instead\s+of)\s+(?:just\s+|only\s+)?(?:the\s+)?(?:complaints?|reports?)\b", re.IGNORECASE)
+# "arrested for robbing women": the person named is whom it was done to, never who was arrested
+_DONE_TO = re.compile(r"\b(?:robbing|assaulting|attacking|killing|murdering|raping|harassing|kidnapping|mugging|shooting|(?:crimes?|robber(?:y|ies)|assaults?|offen[sc]es|murders?|rapes?)\s+(?:against|of|on))\s+"
+                      r"(?:an?\s+|the\s+)?(?:\w+\s+)?(?:wom[ae]n|girls?|females?|m[ae]n|boys?|males?|children|kids?|teen\w*|minors?|seniors?|people\s+(?:over|under|aged))\b", re.IGNORECASE)
 _KNOWN_WORDS = (re.compile(r"\b(?:dangerous\s+weapons?|weapons?\s+(?:charges?|possession|offen[sc]es?)|guns?\s+arrests?)\b", re.IGNORECASE),)
 _WEEKDAY_ROWS = re.compile(r"\b(?:which|what|by|each|every|per)\s+weekdays?\b", re.IGNORECASE)
 

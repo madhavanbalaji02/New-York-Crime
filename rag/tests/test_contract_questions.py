@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from contract import pipeline, reference, score, world
-from contract.amendments import expected
+from contract.amendments import expected, others
 from contract.everyday import ROUNDS, UNANSWERED
 from contract.ordinary import EITHER as CUT_WORDINGS
 from contract.ordinary import NECESSARY, ORDINARY
@@ -71,7 +71,9 @@ def test_leaving_an_area_out_in_any_wording(cur, message, plan):
     r = pipeline.converse(cur, [(message, plan)])[-1]
     cuts = [("borough", "Brooklyn")] + ([("borough", "Queens")] if "Queens" in message else [])
     e = {"cuts": cuts, "types": ["Robbery"], "time_start": "2025-01-01", "time_end": "2025-12-31"}
-    if r.outcome == "answered":
+    if "every borough" in message:  # the named boroughs that are left (contract/amendments.py)
+        assert _wrong(r, {**e, **others("Brooklyn")}) is None and "Brooklyn" not in r.answer
+    elif r.outcome == "answered":
         assert _wrong(r, e) is None and "except Brooklyn" in r.answer
     else:
         assert r.outcome == "clarify" and r.table is None
@@ -80,7 +82,8 @@ def test_leaving_an_area_out_in_any_wording(cur, message, plan):
 @needs_pg
 @pytest.mark.parametrize("case", CASES + EVERYDAY, ids=lambda c: c[0])
 def test_reviewed_failure(cur, case):
-    _id, turns, e = case
+    id_, turns, e = case
+    e = expected(id_, e)
     r = pipeline.converse(cur, turns)[-1]
     if e is None:
         assert r.outcome != "answered" and r.table is None and r.query is None

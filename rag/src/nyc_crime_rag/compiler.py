@@ -377,6 +377,9 @@ def _filters(src: Source, plan: dict, b: _Builder, start: dt.date, end: dt.date,
         b.use("shooting_measure")
     if scope:
         where += _scope_filters(src, b, scope)
+        if plan.get("cut_within") and scope.cuts:
+            where.append(f"{_area_column(src, plan['cut_within'])} IS NOT NULL")
+            b.use("cut_within")
     return where
 
 
@@ -1192,7 +1195,7 @@ def _join(names: list[str]) -> str:
 
 # What a limit is called when it could not be applied.
 _WORDS = {
-    "areas": "the place", "cuts": "the area left out", "listed": "the list of areas",
+    "areas": "the place", "cuts": "the area left out", "cut_within": "the areas that are left", "listed": "the list of areas",
     "crime_types": "the crime type", "law_category": "felony or misdemeanor",
     "completed": "completed or attempted", "subway_premises": "the subway",
     "role": "victims or suspects", "age_group": "the age group", "sex": "the sex",
@@ -1217,6 +1220,8 @@ def _required(plan: dict, scope: Scope, listed: list[dict] | None) -> set[str]:
         need.add("areas")
     if scope.cuts:
         need.add("cuts")
+        if plan.get("cut_within"):
+            need.add("cut_within")
     if listed is not None:
         need.add("listed")
     dims = _dims(plan)
@@ -1385,7 +1390,9 @@ def compile_plan(plan: dict, places: list[dict], ctx: dict,
                 # A neighborhood and its borough share records: a total would count them twice.
                 sem.columns = {c: (ColumnSemantics(c, "non_additive") if s.kind == "additive" else s)
                                for c, s in sem.columns.items()}
-        if cuts and not areas and "borough" not in _dims(plan):
+        if cuts and not areas and plan.get("cut_within"):
+            b.note(f"Records with no recorded {KIND_NOUN.get(plan['cut_within'], plan['cut_within'])} are not counted.")
+        elif cuts and not areas and "borough" not in _dims(plan):
             b.note("Records with no published location are included, because the data does not say "
                    "they were in the area left out.")
         _note_partial(plan, b, start, end, ds, ctx)
