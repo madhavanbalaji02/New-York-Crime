@@ -560,7 +560,8 @@ async def plan_node(state: State) -> dict:
             # until the user says which, the records stay as they were
             planned |= {k: (previous or {}).get(k) for k in ("dataset", "about_arrests", "about_people", "role")}
         period_note = again.period_note or (period_note if "period" in changed else None)
-        if data and told and not ask:
+        distrusted = data and told and not ask
+        if distrusted:
             ask = ("I understood only part of that change, so I haven't applied it. Please name the part to change and "
                    "what it should be, for example the place, the year, the crime type, the sex or the age group.")
         clarification = clarification or ask or again.clarification
@@ -573,11 +574,12 @@ async def plan_node(state: State) -> dict:
         if agree.MODE != "A" and data and previous and not waiting and not shown and not which and agree.applies(previous, message) and not (
                 period_question or resolve.privacy_request(message) or safety.historical_pattern_request(message)
                 or people.question(previous, message, scope.spanish(message))):
-            settled = agree.decide(previous, message, plan.model_dump(), plan.updates, None if clarification else planned)
+            readable = not clarification or distrusted and not again.clarification and not raw.get("clarification")
+            settled = agree.decide(previous, message, plan.model_dump(), plan.updates, planned if readable else None)
             log.info("follow-up: %s", settled.why)
             if settled.read:
                 return {**_updated(ctx, previous, had, settled.read, message), "agreed": settled.state}
-            clarification = clarification or settled.ask
+            clarification = None if settled.clear else clarification or settled.ask
     new_slots: dict = {}
     preset = None
     if planned.get("intent") == "forecast":

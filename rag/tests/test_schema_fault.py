@@ -36,8 +36,8 @@ def test_only_our_own_field_and_rule_names_are_recorded(tail, want):
 
 def test_a_reply_our_own_parser_rejects_is_named_the_same_way():
     with pytest.raises(ValidationError) as e:
-        Plan(standalone_question=SECRET, intent="data", constraints=[{"text": SECRET, "kind": SECRET}])
-    assert llm.schema_fault(e.value, Plan) == "constraints[].kind:enum"
+        Plan(standalone_question=SECRET, intent=SECRET)
+    assert llm.schema_fault(e.value, Plan) == "intent:enum"
 
 
 def test_the_log_line_holds_the_field_and_no_content(caplog, monkeypatch):

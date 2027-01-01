@@ -24,17 +24,33 @@ import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 Kind = Literal["dataset", "measure", "crime_type", "place", "excluded_place", "period", "person", "severity", "grouping", "comparison",
                "exclusion", "denominator", "ranking", "output", "unsupported", "ambiguous", "aside"]
 
 
+# Names the form itself uses for a field or a part, and the kind each one is. Not a list of wordings: a reply that
+# says "age" for a condition about people says what "person" says.
+_NAMES = {"age": "person", "age_group": "person", "sex": "person", "race": "person", "role": "person",
+          "crime": "crime_type", "crime_types": "crime_type", "places": "place", "cut": "excluded_place", "cut_places": "excluded_place",
+          "time_start": "period", "time_end": "period", "rows": "grouping", "dimensions": "grouping", "time_grain": "grouping",
+          "metric": "measure", "law_category": "severity", "completed": "severity", "top_n": "ranking", "sort": "ranking"}
+
+
 class Constraint(BaseModel):
     text: str  # words copied from the question
-    kind: Kind
+    # Free text on the wire: a label outside the list used to lose the whole reply, for the visitor too.
+    kind: str
+
+    @field_validator("kind")
+    @classmethod
+    def _known(cls, v: str) -> str:
+        """One of `Kind`. A label nobody knows is a condition nobody placed: asked about, never skipped."""
+        v = v.strip().lower()
+        return v if v in get_args(Kind) else _NAMES.get(v, "ambiguous")
 
 
 def _w(text: str) -> frozenset[str]:

@@ -36,6 +36,7 @@ class Decision:
     ask: str | None = None
     why: str = ""  # a fixed label, never the user's words
     state: dict | None = None  # the validated state the query must match
+    clear: bool = False  # the older reader's plan stands, although it distrusts the verb
 
 
 def _place(name: object) -> str:
@@ -108,6 +109,8 @@ def by_operations(before: dict, ops: list[updates.ConstraintUpdate], fields: dic
     """(the state the operations give, {list part: what ADD put beside it}); None when one cannot be carried out."""
     now, added = dict(before), {}
     for u in ops:
+        if u.slot in ("cut", "other"):
+            return None, added  # a condition no part holds, whatever is to be done with it
         value, had = _value(u.slot, u.value), before[u.slot]
         if u.op == "CLARIFY" or u.value and value is None and u.op != "KEEP":
             return None, added
@@ -173,7 +176,9 @@ def ungrounded(x: dict, before: dict, previous: dict, message: str, words: dict 
         if x[p] == before[p]:
             continue
         if p == "period":
-            if not (_one_year(x[p]) in named.get(p, set()) or words and words[p] == x[p]):
+            year, was = _one_year(x[p]), _one_year(before[p])
+            stepped = bool(_A_YEAR_BACK.search(message)) and year and was and year == was - 1 and not named.get(p)
+            if not (year in named.get(p, set()) or words and words[p] == x[p] or stepped):
                 return p
         elif p == "comparison":
             if not (_COMPARE.search(message) or _settle(before, {**x, p: before[p]})[p] is None):
@@ -371,9 +376,37 @@ def outside(previous: dict, merged: dict) -> bool:
     return any(v(previous, k) != v(merged, k) for k in _OTHER)
 
 
+_SAID = (
+    (re.compile(r"(?<!you )\bguys?\b", re.IGNORECASE), "men"), (re.compile(r"\b(?:ladies|lady)\b", re.IGNORECASE), "women"),
+    # "older ones, 45 to 64": the numbers say which ages, the words before them only describe those
+    (re.compile(r"\b(?:young|old)(?:er)?(?:\s+(?:adults?|ones|people))?\s*,?\s*(?=(?:aged?\s+)?\d\d\s*(?:-|–|to)\s*\d\d\b)", re.IGNORECASE), ""),
+)
+_A_YEAR_BACK = re.compile(r"\bback\s+(?:a|one|1)\s+year\b|\b(?:a|one|1)\s+year\s+back\b", re.IGNORECASE)
+
+
+def plain(text: str) -> str:
+    """The same words as the readers know them. Only for a value that stands in the text: nothing is added."""
+    for rx, by in _SAID:
+        text = rx.sub(by, text)
+    return text
+
+
+_LEAVES_OUT = updates._w("leave leaving out off exclude excluding except without minus skip omit drop remove cut")
+
+
+def only_leaves_out(message: str) -> bool:
+    """"Leave out the 75th precinct": an area the code reads as left out, and nothing else said."""
+    found = scope.find(message)
+    spans = [(a.start, a.end) for a in [*found.cut, *found.areas] if a.start is not None]
+    return bool(found.cut) and all(any(a <= m.start() < b for a, b in spans) or m[0].lower() in updates._GLUE | _LEAVES_OUT
+                                   for m in updates._WORD.finditer(message))
+
+
 def decide(previous: dict, message: str, raw: dict, reported: list[updates.ConstraintUpdate], merged: dict | None) -> Decision:
     """`raw`: the planner's fields; `merged`: the code's own reading, None when it asks."""
     before, fields = state(previous), state(raw)
+    if MODE == "C":
+        message, reported = plain(message), [u.model_copy(update={"evidence": plain(u.evidence)}) for u in reported]
     if MODE == "C" and (_about_others(message) or _unread_clause(previous, message)):
         return Decision(ask=ASK, why="describes people")
     if MODE == "C" and _tied(previous, accounting._SUBWAY.sub(" ", message) if merged and merged.get("subway_premises") else message):
@@ -388,10 +421,10 @@ def decide(previous: dict, message: str, raw: dict, reported: list[updates.Const
         return Decision(read=_read(previous, before, x, raw, ops), why="agreed", state=x)
     words = state(merged) if merged else None
     if words and words["cut"] != before["cut"]:
-        return Decision(why="exclusion")  # the planner has no field for an area to leave out: only the code reads it, by its strict rules
+        return Decision(why="exclusion", clear=only_leaves_out(message) and {**words, "cut": before["cut"]} == before)  # the planner has no field for an area to leave out: only the code reads it, by its strict rules
     if len(ops) != len(reported):
         return Decision(ask=ASK, why="operation without evidence")
-    active, added = [u for u in ops if u.op != "KEEP"], {}
+    active, added = [u for u in ops if u.op != "KEEP" or u.slot in ("cut", "other")], {}
     if active:
         x, added = by_operations(before, ops, fields)
         if x is None or x == before:

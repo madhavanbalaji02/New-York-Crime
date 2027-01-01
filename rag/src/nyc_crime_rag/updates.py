@@ -29,11 +29,15 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 
-Slot = Literal["sex", "age", "crime", "place", "period", "rows", "comparison"]
+# "cut": an area to leave out. "other": a condition no part holds. Neither can be carried out here, only noticed.
+Slot = Literal["sex", "age", "crime", "place", "period", "rows", "comparison", "cut", "other"]
+# Names the form itself uses for the same part (see constraints._NAMES).
+_SLOT_NAMES = {"age_group": "age", "crime_type": "crime", "crime_types": "crime", "places": "place", "time_start": "period", "time_end": "period",
+          "dimensions": "rows", "grouping": "rows", "time_grain": "rows", "excluded_place": "cut", "cut_places": "cut"}
 Op = Literal["KEEP", "REPLACE", "REMOVE", "ADD", "CLARIFY"]
 FIELD = {"sex": "sex", "age": "age_group", "crime": "crime_types", "place": "places", "rows": "dimensions", "comparison": "comparison"}
 
@@ -41,10 +45,23 @@ FIELD = {"sex": "sex", "age": "age_group", "crime": "crime_types", "place": "pla
 class ConstraintUpdate(BaseModel):
     """One operation the planner reports for a follow-up."""
 
-    op: Op
-    slot: Slot
+    op: str  # one of Op, slot one of Slot: free text on the wire, so that one unknown label does not lose the whole reply
+    slot: str
     value: str | None = None  # REPLACE and ADD: the new value
     evidence: str  # the words of the message it rests on, copied exactly
+
+    @field_validator("op")
+    @classmethod
+    def _op(cls, v: str) -> str:
+        if (v := v.strip().upper()) not in get_args(Op):
+            raise ValueError("unknown operation")  # no vote: `parse` leaves it out
+        return v
+
+    @field_validator("slot")
+    @classmethod
+    def _slot(cls, v: str) -> str:
+        v = v.strip().lower()
+        return v if v in get_args(Slot) else _SLOT_NAMES.get(v, "other")
 
 
 def parse(raw: object) -> list[ConstraintUpdate]:
