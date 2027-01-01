@@ -114,3 +114,11 @@ def test_a_replaced_place_is_not_asked_for():
              "description": {"area_keys": [["borough", "Bronx"]]}, "places": [{"mentioned": "the Bronx", "primary": {"kind": "borough", "name": "Bronx"}}]}
     assert any("Brooklyn" in g for g in scope.check_turn(state))
     assert not any("Brooklyn" in g for g in scope.check_turn({**state, "let_go": ["Brooklyn"]}))
+
+
+def test_women_with_children_are_not_girls():
+    assert updates.describes(ARRESTS, "Now women with children") and not updates.describes(ARRESTS, "Women aged 18 to 24 in Queens")
+
+
+def test_the_same_rows_are_kept():
+    assert updates.read(MONTHLY, "Make it 2022, same months", []).changes["time_start"] == "2022-01-01"

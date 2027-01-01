@@ -179,6 +179,8 @@ def describes(state: dict, message: str) -> bool:
     m = _DESCRIBED.search(message)
     if not m or not (items := _items(message, state)) or not any(i.slot == "sex" and i.b <= m.start() for i in items):
         return False
+    if any(i.a >= m.start() and i.slot in ("sex", "age") and not re.search(r"\d", message[i.a:i.b]) for i in items):
+        return True  # "women with children": other people, not an age
     return any(w[0].lower() not in _GLUE | _records(state) and not any(i.a <= w.start() < i.b for i in items)
                for w in _WORD.finditer(message, m.start(1)) if w[0][0].isalpha())
 
@@ -387,6 +389,8 @@ def _wider(new: object, now: object, left: list[Item]) -> bool:
 def _same(slot: str, value: object, now: object) -> bool:
     if slot == "place":
         return bool(now) and str(value).lower().removeprefix("the ") in {str(p).lower().removeprefix("the ") for p in now}
+    if slot == "rows":
+        return value in (now or ())  # type: ignore[operator]
     return value == now
 
 

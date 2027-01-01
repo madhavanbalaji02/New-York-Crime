@@ -501,8 +501,9 @@ async def plan_node(state: State) -> dict:
     follow_up = follow_up or bool(previous and (shown or which))
     if change:
         return _updated(ctx, previous, had, change, message)
-    told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and (state_updates.instructs(message) or state_updates.describes(previous, message) or state_updates.edits(previous, message))
-                and not people.only_demographics(message) and not semantic._COMPLETED.search(message))  # those two have readers of their own
+    told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and (
+        state_updates.describes(previous, message)
+        or (state_updates.instructs(message) or state_updates.edits(previous, message)) and not people.only_demographics(message)) and not semantic._COMPLETED.search(message))  # those two have readers of their own
     keep = limits.still_open(waiting.get("limits") or [], message) if follow_up else []
     if follow_up:
         # The merged plan is checked below: a question about the planner's own reading of a
