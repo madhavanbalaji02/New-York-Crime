@@ -226,7 +226,7 @@ def read(state: dict, message: str, reported: list[ConstraintUpdate]) -> Read | 
     compared = state.get("comparison") or "none"
     if state.get("intent") != "data" or state.get("metric") not in ("count", "trend", *(("percent_change",) if compared != "none" else ())) \
             or compared not in ("none", "previous_year", "between_periods") or state.get("requires_graph_relationships") or state.get("cut_places") \
-            or state.get("dataset") not in ("complaints", "arrests", "demographics"):
+            or state.get("dataset") not in ("complaints", "arrests", "demographics") or describes(state, message):
         return None
     got, before, joined, clauses, votes = Read(), "", "", _clauses(message), supported(reported, message)
     for n, (clause, then) in enumerate(clauses):

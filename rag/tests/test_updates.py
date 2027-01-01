@@ -117,6 +117,7 @@ def test_a_replaced_place_is_not_asked_for():
 
 
 def test_women_with_children_are_not_girls():
+    assert updates.read({**ARRESTS, "sex": "Male"}, "Now women with children", []) is None
     assert updates.describes(ARRESTS, "Now women with children") and not updates.describes(ARRESTS, "Women aged 18 to 24 in Queens")
 
 
