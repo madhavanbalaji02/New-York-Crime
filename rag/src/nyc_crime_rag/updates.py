@@ -27,6 +27,11 @@ from typing import Literal
 from pydantic import BaseModel
 
 Slot = Literal["sex", "age", "crime", "place", "period", "rows"]
+# "Ditch the sex filter": code sees an edit of a named part, but not whether the word keeps or removes it.
+# True takes the planner's word for the direction, False asks. Off: with a planner that is wrong about it,
+# a limit would be dropped or kept against the words.
+TRUST_DIRECTION = False
+
 FIELD = {"sex": "sex", "age": "age_group", "crime": "crime_types", "place": "places", "rows": "dimensions"}
 
 
@@ -74,7 +79,7 @@ _EVERY = _w("all any both every either")
 _INSTRUCT = (_KEEP | _REMOVE | _REPLACE | _w("add include split break leave take")) - _w("same still without")
 _LET_GO = _REMOVE - _w("without skip omit stop ignore")  # "citywide without Brooklyn" leaves it out; "forget Brooklyn" does not
 _LIMIT = _w("filter limit condition restriction part group")  # the part as a filter: only beside its name or value
-_NAMES = {"sex": r"sex(?:es)?|genders?", "age": r"ages?|age\s+groups?", "crime": r"crime\s+types?|offen[sc]es?", "place": r"boroughs?|precincts?|neighbou?rhoods?|districts?|areas?|places?",
+_NAMES = {"sex": r"sex(?:es)?|genders?", "age": r"ages?|age\s+groups?", "crime": r"crimes?(?:\s+types?)?|offen[sc]es?", "place": r"boroughs?|precincts?|neighbou?rhoods?|districts?|areas?|places?",
           "period": r"years?|dates?|period", "rows": r"breakdown|split(?:ting)?|rows|totals?"}
 _ROW = {"month": r"months?|monthly", "year": r"years?|yearly", "borough": r"boroughs?", "precinct": r"precincts?", "neighborhood": r"neighbou?rhoods?", "crime_type": r"crime\s+types?", "sex": r"sex|gender", "age_group": r"ages?|age\s+groups?"}
 _CITY = re.compile(r"\b(?:the\s+)?(?:whole|entire)\s+city\b|\bcity[\s-]?wide\b", re.IGNORECASE)
@@ -125,6 +130,25 @@ def _items(text: str, state: dict) -> list[Item] | None:
         for m in re.finditer(rf"\b(?:{rx})\b", text, re.IGNORECASE):
             add(*m.span(), slot, everything=m[0].lower().startswith("total"))
     return sorted(out, key=lambda i: i.a)
+
+
+def _records(state: dict) -> frozenset[str]:
+    """Nouns for the very records the question before counted: they say nothing new."""
+    if state.get("dataset") == "arrests":
+        return _w("arrest arrests arrested people")
+    return _w("victim victims people") if state.get("role") == "victim" else frozenset()
+
+
+_DESCRIBED = re.compile(r"\b(?:with|who|whose|that)\b(.*)$", re.IGNORECASE)
+
+
+def describes(state: dict, message: str) -> bool:
+    """"everyone with a record": a clause about the people, with a word that is no part of the question."""
+    m = _DESCRIBED.search(message)
+    if not m or not (items := _items(message, state)) or not any(i.slot == "sex" and i.b <= m.start() for i in items):
+        return False
+    return any(w[0].lower() not in _GLUE | _records(state) and not any(i.a <= w.start() < i.b for i in items)
+               for w in _WORD.finditer(message, m.start(1)) if w[0][0].isalpha())
 
 
 def _voted(word: str, slot: str, value: object, reported: Iterable[Update]) -> bool:
@@ -181,25 +205,34 @@ def _clause(state: dict, clause: str, inherited: str, reported: list[Update], go
     toks = [(m.start(), m.end(), m[0].lower().replace("’", "'")) for m in _WORD.finditer(clause)]
     two = _REMOVE_TWO.search(clause)
     act, opened, every, set_, add, part = "", None, False, False, False, False
+    records = _records(state)
+    swaps = any(x.slot == y.slot and x.value is not None and y.value is not None and clause[x.b:y.a].strip().lower() in
+                ("for", "for the", "with", "to", "into", "to the") for x, y in zip(items, items[1:]))
     for k, (a, b, w) in enumerate(toks):
         if any(i.a <= a < i.b for i in items):
             continue
         beside = any(x < len(toks) and x >= 0 and any(i.a <= toks[x][0] < i.b for i in items) for x in (k - 1, k + 1))
-        now = "keep" if w in _KEEP else "remove" if w in _REMOVE or two and two.start() <= a < two.end() and w in ("leave", "take", "out", "off", "away") else ""
+        now = "keep" if w in _KEEP else "remove" if w in _REMOVE or two and two.start() <= a < two.end() and w in ("leave", "take", "out", "off", "away") \
+            or w == "no" and k + 1 < len(toks) and any(i.a <= toks[k + 1][0] < i.b and i.value is None for i in items) else ""
         if now:
             if act and act != now:
                 return None
             act = now
-        elif w in _GLUE or w in _REPLACE or w in _ADD or w in _ROWS and any(i.slot == "rows" and i.value is not None for i in items) or w in _LIMIT and (beside or k and toks[k - 1][2] in _GLUE and k + 1 == len(toks) and items) \
+        elif w in _GLUE or w in records or w in _REPLACE or w in _ADD or w in _ROWS and any(i.slot == "rows" and i.value is not None for i in items) or w in _LIMIT and (beside or k and toks[k - 1][2] in _GLUE and k + 1 == len(toks) and items) \
                 or w in ("everything", "else") or (w in "-'\"" and len(w) == 1):
             every = every or w in _EVERY
             set_, add, part = set_ or w in _REPLACE or w in _ADD, add or w in _ADD, part or w == "part"
-        elif opened is None and k == 0 and len(toks) > 1 and toks[1][2] in _GLUE and (toks[1][2] in _w("it that this them") or not re.search(r"(?:ed|en|ing|ly|ous|less|ful|al|ic|er|ish)$", w)):
+        elif opened is None and k == 0 and len(toks) > 1 and (toks[1][2] in _GLUE or swaps) and (swaps or toks[1][2] in _w("it that this them") or not re.search(r"(?:ed|en|ing|ly|ous|less|ful|al|ic|er|ish)$", w)):
             opened = w  # an open word where only an instruction stands
         else:
             return None
     if part and act not in ("keep", "remove"):
         return None  # "only the Manhattan part" narrows what stands: not this reader's to widen
+    if opened and not act and items and all(i.value is None for i in items) and not every and not any(i.everything for i in items):
+        said = {u.action for u in reported if u.slot in {i.slot for i in items} and re.search(rf"\b{re.escape(opened)}\b", u.text, re.IGNORECASE)}
+        if not TRUST_DIRECTION or len(said) != 1 or said == {"replace"}:
+            return None
+        act, opened = said.pop(), None
     act = act or ("" if set_ or opened else inherited)
     if not items:  # "keep everything"; "please"
         return act if act in ("keep", "") and opened is None and not set_ else None
