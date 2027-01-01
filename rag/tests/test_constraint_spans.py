@@ -184,3 +184,28 @@ def test_calling_a_word_harmless_is_not_enough():
     assert left(aside, [])  # the sentence alone is one vote
     inside = "How many zoology robberies were there in Brooklyn?"
     assert left(inside, [{"text": "zoology", "kind": "aside"}])  # the planner alone is one vote
+
+
+def _read(q):
+    return accounting.account(q, names=["Brooklyn"], has_types=True)
+
+
+@pytest.mark.parametrize(("question", "word"), [
+    ("How many robberies were there in Brooklyn? Many of them wore masks outside.", "masks"),
+    ("I only care about bodegas. How many robberies were there in Brooklyn?", "bodegas"),
+])
+def test_a_sentence_that_goes_on_about_the_crimes_is_not_an_aside(question, word):
+    toks = _read(question).toks
+    assert word not in {toks[i].text for i in constraints.asides(toks)}
+
+
+def test_a_measure_other_than_a_count_is_not_answered_with_one():
+    got = _read("How long were robberies in Brooklyn?")
+    assert "How long" in [o.phrase for o in constraints.check("How long were robberies in Brooklyn?", [], got.toks, got.strict.__contains__)]
+
+
+def test_a_thing_left_out_must_be_left_out_by_the_plan():
+    q = "How many robberies in Brooklyn did not involve a weapon?"
+    got = _read(q)
+    plan = {"crime_types": ["Robbery"], "dataset": "complaints"}
+    assert constraints.unapplied(plan, q, got.toks, got.strict.__contains__, False)

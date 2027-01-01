@@ -32,7 +32,7 @@ import groq
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage
 from langchain_groq import ChatGroq
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from nyc_crime_rag.config import settings
 
@@ -96,6 +96,46 @@ def is_schema_failure(exc: BaseException) -> bool:
     return isinstance(exc, OutputParserException | ValidationError)
 
 
+_POINTER = re.compile(r"'((?:/[^']{0,200})?)' does not validate with (\S{1,300}?):")
+_MISSING = re.compile(r"missing propert(?:y|ies): ((?:'[^']{1,64}'(?:, )?)+)")
+_RULES = frozenset(["enum", "type", "required", "additionalProperties", "anyOf", "const", "minimum", "maximum", "format", "items"])
+
+
+def schema_fault(exc: BaseException, schema: type[BaseModel] | None) -> str:
+    """Which field of the requested form a rejected reply broke, and which kind of rule: "constraints[].kind:enum".
+
+    For the log. Only names that are fields of our own form and only known rule names are ever returned: not the
+    rejected value, not the reply, not the provider's sentence, and not a name the model made up."""
+    if schema is None:
+        return "unknown"
+    fields = _field_names(schema.model_json_schema())
+    if isinstance(exc, ValidationError):
+        first = exc.errors(include_input=False, include_url=False, include_context=False)[0]
+        path, rule = [str(x) for x in first["loc"]], {"missing": "required", "literal_error": "enum"}.get(first["type"], "type")
+        return _named(path, rule, fields)
+    body = getattr(exc, "body", None)
+    inner = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else body
+    message = inner.get("message") if isinstance(inner, dict) else None
+    if not isinstance(message, str) or not (m := _POINTER.search(message)):
+        return "unknown"
+    rule = m[2].rsplit("/", 1)[-1]
+    path = [x for x in m[1].split("/") if x]
+    if rule == "required" and (gone := _MISSING.search(message)):
+        path.append(re.findall(r"'([^']+)'", gone[1])[0])
+    return _named(path, rule, fields)
+
+
+def _field_names(schema: dict) -> frozenset[str]:
+    return frozenset(k for s in (schema, *schema.get("$defs", {}).values()) for k in s.get("properties", {}))
+
+
+def _named(path: list[str], rule: str, fields: frozenset[str]) -> str:
+    out = ""
+    for x in path:
+        out += "[]" if x.isdigit() else ("." if out else "") + (x if x in fields else "?")
+    return f"{out or 'form'}:{rule if rule in _RULES else 'other'}"
+
+
 def _call_site() -> str:
     """file:function of the first frame of our own code outside this module (no values)."""
     frame = sys._getframe(1)
@@ -147,7 +187,7 @@ def _retry_after(exc: groq.RateLimitError) -> float | None:
         return None
 
 
-async def _with_models(call: Callable[[str], Awaitable[Any]]) -> Any:
+async def _with_models(call: Callable[[str], Awaitable[Any]], schema: type[BaseModel] | None = None) -> Any:
     """Run call(model_name) on the first model that is not rate limited; a reply that does
     not fit the schema moves to the next model once."""
     max_wait = settings().rate_limit_max_wait_s
@@ -184,8 +224,8 @@ async def _with_models(call: Callable[[str], Awaitable[Any]]) -> Any:
                 schema_failed.append(name)
                 schema_code = provider_code(exc)
                 log.warning("model call failed: category=structured_output class=%s code=%s "
-                            "model=%s at=%s", type(exc).__name__, schema_code, name,
-                            _call_site())
+                            "model=%s at=%s field=%s", type(exc).__name__, schema_code, name,
+                            _call_site(), schema_fault(exc, schema))
                 break  # not a capacity problem: the model stays available
     if schema_failed:
         # Raised without the provider's exception attached: its message carries the reply.
@@ -197,7 +237,8 @@ async def _with_models(call: Callable[[str], Awaitable[Any]]) -> Any:
 
 
 async def invoke(model: Model, messages: list[BaseMessage], config=None):
-    return await _with_models(lambda name: model.build(name).ainvoke(messages, config=config))
+    form = model.structured[0] if getattr(model, "structured", None) else None
+    return await _with_models(lambda name: model.build(name).ainvoke(messages, config=config), form)
 
 
 async def stream_text(model: Model, messages: list[BaseMessage], config=None

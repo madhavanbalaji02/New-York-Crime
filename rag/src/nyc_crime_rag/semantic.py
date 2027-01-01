@@ -26,7 +26,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from nyc_crime_rag import dates, prompts
+from nyc_crime_rag import counted, dates, prompts
 
 Dataset = Literal["complaints", "arrests", "demographics", "shootings", "subway", "compstat",
                   "forecast", "glossary"]
@@ -260,8 +260,8 @@ def normalize(plan: dict, message: str) -> dict:
     else:
         p["dataset"] = _records(p, message)
         p["about_arrests"], p["about_people"] = p["dataset"] == "arrests", p["dataset"] == "demographics"
-        if p["dataset"] == "arrests" and not _WHOSE.search(message):
-            p["role"] = None  # the planner's leftover: arrest records hold the people arrested
+        if p["dataset"] == "arrests" and (not _WHOSE.search(message) or counted.records_named(message) == "arrests"):
+            p["role"] = None  # the planner's leftover, or "suspects arrested": arrest records hold the people arrested
     if _ARREST_RATE.search(text):
         p["dataset"], p["metric"] = "arrests", "arrests_per_100_complaints"
     if _RATE.search(text) and p.get("metric") not in ("arrests_per_100_complaints",
@@ -417,6 +417,36 @@ def _holds_one(dim: str, plan: dict, keys: list, start, end) -> bool:
     if dim == "crime_category":
         return len(types) == 1 and types[0] in CATEGORIES
     return dim in ("law_category", "sex", "age_group") and bool(plan.get(dim))
+
+
+_COUNT_OF = re.compile(r"\b(?:how\s+many|(?:total\s+)?number\s+of|cu[aá]nt[oa]s)\b", re.IGNORECASE)
+_ROWS_MEANT = re.compile(r"\b(?:by|per|each|every|all|both|break\w*|broken|split|group\w*|separate\w*|respectively|compare[ds]?|comparison|versus|vs|than|or|between|most|least|fewest|"
+                         r"highest|lowest|top|bottom|rank\w*|where|when|which|what|trend\w*|chart|graph|plot|table|list|map|kinds?|types?|categor\w+|cada|qu[eé]|entre|m[aá]s|menos|d[oó]nde|tabla|gr[aá]fic[oa])\b", re.IGNORECASE)
+
+
+def _one_figure(dim: str, plan: dict, message: str) -> bool:
+    """"How many women were arrested": one total. Rows by crime type or sex that no word asks for are the
+    planner's own, and turn the answer into the list. Any word that can mean rows keeps them."""
+    return dim in ("crime_type", "crime_category", "law_category", "sex", "age_group", "race", "borough", "precinct", "neighborhood", "council_district") \
+        and plan.get("metric") in ("count", None) and not plan.get("top_n") and len(plan.get("crime_types") or []) < 2 and len(plan.get("places") or []) < 2 \
+        and bool(_COUNT_OF.search(message)) and not _ROWS_MEANT.search(message) and len(_sexes(message)) < 2
+
+
+def drop_unasked(plan: dict, message: str, had: tuple[str, ...] = ()) -> dict:
+    """The plan of a plain "how many" question without the rows nobody asked for. The limits stay, so
+    the total is the same. `had`: breakdowns the conversation already showed."""
+    dims = list(plan.get("dimensions") or [])
+    if plan.get("intent") != "data" or plan.get("requires_graph_relationships") or plan.get("average_per") or compares_periods(plan) or plan.get("dataset") == "compstat":
+        return plan
+    asked = [d for d in dims if asks_by(d, message)]  # "arrests by sex": rows by sex, and not by crime type as well
+    spare = {d for d in dims if asked and d not in asked and d in _ROWS_BY and d not in PERIOD_DIMENSIONS and plan.get("metric") in ("count", None) and not plan.get("top_n")
+             and not re.search(rf"\b(?:{_ROWS_BY[d]})\b", message, re.IGNORECASE)}
+    left = [d for d in dims if d in had or d not in spare and not _one_figure(d, plan, message)]
+    return plan if left == dims else {**plan, "dimensions": left, **({} if left else {"sort": None})}
+
+
+def _sexes(message: str) -> set[bool]:
+    return {bool(_WOMEN.search(m[0])) for m in _SEX.finditer(message)}
 
 
 def drop_single_values(plan: dict, places: list[dict], message: str, start, end, had: tuple[str, ...] = ()) -> dict:
@@ -673,7 +703,7 @@ def is_follow_up(message: str, plan: dict, previous: dict | None) -> bool:
         return False
     if plan.get("refers_to_previous_result"):
         return True
-    return bool(_FOLLOW_UP.search(message)) and len(message.split()) <= 12
+    return bool(_FOLLOW_UP.search(message) or counted.only_demographics(message)) and len(message.split()) <= 12
 
 
 def _year_range(years: list[int]) -> tuple[str, str]:
@@ -749,11 +779,13 @@ def _follow_up_people(merged: dict, plan: dict, message: str, changed: list[str]
 
     if _ARREST_RATE.search(message):
         dataset("arrests", metric="arrests_per_100_complaints")
-    elif re.search(r"\barrest|\barrestos?\b|\bdeten", message, re.IGNORECASE):
+    elif re.search(r"\barrest|\barrestos?\b|\bdeten", message, re.IGNORECASE) and not counted.links(merged, message):
         dataset("arrests")
     elif _SHOOTING.search(message):
         dataset("shootings", crime_types=[],
                 shooting_measure="victims" if _PEOPLE_SHOT.search(message) else "incidents")
+    elif counted.unclear(merged, message) or counted.links(merged, message):
+        pass  # asked about (counted.question): the records stay as they are until then
     elif re.search(r"\b(?:victims?|suspects?)\b", message, re.IGNORECASE) and merged.get("dataset") != "shootings":
         dataset("demographics", role="suspect" if re.search(r"\bsuspects?\b", message, re.IGNORECASE) else "victim")
     elif re.search(r"\b(?:complaints|reports)\b", message, re.IGNORECASE) and merged.get("dataset") in (
@@ -762,9 +794,7 @@ def _follow_up_people(merged: dict, plan: dict, message: str, changed: list[str]
     if _AGE.search(message) and plan.get("age_group"):
         merged["age_group"] = plan["age_group"]
         changed.append("age_group")
-    if _SEX.search(message):
-        merged["sex"] = "Female" if _WOMEN.search(message) else "Male"
-        changed.append("sex")
+    changed += counted.change(merged, message)
     m = _COMPLETED.search(message)
     if m and re.search(r"\b(?:include|also|too|as\s+well|add|both|plus|with)\b", message, re.IGNORECASE):
         merged["completed"] = None  # "now include the completed ones too": all of them

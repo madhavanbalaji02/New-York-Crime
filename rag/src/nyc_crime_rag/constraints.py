@@ -20,20 +20,37 @@ same as without it."""
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 Kind = Literal["dataset", "measure", "crime_type", "place", "excluded_place", "period", "person", "severity", "grouping", "comparison",
                "exclusion", "denominator", "ranking", "output", "unsupported", "ambiguous", "aside"]
 
 
+# Names the form itself uses for a field or a part, and the kind each one is. Not a list of wordings: a reply that
+# says "age" for a condition about people says what "person" says.
+_NAMES = {"age": "person", "age_group": "person", "sex": "person", "race": "person", "role": "person",
+          "crime": "crime_type", "crime_types": "crime_type", "places": "place", "cut": "excluded_place", "cut_places": "excluded_place",
+          "time_start": "period", "time_end": "period", "rows": "grouping", "dimensions": "grouping", "time_grain": "grouping",
+          "metric": "measure", "law_category": "severity", "completed": "severity", "top_n": "ranking", "sort": "ranking"}
+
+
 class Constraint(BaseModel):
     text: str  # words copied from the question
-    kind: Kind
+    # Free text on the wire: a label outside the list used to lose the whole reply, for the visitor too.
+    kind: str
+
+    @field_validator("kind")
+    @classmethod
+    def _known(cls, v: str) -> str:
+        """One of `Kind`. A label nobody knows is a condition nobody placed: asked about, never skipped."""
+        v = v.strip().lower()
+        return v if v in get_args(Kind) else _NAMES.get(v, "ambiguous")
 
 
 def _w(text: str) -> frozenset[str]:
@@ -105,6 +122,11 @@ _HELD = (
     (lambda p: bool(p.get("crime_types")) and set(p["crime_types"]) <= {"Murder", "Negligent Homicide"},
      re.compile(r"\b(?:killed|died|dead(?:ly|liest)?|deaths?|lost\s+(?:their|his|her)\s+li(?:fe|ves)|lives|muertos|murieron|asesinad[oa]s?)\b", re.IGNORECASE)),
     (lambda p: "age_group" in (p.get("dimensions") or []), re.compile(r"\b(?:how\s+old|ages?|old(?:er)?|young(?:er)?|edad(?:es)?)\b", re.IGNORECASE)),
+    (lambda p: p.get("sex") or "sex" in (p.get("dimensions") or []), re.compile(r"\b(?:sexos?|g[eé]neros?)\b", re.IGNORECASE)),
+    *((lambda p, t=t: t in (p.get("crime_types") or []), re.compile(rf"\b(?:{rx})\b", re.IGNORECASE)) for t, rx in {
+        "Robbery": r"robos?|atracos?", "Burglary": r"robos?\s+(?:en|a|de)\s+(?:casas?|viviendas?|domicilios?)|allanamientos?", "Murder": r"asesinatos?|homicidios?",
+        "Rape": r"violaci(?:[oó]n|ones)", "Felony Assault": r"agresi(?:[oó]n|ones)(?:\s+graves?)?", "Grand Larceny": r"hurtos?\s+mayor(?:es)?",
+        "Petit Larceny": r"hurtos?(?:\s+menor(?:es)?)?"}.items()),  # the recorded names, in Spanish
     (lambda p: p.get("dataset") == "arrests", re.compile(r"\b(?:police|cops|officers|(?:taken|took)\s+(?:\w+\s+)?into\s+custody|made)\b", re.IGNORECASE)),
     (lambda p: p.get("area_mode") == "within", re.compile(r"\b(?:overlaps?|straddles?|covers?|spans?|side|part)\b", re.IGNORECASE)),
     (lambda p: bool(p.get("cut_places")), re.compile(r"\b(?:skip(?:ping|s)?|ignor(?:e|es|ing)|omit(?:s|ting)?|dropp?(?:ing)?)\b", re.IGNORECASE)),
@@ -154,6 +176,8 @@ def check(message: str, claims: list[dict], toks: list, material: Callable[[int]
         if m[1].lower() not in _HOW_COUNTED and not any(a <= m.start() < b for a, b in held):
             out.append(Open(m[0], "unsupported"))
     out += [Open(m[0], "unsupported") for m in _WHY.finditer(message)]
+    out += [Open(t.text, "unplaced") for t, after in itertools.pairwise(toks)  # "new burglaries": not "New York"
+            if t.text.lower() in ("new", "nuevos", "nuevas") and after.tag in ("noun", "known") and not re.match(r"york|year", after.text, re.IGNORECASE)]
 
     apart = asides(toks)
     left: list[tuple[int, str]] = []

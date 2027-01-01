@@ -21,11 +21,13 @@ from typing import Any, Literal, TypedDict
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from nyc_crime_rag import (
+    agree,
     answer_cache,
     contract,
+    counted,
     diagnostics,
     factual,
     forecast_answer,
@@ -43,6 +45,7 @@ from nyc_crime_rag import (
     standing,
 )
 from nyc_crime_rag import constraints as constraints_mod
+from nyc_crime_rag import updates as state_updates
 from nyc_crime_rag.charts import build_chart, chart_title
 from nyc_crime_rag.compiler import (
     Clarify,
@@ -97,7 +100,14 @@ class Plan(semantic.SemanticFields):
     wants_chart: Literal["auto", "yes", "no"] = "auto"
     refers_to_previous_result: bool = False
     constraints: list[Constraint] = Field(default_factory=list)  # which words ask for what (constraints.py)
+    updates: list[state_updates.ConstraintUpdate] = Field(default_factory=list)  # a follow-up's operations (updates.py)
     reason: str = ""
+
+    @field_validator("updates", mode="before")
+    @classmethod
+    def _well_formed(cls, raw: object) -> list:
+        """A malformed operation is no vote. It must not fail the turn, and it must not pass either."""
+        return state_updates.parse([u.model_dump() if isinstance(u, state_updates.ConstraintUpdate) else u for u in raw] if isinstance(raw, list) else raw)
 
 
 class Turn(TypedDict, total=False):
@@ -152,7 +162,9 @@ class State(TypedDict, total=False):
     open: dict
     # per run
     declined: list[dict]  # the limits this turn could not apply (limits.Declined)
+    agreed: dict | None  # a follow-up's validated state (agree.py), which the query must match
     alternative: dict | None  # the wider area offered beside a refusal, never used unasked
+    let_go: list[str]  # places the message names only to replace or remove them (updates.py)
     follow_up: list[str]  # fields a follow-up changed (empty: not a follow-up)
     reuse_places: bool
     semantics: dict  # ResultSemantics.as_dict() of the result
@@ -264,11 +276,11 @@ _RESET = {
     "places": [], "unresolved_places": [], "examples": [], "glossary": [], "profiles": [],
     "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
     "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
-    "contract_violation": False,
+    "contract_violation": False, "agreed": None,
     "visit": None, "pattern": None, "semantics": {}, "params": {}, "description": {},
     "validation": {}, "caveats": [], "preset_places": None,
     "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
-    "evaluation": [], "partial_note": None, "parts": {}, "declined": [], "alternative": None,
+    "evaluation": [], "partial_note": None, "parts": {}, "let_go": [], "declined": [], "alternative": None,
 }
 
 # Outcomes that commit the turn's proposed conversation state (forecast_slots, last). Every
@@ -487,6 +499,7 @@ async def plan_node(state: State) -> dict:
     # crime types, borough aliases, ranking direction, allowlists (see resolve.py).
     last = state.get("last") or {}
     previous, had = last.get("semantic"), list(last.get("places") or [])
+    change = state_updates.read(previous, message, plan.updates) if agree.MODE != "B" and previous and not waiting and planned.get("intent") == "data" and not counted.only_demographics(message) else None
     if waiting:  # the last question got no figure: its limits still stand
         previous, had = waiting.get("plan"), list(waiting.get("places") or [])
     raw = planned
@@ -499,6 +512,14 @@ async def plan_node(state: State) -> dict:
         waiting and planned.get("intent") == "data" == (previous or {}).get("intent") and not limits.names_subject(message))
     shown, which = (None, None) if waiting or planned.get("intent") != "data" else scope.shown_rows(last.get("shown"), message)
     follow_up = follow_up or bool(previous and (shown or which))
+    if agree.MODE == "C" and previous and not waiting and planned.get("intent") == "data" and agree.applies(previous, message):
+        # An operation on the question before, or that very question again for a message that asks no question of its own.
+        follow_up = follow_up or bool(plan.updates) or agree.state(plan.model_dump()) == agree.state(previous) and not limits.names_subject(message)
+    if change:
+        return _updated(ctx, previous, had, change, message)
+    told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and (
+        state_updates.describes(previous, message)
+        or (state_updates.instructs(message) or state_updates.edits(previous, message)) and not counted.only_demographics(message)) and not semantic._COMPLETED.search(message))  # those two have readers of their own
     keep = limits.still_open(waiting.get("limits") or [], message) if follow_up else []
     if follow_up:
         # The merged plan is checked below: a question about the planner's own reading of a
@@ -535,7 +556,7 @@ async def plan_node(state: State) -> dict:
                 changed.append("places")
             elif not ask:
                 planned, changed, ask = scope.follow_up(planned, previous, had, changed, message)
-            ask = ask or period_question
+            ask = ask or period_question or counted.question(previous or {}, message, scope.spanish(message))
             band, no_band = limits.age_group(message)
             if band or no_band:
                 planned["age_group"] = band
@@ -546,7 +567,14 @@ async def plan_node(state: State) -> dict:
         planned = semantic.normalize(planned, message)
         again = resolve.check_plan(planned, message, ctx, today, follow_up=True)
         planned = again.plan
+        if data and (counted.unclear(previous or {}, message) or counted.links(previous or {}, message)):
+            # until the user says which, the records stay as they were
+            planned |= {k: (previous or {}).get(k) for k in ("dataset", "about_arrests", "about_people", "role")}
         period_note = again.period_note or (period_note if "period" in changed else None)
+        distrusted = data and told and not ask
+        if distrusted:
+            ask = ("I understood only part of that change, so I haven't applied it. Please name the part to change and "
+                   "what it should be, for example the place, the year, the crime type, the sex or the age group.")
         clarification = clarification or ask or again.clarification
         reuse_places = "places" not in changed and bool(had)
         keep = [d for d in keep if not (d.kind == "period" and "period" in changed or d.kind == "place" and "places" in changed
@@ -554,6 +582,15 @@ async def plan_node(state: State) -> dict:
         if reuse_places and _spans_all(planned, changed, had, message):
             planned, reuse_places = {**planned, "places": []}, False
         log.info("follow-up: changed %s", changed or "nothing")
+        if agree.MODE != "A" and data and previous and not waiting and not shown and not which and agree.applies(previous, message) and not (
+                period_question or resolve.privacy_request(message) or safety.historical_pattern_request(message)
+                or counted.question(previous, message, scope.spanish(message))):
+            readable = not clarification or distrusted and not again.clarification and not raw.get("clarification")
+            settled = agree.decide(previous, message, plan.model_dump(), plan.updates, planned if readable else None)
+            log.info("follow-up: %s", settled.why)
+            if settled.read:
+                return {**_updated(ctx, previous, had, settled.read, message), "agreed": settled.state}
+            clarification = None if settled.clear else clarification or settled.ask
     new_slots: dict = {}
     preset = None
     if planned.get("intent") == "forecast":
@@ -604,8 +641,18 @@ async def plan_node(state: State) -> dict:
     return {**_RESET, "plan": planned, "context": ctx, "follow_up": changed,
             "reuse_places": reuse_places, "period_note": period_note,
             "turn_slots": new_slots, "preset_places": preset,
-            "declined": [dataclasses.asdict(d) for d in declined],
+            "declined": [{k: v for k, v in dataclasses.asdict(d).items() if k != "phrase"} for d in declined],
             "quant": req.as_dict() if planned.get("intent") == "forecast" else {}}
+
+
+def _updated(ctx: dict, previous: dict, had: list[dict], change: state_updates.Read, message: str) -> dict:
+    """The plan of the question before with the updates of this message. What it does not name is the same as before."""
+    plan = {**previous, **change.changes, "clarification": None, "scope_note": "", "refers_to_previous_result": True,
+            "language": semantic.language(message), "standalone_question": "The question before, with the changes asked for."}
+    log.info("follow-up: updates %s", change.changed)
+    turn_metrics().set(planner="model", follow_up=True, dataset_version=ctx.get("dataset_version"))
+    return {**_RESET, "plan": plan, "context": ctx, "follow_up": change.changed, "reuse_places": "places" not in change.changed and bool(had),
+            "period_note": change.note or None, "turn_slots": {}, "preset_places": None, "quant": {}, "let_go": change.let_go}
 
 
 def _without_limits(ctx: dict, waiting: dict, message: str) -> dict | None:
@@ -698,6 +745,12 @@ async def route_node(state: State) -> dict:
                  len(places))
         intent = "data"
         plan = semantic.normalize({**plan, "intent": "data"}, state["message"])
+        if agree.MODE != "A" and not plan.get("clarification"):
+            # plan_node checked nothing of a message it took for off topic: its limits are checked here, and a
+            # fragment that does not say what to count ("show me each month it rained") is no question of its own.
+            found = limits.unsupported(plan, scope.asked(state["message"]), None)
+            if found or not limits.names_subject(state["message"]):
+                plan = {**plan, "clarification": limits.reply(found, state["message"]) if found else agree.ASK}
     alternative = None
     spots = [p for p in places if p.get("point")]
     pattern = safety.historical_pattern_request(state.get("message", ""))
@@ -720,6 +773,7 @@ async def route_node(state: State) -> dict:
     if intent == "data" and not plan.get("clarification") and not unresolved:
         had = ((state.get("last") or {}).get("semantic") or {}).get("dimensions") or [] if state.get("follow_up") else []
         plan = semantic.drop_single_values(plan, places, state.get("message", ""), *plan_period(plan, ctx), had=tuple(had))
+        plan = semantic.drop_unasked(plan, state.get("message", ""), had=tuple(had))
     updates: dict = {}
     if intent == "forecast":
         plan, updates = _forecast_gate(state, plan, places, unresolved)
@@ -957,6 +1011,8 @@ async def compiled_analyst(state: State) -> dict:
         return {"language": "sql", "query": postgres.render(compiled.sql, compiled.params),
                 "attempts": 1, "error": "the query failed", "outcome": "query_error"}
     problems = contract.violations(plan, columns, compiled.semantics, compiled.description)
+    if state.get("agreed") and agree.MODE == "C":
+        problems = [*problems, *agree.query_problems(state["agreed"], plan, places, compiled.sql, compiled.params)]
     if problems:
         # The rows answer a different question than the plan asked: never write an answer
         # from them (plan fields and column names only in the log, never the question).

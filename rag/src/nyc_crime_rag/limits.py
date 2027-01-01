@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from nyc_crime_rag import accounting, constraints, dates, meaning, scope, semantic
+from nyc_crime_rag import accounting, constraints, counted, dates, meaning, scope, semantic
 from nyc_crime_rag.compiler import Unsupported
 from nyc_crime_rag.resolve import dates_in
 from nyc_crime_rag.resolve import today_nyc as resolve_today
@@ -194,6 +194,7 @@ class Declined:
     offer: str
     ambiguous: bool = False
     yes: bool = True  # the figure without it can be given
+    phrase: str = ""  # the visitor's own words, for code to look at: never shown and never stored
 
 
 # What a phrase is pointed out by: words of ours that stand next to it in the question.
@@ -497,6 +498,8 @@ def unsupported(plan: dict, message: str, claims: list[dict] | None = None) -> l
     if (mixed := records_mixed(plan, message)) and not any(d.kind == "arrest link" for d in out):
         out.append(Declined("arrest link", mixed, "I can give each count on its own."))
     known += meaning.explained(plan, message)
+    if plan.get("refers_to_previous_result") and plan.get("dataset") in ("arrests", "demographics"):
+        known += counted.spans(message)
     names = [*(plan.get("places") or []), *(plan.get("buildings") or []), *(plan.get("cut_places") or [])]
     got = accounting.account(message, known=known, names=[str(n) for n in names],
                              has_types=bool(types) or plan.get("dataset") in ("arrests", "shootings", "subway", "compstat"),
@@ -505,13 +508,13 @@ def unsupported(plan: dict, message: str, claims: list[dict] | None = None) -> l
     for phrase in got.ambiguous:
         if _DATE_WORDS.fullmatch(phrase):
             continue  # "excluding December": periods.py ends the period before it, or asks
-        out.append(Declined("words", f"I have no filter for {pointed(message, phrase)}", "I can give the figure without it.", ambiguous=True))
+        out.append(Declined("words", f"I have no filter for {pointed(message, phrase)}", "I can give the figure without it.", ambiguous=True, phrase=phrase))
     if claims is not None and not out:
         for o in constraints.check(message, claims, got.toks, got.strict.__contains__, plan, semantic.crime_types_in(message),
                                    bool(re.search(r"\barrest(?:s|ed|ees?)?\b", re.sub(r"\bnot\s+(?:just|only)\s+(?:the\s+)?arrests\b", " ", semantic.positive(message), flags=re.IGNORECASE), re.IGNORECASE))):
             if _DATE_WORDS.fullmatch(o.phrase):
                 continue
-            out.append(Declined("words", f"I have no filter for {pointed(message, o.phrase)}", "I can give the figure without it.", ambiguous=True))
+            out.append(Declined("words", f"I have no filter for {pointed(message, o.phrase)}", "I can give the figure without it.", ambiguous=True, phrase=o.phrase))
     return out
 
 
