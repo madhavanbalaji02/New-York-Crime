@@ -8,13 +8,20 @@ reads a message as such updates only when EVERY word has a place in that structu
   name      the part itself ("the age", "sex filter", "the borough")
   action    keep or remove: a closed class, because the two are opposites and a wrong guess is a wrong figure
   glue      articles, pronouns, prepositions and the like
-  operator  one open word that starts a clause and is joined to what follows ("flip that to men"). It can only
-            mean "replace", needs a value, and needs a second vote: the planner must have reported the same
-            update, quoting the word.
+  operator  an open word or two that starts a clause ("flip that to men", "scrap the sex filter")
 
-Anything else ("with knives", "armed men", "near schools") has no place, and the message is left to the rules
-that were there before, which ask. So this can only answer more questions, never explain a word away: a word
-that describes what is counted stands beside a value, where no operator can stand.
+The planner reports each change as an operation on one part, with the words it rests on (ConstraintUpdate).
+It proposes; this module decides. An operation counts only when its words stand in the message, no other
+operation contradicts it, and it agrees with what the code itself reads there. Only for an operator, a word the
+code does not know, is the planner's operation needed at all, and even then code limits what it may mean:
+
+  with a new value          REPLACE, and only the value the code read
+  with a part's name alone  REMOVE, and only when the message asks for nothing else. "Keep" would change
+                            nothing, so it is no reading of such a message; beside another change it is,
+                            and the message is asked about.
+
+Anything else ("with knives", "armed men", "near the precinct") has no place, whatever the planner calls it, and
+the message is asked about. A limit can therefore not disappear because the planner left it out.
 """
 
 from __future__ import annotations
@@ -24,24 +31,41 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-Slot = Literal["sex", "age", "crime", "place", "period", "rows"]
-# "Ditch the sex filter": code sees an edit of a named part, but not whether the word keeps or removes it.
-# True takes the planner's word for the direction, False asks. Off: with a planner that is wrong about it,
-# a limit would be dropped or kept against the words.
-TRUST_DIRECTION = False
-
-FIELD = {"sex": "sex", "age": "age_group", "crime": "crime_types", "place": "places", "rows": "dimensions"}
+Slot = Literal["sex", "age", "crime", "place", "period", "rows", "comparison"]
+Op = Literal["KEEP", "REPLACE", "REMOVE", "ADD", "CLARIFY"]
+FIELD = {"sex": "sex", "age": "age_group", "crime": "crime_types", "place": "places", "rows": "dimensions", "comparison": "comparison"}
 
 
-class Update(BaseModel):
-    """What the planner reports for a follow-up."""
+class ConstraintUpdate(BaseModel):
+    """One operation the planner reports for a follow-up."""
 
+    op: Op
     slot: Slot
-    action: Literal["replace", "keep", "remove"]
-    value: str | None = None
-    text: str  # words copied from the message
+    value: str | None = None  # REPLACE and ADD: the new value
+    evidence: str  # the words of the message it rests on, copied exactly
+
+
+def parse(raw: object) -> list[ConstraintUpdate]:
+    """The well-formed operations of a planner reply. A malformed one is no vote, never an error."""
+    out = []
+    for u in raw if isinstance(raw, list) else []:
+        try:
+            out.append(ConstraintUpdate.model_validate(u))
+        except ValidationError:
+            continue
+    return out
+
+
+def supported(reported: Iterable[ConstraintUpdate], message: str) -> list[ConstraintUpdate]:
+    """The operations that quote the message and that no other operation on the same part contradicts."""
+    said = " ".join(re.findall(r"[\w'+<$-]+", message.lower()))
+    good = [u for u in reported if (q := " ".join(re.findall(r"[\w'+<$-]+", u.evidence.lower()))) and f" {q} " in f" {said} "]
+    ops: dict[str, set[str]] = {}
+    for u in good:
+        ops.setdefault(u.slot, set()).add(u.op)
+    return [u for u in good if len(ops[u.slot]) == 1]
 
 
 @dataclass(frozen=True)
@@ -61,13 +85,14 @@ class Read:
     named: set[str] = field(default_factory=set)  # parts named without saying what becomes of them
     settled: set[str] = field(default_factory=set)
     let_go: list[str] = field(default_factory=list)  # places the message names only to replace or remove them
+    note: str = ""  # said with the answer when an unknown word was read as an instruction
 
 
 def _w(text: str) -> frozenset[str]:
     return frozenset(text.split())
 
 
-_GLUE = _w("by per a an the it that this these those them to into in on at for from of with is are be was were only just now then please instead back again so "
+_GLUE = _w("by per a an the it that this these those them to into in on at for from of with is are be was were only just now then please instead back again so up over "
            "can could you we i me us my let show give get want would like do how about what look one same both all any every each either and but")
 _KEEP = _w("keep same still retain preserve")
 _REMOVE = _w("remove drop clear undo forget delete ignore skip omit without stop")
@@ -78,7 +103,11 @@ _ROWS = _w("break split down")  # "break it down by month"
 _EVERY = _w("all any both every either")
 _INSTRUCT = (_KEEP | _REMOVE | _REPLACE | _w("add include split break leave take")) - _w("same still without")
 _LET_GO = _REMOVE - _w("without skip omit stop ignore")  # "citywide without Brooklyn" leaves it out; "forget Brooklyn" does not
-_LIMIT = _w("filter limit condition restriction part group")  # the part as a filter: only beside its name or value
+_LIMIT = _w("filter filters limit limits condition conditions restriction restrictions part parts group groups")  # the part as a filter: only beside its name or value
+_PREPOSITION = _w("near outside inside around behind beyond within below above after before during since until through across along among between against except besides beside "
+                  "under off like as than opposite towards toward where when while if because whose who which")
+_LIGHT = _w("get do have")  # "get rid of the sex filter"
+_COMPARED = r"comparisons?|(?:previous|prior)\s+(?:year|period)|year\s+before"
 _NAMES = {"sex": r"sex(?:es)?|genders?", "age": r"ages?|age\s+groups?", "crime": r"crimes?(?:\s+types?)?|offen[sc]es?", "place": r"boroughs?|precincts?|neighbou?rhoods?|districts?|areas?|places?",
           "period": r"years?|dates?|period", "rows": r"breakdown|split(?:ting)?|rows|totals?"}
 _ROW = {"month": r"months?|monthly", "year": r"years?|yearly", "borough": r"boroughs?", "precinct": r"precincts?", "neighborhood": r"neighbou?rhoods?", "crime_type": r"crime\s+types?", "sex": r"sex|gender", "age_group": r"ages?|age\s+groups?"}
@@ -100,6 +129,9 @@ def _items(text: str, state: dict) -> list[Item] | None:
         if not any(x.a < b and a < x.b for x in out):
             out.append(Item(a, b, *rest, **more))
 
+    if state.get("comparison") not in (None, "none"):
+        for m in re.finditer(rf"\b(?:{_COMPARED})\b", text, re.IGNORECASE):
+            add(*m.span(), "comparison")
     for m in _CITY.finditer(text):
         add(*m.span(), "place", everything=True)
     for m in _EVERYONE.finditer(text):
@@ -151,11 +183,11 @@ def describes(state: dict, message: str) -> bool:
                for w in _WORD.finditer(message, m.start(1)) if w[0][0].isalpha())
 
 
-def _voted(word: str, slot: str, value: object, reported: Iterable[Update]) -> bool:
-    """The planner reported the same replacement and quoted the operator with it."""
-    said = _words(value[0] if isinstance(value, tuple) else value)
-    return any(u.slot == slot and u.action == "replace" and re.search(rf"\b{re.escape(word)}\b", u.text, re.IGNORECASE)
-               and (theirs := _words(u.value or "")) and (said <= theirs or theirs <= said) for u in reported)
+def _voted(op: str, run: list[str], slot: str, votes: Iterable[ConstraintUpdate], value: object = None) -> bool:
+    """The planner reported this operation and its evidence holds the operator."""
+    said = _words(value[0] if isinstance(value, tuple) else value) if value is not None else set()
+    return any(u.slot == slot and u.op == op and set(run) <= _words(u.evidence)
+               and (value is None or (theirs := _words(u.value or "")) and (said <= theirs or theirs <= said)) for u in votes)
 
 
 def _words(value: object) -> set[str]:
@@ -170,22 +202,36 @@ def _current(state: dict, slot: str) -> object:
     return tuple(v) if isinstance(v, list) else v
 
 
-def read(state: dict, message: str, reported: list[Update]) -> Read | None:
-    """The message as updates of the state, or None when a word or a part has no place in them."""
-    if state.get("intent") != "data" or state.get("metric") not in ("count", "trend") or state.get("comparison") not in (None, "none") \
-            or state.get("requires_graph_relationships") or state.get("cut_places") or state.get("dataset") not in ("complaints", "arrests", "demographics"):
-        return None
-    got, before = Read(), ""
-    pieces, at = [], 0
-    for m in _SPLIT.finditer(message.strip().rstrip("?.! ")):
-        pieces.append((message.strip()[at:m.start()], m[0].strip().lower()))
+def _clauses(message: str) -> list[tuple[str, str]]:
+    """(clause, what joins the next one to it)"""
+    text, out, at = message.strip().rstrip("?.! "), [], 0
+    for m in _SPLIT.finditer(text):
+        out.append((text[at:m.start()], m[0].strip().lower()))
         at = m.end()
-    pieces.append((message.strip().rstrip("?.! ")[at:], ""))
-    joined = ""
-    for clause, then in pieces:
+    return [*out, (text[at:], "")]
+
+
+def _asks_nothing(state: dict, clause: str) -> bool:
+    """A clause that changes nothing by itself: "please", "keep the year", "and the borough"."""
+    items = _items(clause, state)
+    words = [w[0].lower() for w in _WORD.finditer(clause) if items is not None and not any(i.a <= w.start() < i.b for i in items)]
+    return items is not None and all(w in _GLUE | _KEEP | _LIMIT for w in words) and \
+        (any(w in _KEEP for w in words) or all(i.value is None and not i.everything for i in items))
+
+
+def read(state: dict, message: str, reported: list[ConstraintUpdate]) -> Read | None:
+    """The message as updates of the state, or None when a word or a part has no place in them."""
+    compared = state.get("comparison") or "none"
+    if state.get("intent") != "data" or state.get("metric") not in ("count", "trend", *(("percent_change",) if compared != "none" else ())) \
+            or compared not in ("none", "previous_year", "between_periods") or state.get("requires_graph_relationships") or state.get("cut_places") \
+            or state.get("dataset") not in ("complaints", "arrests", "demographics"):
+        return None
+    got, before, joined, clauses, votes = Read(), "", "", _clauses(message), supported(reported, message)
+    for n, (clause, then) in enumerate(clauses):
         if not clause:
             return None
-        if (act := _clause(state, clause, before if joined == "and" else "", reported, got)) is None:
+        alone = all(_asks_nothing(state, c) for k, (c, _) in enumerate(clauses) if k != n)
+        if (act := _clause(state, clause, before if joined == "and" else "", votes, got, alone)) is None:
             return None
         before, joined = act, then
     return got if got.changed and got.named <= got.settled else None
@@ -203,13 +249,32 @@ def instructs(message: str) -> bool:
     return False
 
 
-def _clause(state: dict, clause: str, inherited: str, reported: list[Update], got: Read) -> str | None:
+def edits(state: dict, message: str) -> bool:
+    """An instruction about a named part of the question before, in words nothing here knows ("get rid of the
+    monthly split"). Like `instructs`: read in full, or asked about, never answered as if it were not there."""
+    if message.strip().endswith("?"):
+        return False
+    for clause, _ in _clauses(message):
+        words = [(w.start(), w[0].lower()) for w in _WORD.finditer(clause)]
+        items = _items(clause, state)
+        if not items or not words or re.match(r"wh|how\b|is\b|are\b|was\b|were\b|did\b|does\b", words[0][1]):
+            continue
+        rows = state.get("dimensions") or []
+        first = next((i for i in items if i.slot != "comparison" and i.value is None and not i.everything or i.slot == "comparison" or i.slot == "rows" and i.value in rows), None)
+        if first and any(a < first.a and w.isalpha() and w not in _GLUE | _KEEP | _LIMIT | _REPLACE for a, w in words if not any(i.a <= a < i.b for i in items)):
+            return True
+    return False
+
+
+def _clause(state: dict, clause: str, inherited: str, votes: list[ConstraintUpdate], got: Read, alone: bool) -> str | None:
     items = _items(clause, state)
     if items is None:
         return None
     toks = [(m.start(), m.end(), m[0].lower().replace("’", "'")) for m in _WORD.finditer(clause)]
     two = _REMOVE_TWO.search(clause)
-    act, opened, every, set_, add, part = "", None, False, False, False, False
+    act, every, set_, add, part = "", False, False, False, False
+    run: list[tuple[int, str]] = []  # the operator: open words before anything that is named
+    same: set[int] = set()  # items kept by "same": "men of the same age"
     records = _records(state)
     swaps = any(x.slot == y.slot and x.value is not None and y.value is not None and clause[x.b:y.a].strip().lower() in
                 ("for", "for the", "with", "to", "into", "to the") for x, y in zip(items, items[1:]))
@@ -219,31 +284,51 @@ def _clause(state: dict, clause: str, inherited: str, reported: list[Update], go
         beside = any(x < len(toks) and x >= 0 and any(i.a <= toks[x][0] < i.b for i in items) for x in (k - 1, k + 1))
         now = "keep" if w in _KEEP else "remove" if w in _REMOVE or two and two.start() <= a < two.end() and w in ("leave", "take", "out", "off", "away") \
             or w == "no" and k + 1 < len(toks) and any(i.a <= toks[k + 1][0] < i.b and i.value is None for i in items) else ""
-        if now:
+        if w == "same" and (nxt := next((n for n, i in enumerate(items) if i.a >= b), None)) is not None:
+            same.add(nxt)
+        elif now:
             if act and act != now:
                 return None
             act = now
+        elif w in _LIMIT and not items and act == "keep":
+            continue  # "keep both filters"
         elif w in _GLUE or w in records or w in _REPLACE or w in _ADD or w in _ROWS and any(i.slot == "rows" and i.value is not None for i in items) or w in _LIMIT and (beside or k and toks[k - 1][2] in _GLUE and k + 1 == len(toks) and items) \
                 or w in ("everything", "else") or (w in "-'\"" and len(w) == 1):
             every = every or w in _EVERY
             set_, add, part = set_ or w in _REPLACE or w in _ADD, add or w in _ADD, part or w == "part"
-        elif opened is None and k == 0 and len(toks) > 1 and (toks[1][2] in _GLUE or swaps) and (swaps or toks[1][2] in _w("it that this them") or not re.search(r"(?:ed|en|ing|ly|ous|less|ful|al|ic|er|ish)$", w)):
-            opened = w  # an open word where only an instruction stands
+        elif len(run) < 2 and (not items or b <= items[0].a) and w not in _PREPOSITION and w.isalpha() and (not run or run[-1][0] == k - 1):
+            run.append((k, w))
         else:
             return None
     if part and act not in ("keep", "remove"):
         return None  # "only the Manhattan part" narrows what stands: not this reader's to widen
-    if opened and not act and items and all(i.value is None for i in items) and not every and not any(i.everything for i in items):
-        said = {u.action for u in reported if u.slot in {i.slot for i in items} and re.search(rf"\b{re.escape(opened)}\b", u.text, re.IGNORECASE)}
-        if not TRUST_DIRECTION or len(said) != 1 or said == {"replace"}:
+    opened = [w for _, w in run]
+    if opened:
+        after = toks[run[-1][0] + 1][2] if run[-1][0] + 1 < len(toks) else ""
+        rows = state.get("dimensions") or []
+        if not act and items and not every and all(i.value is None and not i.everything or i.slot == "rows" and i.value in rows for i in items):
+            # a part's name alone. "Students of that age" stands there too, so what follows must be an object.
+            limited = any(w in _LIMIT for *_, w in toks) or any(i.slot == "rows" and i.value is None for i in items)
+            an_object = after in _w("the that this these those") or limited and (after in _LIMIT or items[0].value is None and toks[run[-1][0] + 1][0] == items[0].a
+                                                                            or after in ("of", "with") and toks[0][2] in _LIGHT)
+            if not an_object or not alone or not all(_voted("REMOVE", opened, i.slot, votes) for i in items):
+                return None
+            act, opened = "remove", []
+            got.note = f'I read "{clause.strip()}" as removing that from the question before.'
+        elif len(run) > 1 or run[0][0] or not (after in _GLUE or swaps) or not (
+                swaps or after in _w("it that this them") or not re.search(r"(?:ed|en|ing|ly|ous|less|ful|al|ic|er|ish)$", opened[0])):
             return None
-        act, opened = said.pop(), None
     act = act or ("" if set_ or opened else inherited)
     if not items:  # "keep everything"; "please"
-        return act if act in ("keep", "") and opened is None and not set_ else None
+        return act if act in ("keep", "") and not opened and not set_ else None
     by: dict[str, list[Item]] = {}
-    for i in items:
-        by.setdefault(i.slot, []).append(i)
+    for n, i in enumerate(items):
+        if n not in same:
+            by.setdefault(i.slot, []).append(i)
+        elif i.value is not None and not _same(i.slot, i.value, _current(state, i.slot)) or _current(state, i.slot) in (None, (), []):
+            return None  # "the same age" with no age before
+    if same and not by:
+        return "keep" if not opened and not set_ and act in ("", "keep") else None
     if opened and (act or len([s for s, v in by.items() if any(i.value is not None for i in v)]) != 1):
         if not (any(i.everything for i in items) or every):
             return None
@@ -251,11 +336,14 @@ def _clause(state: dict, clause: str, inherited: str, reported: list[Update], go
         now = _current(state, slot)
         values = list(dict.fromkeys(i.value for i in named if i.value is not None))
         new = [v for v in values if not _same(slot, v, now)]
-        if slot == "rows":
-            if not _rows(state, values, any(i.everything for i in named), act, got):
+        if slot == "comparison" or slot == "period" and state.get("comparison") == "between_periods":
+            if opened or not _compared(state, values, act, got):
+                return None
+        elif slot == "rows":
+            if opened or not _rows(state, values, any(i.everything for i in named), act, add, got):
                 return None
         elif any(i.everything for i in named) or not values and (every or act == "remove"):
-            if opened and not any(u.slot == slot and u.action == "remove" and re.search(rf"\b{re.escape(opened)}\b", u.text, re.IGNORECASE) for u in reported) \
+            if opened and not _voted("REMOVE", opened, slot, votes) \
                     or act == "keep" or slot == "period":
                 return None
             _set(got, slot, None)
@@ -274,8 +362,12 @@ def _clause(state: dict, clause: str, inherited: str, reported: list[Update], go
         elif len(new) > 1:
             return None
         elif new:
-            if opened and not _voted(opened, slot, new[0], reported):
+            if opened and (not _voted("REPLACE", opened, slot, votes, new[0]) or slot in ("place", "crime") and now and not swaps and toks[1][2] == "in"):
                 return None
+            if now and add and slot in ("place", "crime"):  # beside what stands
+                _set(got, slot, (*now, *(new[0] if isinstance(new[0], tuple) else (new[0],))))  # type: ignore[misc]
+                got.settled.add(slot)
+                continue
             if now and (add or slot == "place" and not set_ and _wider(new[0], now, [i for i in named if i.value is not None and _same(slot, i.value, now)])):
                 return None
             _set(got, slot, new[0])
@@ -298,7 +390,21 @@ def _same(slot: str, value: object, now: object) -> bool:
     return value == now
 
 
-def _rows(state: dict, values: list, total: bool, act: str, got: Read) -> bool:
+def _compared(state: dict, values: list, act: str, got: Read) -> bool:
+    """Removing a comparison, or one of its two years."""
+    if act != "remove" and not values:
+        return act == "keep"
+    a, z = int(str(state["time_start"])[:4]), int(str(state["time_end"])[:4])
+    if state.get("comparison") == "between_periods":
+        if z != a + 1 or len(values) != 1 or values[0] not in (a, z):
+            return bool(got.period) and not values  # "no comparison, just 2023" needs the year: which one stays?
+        _set(got, "period", ({a, z} - {values[0]}).pop() if act == "remove" else values[0])
+    got.changes |= {"comparison": "none", "include_percent_change": False, "metric": "count", "ranking_period": None, "rank_by_percent": False}
+    got.changed.append("comparison")
+    return True
+
+
+def _rows(state: dict, values: list, total: bool, act: str, add: bool, got: Read) -> bool:
     have = list(state.get("dimensions") or [])
     if total or act == "remove":
         if not have or any(v not in have for v in values):
@@ -307,7 +413,7 @@ def _rows(state: dict, values: list, total: bool, act: str, got: Read) -> bool:
     elif act == "keep":
         return bool(have) and all(v in have for v in values)
     elif values and all(v not in have for v in values) and len(values) == 1:
-        left = values
+        left = [*have, *values] if add else values
     else:
         return False
     if act != "keep" and "borough" in left and state.get("places") or "crime_type" in left and "crime_type" not in have and state.get("crime_types"):

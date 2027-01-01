@@ -109,6 +109,18 @@ Fields:
   aside: only who is asking, why, or politeness ("for my class", "thanks"). A word that describes
   the crimes, places or people counted is never an aside, even when it seems unimportant. When
   unsure between aside and unsupported, choose unsupported.
+- updates: only when the message changes the previous question, else []. One entry per part of the
+  previous question that the message names. slot: sex, age, crime, place, period, rows (what the
+  table is split by), comparison (the other period it is compared with).
+  op: REPLACE (another value takes its place), REMOVE (the limit, split or comparison goes),
+  ADD (one more beside what is there), KEEP (named to say that it stays), CLARIFY (you can't tell
+  which of these is meant, or the message holds a condition no slot can hold).
+  value: the new value for REPLACE and ADD, else null. evidence: the words of the latest message
+  that say so, the verb included, copied exactly. Never list a part the message does not mention, and
+  never leave out a condition because no slot holds it: it belongs in constraints as unsupported.
+  After "women arrested in Brooklyn in 2023 by month": "scrap the monthly split, men this time" ->
+  [{{{{"op": "REMOVE", "slot": "rows", "value": null, "evidence": "scrap the monthly split"}}}},
+  {{{{"op": "REPLACE", "slot": "sex", "value": "Male", "evidence": "men this time"}}}}]
 - clarification: a short question to ask back ONLY when the request cannot be answered without
   it (e.g. an ambiguous place with no way to choose); otherwise null.
 - reason: at most 12 words."""

@@ -21,7 +21,7 @@ from typing import Any, Literal, TypedDict
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from nyc_crime_rag import updates as state_updates
 from nyc_crime_rag import (
@@ -96,8 +96,14 @@ class Plan(semantic.SemanticFields):
     wants_chart: Literal["auto", "yes", "no"] = "auto"
     refers_to_previous_result: bool = False
     constraints: list[Constraint] = Field(default_factory=list)  # which words ask for what (constraints.py)
-    updates: list[state_updates.Update] = Field(default_factory=list)  # what a follow-up replaces, keeps or removes (updates.py)
+    updates: list[state_updates.ConstraintUpdate] = Field(default_factory=list)  # a follow-up's operations (updates.py)
     reason: str = ""
+
+    @field_validator("updates", mode="before")
+    @classmethod
+    def _well_formed(cls, raw: object) -> list:
+        """A malformed operation is no vote. It must not fail the turn, and it must not pass either."""
+        return state_updates.parse([u.model_dump() if isinstance(u, state_updates.ConstraintUpdate) else u for u in raw] if isinstance(raw, list) else raw)
 
 
 class Turn(TypedDict, total=False):
@@ -495,7 +501,7 @@ async def plan_node(state: State) -> dict:
     follow_up = follow_up or bool(previous and (shown or which))
     if change:
         return _updated(ctx, previous, had, change, message)
-    told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and (state_updates.instructs(message) or state_updates.describes(previous, message))
+    told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and (state_updates.instructs(message) or state_updates.describes(previous, message) or state_updates.edits(previous, message))
                 and not people.only_demographics(message) and not semantic._COMPLETED.search(message))  # those two have readers of their own
     keep = limits.still_open(waiting.get("limits") or [], message) if follow_up else []
     if follow_up:
@@ -619,7 +625,7 @@ def _updated(ctx: dict, previous: dict, had: list[dict], change: state_updates.R
     log.info("follow-up: updates %s", change.changed)
     turn_metrics().set(planner="model", follow_up=True, dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "plan": plan, "context": ctx, "follow_up": change.changed, "reuse_places": "places" not in change.changed and bool(had),
-            "period_note": None, "turn_slots": {}, "preset_places": None, "quant": {}, "let_go": change.let_go}
+            "period_note": change.note or None, "turn_slots": {}, "preset_places": None, "quant": {}, "let_go": change.let_go}
 
 
 def _without_limits(ctx: dict, waiting: dict, message: str) -> dict | None:
