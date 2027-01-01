@@ -153,9 +153,13 @@ def describes(state: dict, message: str) -> bool:
 
 def _voted(word: str, slot: str, value: object, reported: Iterable[Update]) -> bool:
     """The planner reported the same replacement and quoted the operator with it."""
-    said = str(value[0] if isinstance(value, tuple) else value).lower()
+    said = _words(value[0] if isinstance(value, tuple) else value)
     return any(u.slot == slot and u.action == "replace" and re.search(rf"\b{re.escape(word)}\b", u.text, re.IGNORECASE)
-               and (said in str(u.value or "").lower() or str(u.value or "").lower() in said) and u.value for u in reported)
+               and (theirs := _words(u.value or "")) and (said <= theirs or theirs <= said) for u in reported)
+
+
+def _words(value: object) -> set[str]:
+    return set(re.findall(r"[\w+<-]+", str(value).lower())) - {"the"}
 
 
 def _current(state: dict, slot: str) -> object:
@@ -174,7 +178,8 @@ def read(state: dict, message: str, reported: list[Update]) -> Read | None:
     got, before = Read(), ""
     pieces, at = [], 0
     for m in _SPLIT.finditer(message.strip().rstrip("?.! ")):
-        pieces.append((message.strip()[at:m.start()], m[0].strip().lower())); at = m.end()
+        pieces.append((message.strip()[at:m.start()], m[0].strip().lower()))
+        at = m.end()
     pieces.append((message.strip().rstrip("?.! ")[at:], ""))
     joined = ""
     for clause, then in pieces:
