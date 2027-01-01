@@ -130,6 +130,28 @@ def test_a_supported_combination_is_answered_not_refused(cur, s, words):
     assert shown(t) == {"basis": "answer", "state": dump(**s)}
 
 
+def test_arrests_without_a_recorded_sex_or_age_are_a_row_not_left_out(cur):
+    """The made-up records always have both, the real ones do not (2.3% of arrests)."""
+    cur.execute("BEGIN")
+    try:
+        cur.execute("SELECT count(*) FROM arrests WHERE \"YEAR\" = 2024")
+        known = cur.fetchone()[0]
+        for sex, age in (("U", "895"), (None, None), (None, "18-24")):
+            cur.execute("CREATE TEMP TABLE picked ON COMMIT DROP AS SELECT * FROM arrests WHERE \"YEAR\" = 2024 AND \"PERP_SEX\" = 'F' LIMIT 40")
+            cur.execute("UPDATE picked SET \"PERP_SEX\" = %s, \"AGE_GROUP\" = %s", (sex, age))
+            cur.execute("INSERT INTO arrests SELECT * FROM picked")
+            cur.execute("DROP TABLE picked")
+        for split, row, n in (("sex", "Other or not recorded", 120), ("age_group", "Unknown", 80)):
+            for more in ({}, {"measure": "share"}, {"compare_year": 2023}):
+                [t] = pipeline.converse(cur, [("", {"filters": dump(records="arrests", split=[split], **more)})])
+                col = "later_arrests" if "compare_year" in more else "arrests"
+                got = {r[split]: r[col] for r in t.table["rows"]}
+                assert got[row] == n and sum(got.values()) == known + 120 and None not in got and "U" not in got, got
+                assert t.outcome == "answered" and shown(t)["basis"] == "answer"
+    finally:
+        cur.execute("ROLLBACK")
+
+
 def test_places_left_out_are_in_the_plan_a_later_question_builds_on():
     assert filters.to_plan(st(left_out=TWO))["cut_places"] == ["Queens", "Bronx"]
 

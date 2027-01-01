@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from types import SimpleNamespace
 
 import groq
 import httpx
@@ -42,6 +43,7 @@ def test_a_reply_our_own_parser_rejects_is_named_the_same_way():
 
 def test_the_log_line_holds_the_field_and_no_content(caplog, monkeypatch):
     monkeypatch.setattr(llm, "model_names", lambda: ["m"])
+    monkeypatch.setattr(llm, "settings", lambda: SimpleNamespace(rate_limit_max_wait_s=0))
 
     async def call(_name):
         raise rejected("'/updates/0/slot' does not validate with /properties/updates/items/properties/slot/enum: value must be one of \"sex\"")

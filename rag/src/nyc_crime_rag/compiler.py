@@ -403,7 +403,16 @@ def _sex_label(src: Source) -> str:
     if not src.sex_values:
         return str(src.sex)
     cases = " ".join(f"WHEN '{raw}' THEN '{word}'" for word, raw in src.sex_values)
-    return f"CASE {src.sex} {cases} ELSE {src.sex} END"
+    return f"CASE {src.sex} {cases} ELSE 'Other or not recorded' END"  # "U" and empty: a row, never dropped
+
+
+def _age_label(src: Source) -> str | None:
+    """The arrest records have empty ages and a few that are no age group ("895"). Both are a row,
+    named as in the victim and suspect records, so that the rows add up to all arrests."""
+    if src is not ARRESTS:
+        return src.age_group
+    known = ", ".join(f"'{a}'" for a in ("<18", "18-24", "25-44", "45-64", "65+"))
+    return f"CASE WHEN {src.age_group} IN ({known}) THEN {src.age_group} ELSE 'Unknown' END"
 
 
 def _dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: list[dict] | None = None,
@@ -427,7 +436,7 @@ def _dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: list[di
             raise _Unsupported(f"the {src.noun} have no time of day")
         return _Dim(dim, e, e)
     col = {"crime_type": src.crime_type, "crime_category": src.category, "law_category": src.law,
-           "age_group": src.age_group, "sex": src.sex and _sex_label(src), "race": src.race}.get(dim)
+           "age_group": _age_label(src), "sex": src.sex and _sex_label(src), "race": src.race}.get(dim)
     if not col:
         raise _Unsupported(f"the {src.noun} have no breakdown by {dim.replace('_', ' ')}")
     return _Dim(dim, col, col)
