@@ -15,6 +15,7 @@ from nyc_crime_rag import agent
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_two_turns_through_the_graph(monkeypatch):
     plans = iter([
         agent.Plan(intent="data", standalone_question="How many robberies in the Bronx in 2024?",

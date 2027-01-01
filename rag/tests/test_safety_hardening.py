@@ -37,7 +37,7 @@ from test_safety_time import (
     text_of,
 )
 
-from nyc_crime_rag import agent, api, config, llm, observability, resolve, safety
+from nyc_crime_rag import agent, api, config, llm, observability, resolve, safety, standing
 
 SPANISH_SAFETY = [
     "¿Cuál es la hora más segura para visitar One World Trade Center mañana?",
@@ -223,46 +223,29 @@ async def test_safety_state_survives_turns_without_unsafe_text_in_history(r):
 # ── A: the final answer-level guard ──
 
 
-@pytest.mark.parametrize("validator", ["real", "lets_it_through"])
 @pytest.mark.parametrize(("message", "writer", "lang"), [
     ("hello there, what can you do?", ADVICE_EN, "en"),
     ("hola, ¿qué puedes hacer por mí?", ADVICE_ES, "es"),
 ])
 @pytest.mark.asyncio
-async def test_a_model_written_recommendation_never_reaches_the_user(r, monkeypatch, message,
-                                                                    writer, lang, validator):
-    """A missed classification: the planner calls it a greeting and the answer model writes a
-    recommendation. The evidence validator rejects "safest" wording (first layer); if it let it
-    through, the answer-level guard replaces the text with the fixed limitation (second layer).
-    Neither makes a further model call."""
+async def test_a_model_written_recommendation_never_reaches_the_user(r, message, writer, lang):
+    """A missed classification: the planner calls it a greeting. No model writes the reply, so a
+    recommendation has no way in. The guard over model-written routes is tested just below."""
     assert not safety.personal_safety_request(message)
-    r.allow_writer = True
     r.writer_text = writer
     r.planner.append({"standalone_question": message, "intent": "greeting"})
-    if validator == "lets_it_through":
-        async def passed(_state, _ev):
-            await agent._write("s", "u")
-            return writer, {}, {"status": "passed", "problems": []}
-
-        monkeypatch.setattr(agent, "validated_answer", passed)
     events = await ask(message)
     text = text_of(events)
     assert events[-1][0] == "done" and not safety.advice(text)
-    assert r.model_calls == 1  # the planner; neither layer calls anything else
+    assert r.model_calls == 1 and r.writer_calls == 0  # the planner only
+    assert text == standing.greeting(lang, text.split("2006 ")[1].split(": ")[0].split(" ")[-1])
     assert "chart" not in dict(events)
-    if validator == "lets_it_through":
-        assert r.writer_calls == 1
-        assert text == safety.notice(message, TODAY, lang=lang)[0]
-        d = done(events)
-        assert d["outcome"] == "clarify" and d["validation"] == "safety_guard"
-        assert (await pending_of())["lang"] == lang  # the choices work afterwards
-        events = await ask("3")
-        assert text_of(events) == safety.alerts_text(lang)
 
 
 @pytest.mark.parametrize("status", ["passed", "data_only", "fallback", "repaired"])
 @pytest.mark.parametrize("route", ["sql", "graph", "forecast", "visit", "compiled"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("model_writes")
 async def test_forced_routes_and_fallbacks_cannot_return_a_recommendation(r, monkeypatch, route,
                                                                           status):
     """Any route and any validation status (model-written, data-only, fallback): the answer

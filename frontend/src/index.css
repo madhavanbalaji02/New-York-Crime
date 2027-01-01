@@ -2359,6 +2359,255 @@ tr.is-selected:hover td {
   }
 }
 
+/* The filters behind an answer, and the form that changes them (components/chat/FilterBar.tsx) */
+.ask-filters {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-tile);
+  background: var(--card);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.ask-filter-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* A focused control is never under the top bar or the question box, which stay on screen */
+.ask-filters :is(button, select, input) {
+  scroll-margin: 110px 0 230px;
+}
+
+.ask-filters-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ask-filters-head :is(h2, h3) {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.ask-filter-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ask-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--card-raised);
+}
+
+.ask-filter-chip > span,
+.ask-filter-chip > button {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 16px;
+  background: none;
+  color: var(--text-strong);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ask-filter-chip > button {
+  cursor: pointer;
+}
+
+.ask-filter-chip > button:hover {
+  background: var(--chip-hover);
+}
+
+.ask-filter-chip-name {
+  color: var(--text-secondary);
+}
+
+.ask-filter-chip > .ask-filter-x {
+  flex: none;
+  min-width: 32px;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  text-align: center;
+}
+
+.ask-filter-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.ask-filter-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 24px;
+}
+
+.ask-filter-groups fieldset {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.ask-filter-groups legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--text-strong);
+  font-weight: 650;
+}
+
+.ask-filter-row {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+/* An edit is marked with a bar and words, never with colour alone */
+.ask-filter-row.is-edited {
+  padding-left: 10px;
+  border-left: 3px solid var(--red);
+}
+
+.ask-filter-row > label {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.ask-filter-row select,
+.ask-filter-row input[type='date'] {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  margin: 0;
+  font-size: 16px; /* smaller makes phones zoom in */
+}
+
+.ask-filter-row input[type='date'] {
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--input);
+  color: var(--text-strong);
+  font-family: inherit;
+}
+
+.ask-filter-row select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ask-filter-edited .link-btn {
+  min-height: 24px;
+}
+
+.ask-filter-edited,
+.ask-filter-empty {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.ask-filter-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ask-filter-picker .ask-filter-line {
+  margin: 0;
+}
+
+.ask-filter-pair,
+.ask-filter-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ask-filter-dates > select {
+  grid-column: 1 / -1;
+}
+
+.ask-filter-dates label,
+.ask-filter-tick {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.ask-filter-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.ask-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.ask-filter-status {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.ask-filter-status.is-edited {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.ask-filter-start {
+  margin-top: 12px;
+}
+
+@media (max-width: 640px) {
+  .ask-filter-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ask-filter-actions > button {
+    flex: 1 1 auto;
+    justify-content: center;
+    text-align: center;
+    min-height: 44px;
+  }
+
+  .ask-filter-chip > button,
+  .ask-filter-chip > span {
+    min-height: 36px;
+  }
+
+  .ask-filter-chip > .ask-filter-x {
+    min-width: 40px;
+  }
+}
+
 /* The question: an iMessage-style bubble in the accent */
 .msg-user {
   align-self: flex-end;

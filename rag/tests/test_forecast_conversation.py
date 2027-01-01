@@ -338,7 +338,8 @@ async def test_14_an_unsupported_geography_is_named(chat):
                    {"intent": "forecast", "crime_types": ["Robbery"], "places": ["Hoboken"]})
     asked_without_cost(chat)
     assert chat.slots["reason"] == "unsupported_geography"
-    assert "Hoboken" in chat.out["answer"] and "precincts" in chat.out["answer"]
+    assert "for that place" in chat.out["answer"] and "precincts" in chat.out["answer"]
+    assert "Hoboken" not in chat.out["answer"]  # a name nothing recognized is not repeated
     await chat.say("Queens")  # the stored request continues
     assert chat.out["outcome"] == "answered" and chat.plan["crime_types"] == ["Robbery"]
 
@@ -357,6 +358,7 @@ async def test_15_an_unsupported_target_lists_the_supported_ones(chat):
     assert chat.queried[0][2] == ("Violent",)
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_16_a_zero_forecast_row_is_shown_as_zero(chat, monkeypatch):
     # The answer model's packet: the written-answer path (the code-built forecast answer shows
     # a zero row too: tests/test_explicit_forecast.py).
@@ -819,6 +821,7 @@ async def test_mixed_area_types_use_the_coverage_of_the_area_that_has_it(chat, m
     assert any("No forecast rows for: Brooklyn" in c for c in chat.out["caveats"])
 
 
+@pytest.mark.usefixtures("model_writes")
 async def test_forecast_answers_rejected_twice_log_fingerprints_without_content(
         chat, monkeypatch, caplog):
     """PR #26's diagnostics on a forecast answer: both rejected attempts are fingerprinted, and

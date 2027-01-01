@@ -337,21 +337,12 @@ async def test_10b_unsupported_type_keeps_the_responsible_clarification(chat):
 
 
 @pytest.mark.asyncio
-async def test_10c_spanish_keeps_the_planner_and_the_written_answer(chat, monkeypatch):
-    seen = []
-    real = agent.validate_answer
-
-    def capture(text, ev, claims=None):
-        seen.append(ev)
-        return real(text, ev, claims)
-    monkeypatch.setattr(agent, "validate_answer", capture)
+async def test_10c_spanish_keeps_the_planner_and_is_written_by_code_in_spanish(chat):
     msg = "Pronóstico de robos para el 75th Precinct del 20 al 26 de diciembre de 2026"
     out, _, _ = await turn(chat, msg, ROBBERY_75)
-    assert chat.planned == 1 and out["validation"]["status"] != "code_built"
-    # The written answer is checked against the packet as it always was: none of the typed
-    # facts that bind the code-built text (interval caveat, cutoff, horizon) are added to it.
-    assert seen and all(forecast_answer.INTERVAL_TEXT not in ev.caveats
-                        and "forecast_facts" not in ev.extra for ev in seen)
+    assert chat.planned == 1 and out["validation"]["status"] == "code_built" and chat.answered == 0
+    assert out["answer"].startswith("Pronóstico de denuncias de Robbery") and "2026-12-20 a 2026-12-26" in out["answer"]
+    assert forecast_answer.ES["meaning"] in out["answer"] and "expected" not in out["answer"]
 
 
 def test_10d_numbered_references_inside_a_sentence():
@@ -503,8 +494,12 @@ async def test_15_logs_carry_no_question_answer_output_or_values(chat, monkeypat
     forbidden = ["75th", "Precinct", "obbery", "December", "2026-12-2", "2026-09-30",
                  FAILED_GENERATION, PROVIDER_MESSAGE, "failed_generation", "SELECT",
                  "likely range", "expected", "Forecast of", *[f"{v:.1f}" for v in EXACT]]
+    # How long a step took is a number too, and by chance one of the forecast's ("ms": 2.5).
+    timed = re.compile(r'("(?:\w+_)?ms": )\d+(?:\.\d+)?')
+    assert "2.5" in timed.sub(r"\1", '"ms": 2.5, "predicted": 2.5') and "2.5" not in timed.sub(r"\1", '"ms": 2.5, "total_ms": 12.5')
+    untimed = timed.sub(r"\1", logged)
     for s in forbidden:
-        assert s not in logged, s
+        assert s not in untimed, s
     assert not any(r.exc_info for r in caplog.records)
 
 
@@ -570,7 +565,7 @@ def test_compose_labels_several_crime_types():
              "low": p - 1, "high": p + 1} for t, p in (("Robbery", 3.0), ("Burglary", 2.0))]
     built = forecast_answer.compose(ev_for(rows, cols), [{"cutoff": "2026-09-30"}] * 2, [])
     assert check(built) == []
-    assert "— Robbery" in built.text and "— Burglary" in built.text
+    assert ", Robbery:" in built.text and ", Burglary:" in built.text and "—" not in built.text
     assert built.chart["color"] == "crime_type"
 
 

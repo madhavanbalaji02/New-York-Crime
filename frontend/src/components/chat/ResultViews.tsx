@@ -9,8 +9,11 @@ const LANGUAGE_LABEL: Record<QueryInfo['language'], string> = {
   forecast: 'Forecast lookup',
 }
 
-function cell(v: unknown): string {
-  if (v === null || v === undefined) return ''
+const FIGURE = /complaints|arrests|people|incidents|count|change|pct|percent|per_|week|value|forecast/
+
+// An empty figure is said in words: it is not zero.
+function cell(v: unknown, column: string): string {
+  if (v === null || v === undefined) return /pct|percent/.test(column) ? 'not defined' : FIGURE.test(column) ? 'no figure' : ''
   if (typeof v === 'number') return Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumFractionDigits: 2 })
   if (typeof v === 'object') return JSON.stringify(v)
   return String(v)
@@ -35,7 +38,7 @@ export function ResultTable({ table, maxRows = 200 }: { table: TableData; maxRow
               <tr key={i}>
                 {table.columns.map((c) => (
                   <td key={c} className={typeof r[c] === 'number' ? 'num' : undefined}>
-                    {cell(r[c])}
+                    {cell(r[c], c)}
                   </td>
                 ))}
               </tr>

@@ -3,8 +3,10 @@ import ReactMarkdown from 'react-markdown'
 import { mapCandidate } from '../../chat/mapDetect'
 import { resolvedText } from '../../chat/resolved'
 import { sendFeedback } from '../../chat/stream'
+import type { FilterOptions, FilterState } from '../../chat/filters'
 import type { ChatMessage, Step } from '../../chat/types'
 import { ChatMap } from './ChatMap'
+import { FilterBar } from './FilterBar'
 import { QueryView, ResultTable } from './ResultViews'
 import { VegaChart } from './VegaChart'
 
@@ -51,9 +53,11 @@ interface Props {
   message: ChatMessage
   onExpand: (m: ChatMessage) => void
   onFeedback: (id: string, value: 0 | 1) => void
+  busy: boolean
+  onApplyFilters: (before: FilterState | null, after: FilterState, options: FilterOptions) => Promise<boolean>
 }
 
-export function AssistantMessage({ message: m, onExpand, onFeedback }: Props) {
+export function AssistantMessage({ message: m, onExpand, onFeedback, busy, onApplyFilters }: Props) {
   const [feedbackError, setFeedbackError] = useState(false)
   const chartTitle = (m.chart?.title as string | undefined) || 'Chart'
   const mapFor = !m.pending && m.table ? mapCandidate(m.table) : null
@@ -73,7 +77,7 @@ export function AssistantMessage({ message: m, onExpand, onFeedback }: Props) {
       {m.pending && !m.content && (
         <p className="msg-step" aria-live="polite">
           <span className="dot-pulse" aria-hidden="true" />
-          {m.step ? STEP_LABEL[m.step] : 'Thinking…'}
+          {m.fromFilters ? 'Updating the answer with the changed filters…' : m.step ? STEP_LABEL[m.step] : 'Thinking…'}
         </p>
       )}
       {m.resolved && resolvedText(m.resolved) && (
@@ -112,6 +116,10 @@ export function AssistantMessage({ message: m, onExpand, onFeedback }: Props) {
             </button>
           )}
         </details>
+      )}
+
+      {!m.pending && !m.error && m.filters && (
+        <FilterBar filters={m.filters} busy={busy} onApply={onApplyFilters} />
       )}
 
       {!m.pending && (

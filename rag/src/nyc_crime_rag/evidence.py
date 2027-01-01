@@ -27,6 +27,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from nyc_crime_rag import attribution, people, resolve, response, scope, wording
 from nyc_crime_rag import claims as claim_rules
 from nyc_crime_rag.semantic import CRIME_TYPE_WORDS
 
@@ -95,12 +96,22 @@ class Evidence:
     # typed results (operation, source field, source rows and dates, n, unrounded value,
     # display value, unit). Kept out of `extra` so their figures are never claim-free context.
     derived: list[dict] = field(default_factory=list)
+    # What the compiled query covered (areas, areas left out, how they combine, subway), from the
+    # compiler's own record. An answer may name only what is here (scope.answer_problems).
+    scope: dict = field(default_factory=dict)
+    # Who or what the figures are limited to besides crime types and places (sex, age, law
+    # category, attempted only, victims or suspects), from the same record.
+    limits: dict = field(default_factory=dict)
+    # An average the question asked for: {"per": "month", "over": 3, "value": 1318.67}.
+    average: dict = field(default_factory=dict)
+    share_part: list[str] = field(default_factory=list)  # a share: the plan fields that are the part
 
     def for_prompt(self, max_rows: int) -> str:
         shown = [{"row_id": f"r{i}", **r} for i, r in enumerate(self.rows[:max_rows])]
         packet = {
             "dataset": self.dataset, "data_version": self.data_version,
             "entities": self.entities, "period": self.period,
+            **({"only_counts": scope.limit_words(self.limits)} if self.limits else {}),
             **({"period_source": self.period_source} if self.period_source else {}),
             **({"comparison_periods": self.comparison} if self.comparison else {}),
             "query": {"query_id": claim_rules.query_id(self.query, self.params),
@@ -139,6 +150,24 @@ def _types_in(text: str) -> set[str]:
     return found
 
 
+# "No records matched", "there were no burglaries": true only of a result without rows or of zeros.
+_KINDS = (r"(?:records?|data|results?|figures?|information|complaints?|crimes?|incidents?|arrests?|shootings?|cases?|reports?|matches|robberies|burglaries|larcenies|thefts|murders|homicides|felonies|misdemeanors|"
+          r"assaults|rapes|felony\s+assaults)")
+_NOTHING = re.compile(
+    rf"\b(?:no|zero|not\s+any|(?<![\d.,])0)\s+(?:\w+\s+){{0,3}}?{_KINDS}\s+(?:\w+\s+){{0,2}}?(?:matched|found|were|was|are|is|exist|in|for|recorded|reported|available)\b|"
+    rf"\bnothing\s+(?:matched|was\s+(?:found|recorded|reported)|found)\b|\bno\s+(?:records?|results?|data)\s*(?:[.,;!]|$)|\b(?:did\s+not|didn['’]?t|could\s+not|couldn['’]?t)\s+(?:find|match|return)\s+any\s+(?:\w+\s+)?{_KINDS}|"
+    rf"\b(?:had|has|have|saw|recorded)\s+(?:no|zero|(?<![\d.,])0)\s+(?:\w+\s+){{0,2}}?{_KINDS}\b|\bnone\s+(?:were|was|matched)\b|\bthere\s+(?:were|was|are)\s+(?:no|zero)\s+(?:\w+\s+){{0,2}}?{_KINDS}\b|"
+    r"\bno\s+(?:hubo|se\s+(?:registr|encontr|report)\w+)\b", re.IGNORECASE)
+_PERSON_CLAIM = re.compile(r"\b(?:your|my)\s+(?:ex\b[\w-]*|neighbou?r|landlord|boss|husband|wife|co-?worker|roommate|boyfriend|girlfriend)\b[^.]*\b(?:arrest|record|convict|charg|wanted|criminal)|"
+                           r"\b(?:he|she)\s+(?:was|has\s+been|has\s+a)\s+(?:\w+\s+)?(?:arrested|charged|convicted|wanted|criminal|record)\b", re.IGNORECASE)
+
+
+def _shows_none(ev: Evidence) -> bool:
+    """Is one of the figures zero or missing, so that "none" can be said of it?"""
+    return ev.truncated or any(r.get(c) in (0, 0.0, None) for r in ev.rows for c in _metric_cols(ev)) or \
+        any((c.lower().startswith("no ") or " no " in c.lower()) for c in ev.caveats)
+
+
 def validate_answer(answer: str, ev: Evidence, claims: list | None = None
                     ) -> tuple[list[str], list[claim_rules.Checked]]:
     """(violations, validated claims). An empty violation list means the answer may be shown."""
@@ -148,6 +177,8 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         checked, claim_problems = claim_rules.check_claims(table, claims)
         problems += claim_problems
         problems += claim_rules.bind_text(answer, checked, ev, table)
+        problems += attribution.problems(answer, checked, ev, table)
+        problems += wording.problems(answer, checked, ev, table)
     except Exception as exc:  # noqa: BLE001 - a malformed reply is rejected, never a crash
         # Whatever the model wrote, a shape the checks did not expect is a rejection (and so
         # regeneration, then the data-only answer), never an unhandled error.
@@ -156,6 +187,17 @@ def validate_answer(answer: str, ev: Evidence, claims: list | None = None
         m = rx.search(answer)
         if m:
             problems.append(f"'{m.group(0)}': {why}")
+    problems += scope.answer_problems(answer, ev)
+    problems += scope.unsaid_limits(answer, ev.limits)
+    if ev.average and not any(abs(float(n.replace(",", "")) - ev.average["value"]) <= 0.51
+                              for n in re.findall(r"\d[\d,]*(?:\.\d+)?", answer)):
+        problems.append(f"the question asks for the average per {ev.average['per']}: give it from the exact summary")
+    if not answer.strip():
+        problems.append("the reply has no text")
+    if (ev.rows and not _shows_none(ev) or not ev.query) and _NOTHING.search(answer):
+        problems.append("says that nothing was found, but the query returned figures")
+    if people.names(answer, resolve.place_like) or _PERSON_CLAIM.search(answer):
+        problems.append("says something about one person")
     blob = ev.text_blob()
     for borough in _BOROUGHS:
         if re.search(rf"\b{borough}\b", answer) and borough not in blob:
@@ -176,7 +218,9 @@ def validate(answer: str, ev: Evidence, claims: list | None = None) -> list[str]
 
 
 def _fmt(v) -> str:
-    if isinstance(v, bool) or v is None:
+    if v is None:
+        return "no figure"  # outside the data: never "None", and not the same as 0
+    if isinstance(v, bool):
         return str(v)
     if isinstance(v, int) or (isinstance(v, float) and v.is_integer()):
         return f"{int(v):,}"
@@ -254,18 +298,28 @@ def data_only_answer(ev: Evidence) -> str:
         default = (" (default: the next 7 days; no period was named)"
                    if ev.period_source == "deterministic_default" else "")
         head.append(f"Period: {ev.period}{default}")
-    if ev.entities:
+    if ev.entities == [scope.WHOLE_CITY]:
+        head.insert(0, "Area: " + scope.WHOLE_CITY)
+    elif ev.entities:
         head.append("Area: " + "; ".join(ev.entities))
+    if (ev.scope.get("filters") or {}).get("subway_premises"):
+        head.append("Location: subway only")
+    if ev.limits:
+        head.append(("Part counted: " if "share_pct" in ev.columns else "Only: ")
+                    + "; ".join(scope.limit_words(ev.limits)))
     if ev.crime_types:
         head.append("Crime types: " + ", ".join(ev.crime_types))
-    lines = [("Here are the figures from the data (a written summary could not be verified, so "
-             "only the exact results are shown).")]
+    lines = ["Here are the exact figures from the data."]
     if head:
         lines.append(" · ".join(head) + ".")
     if not ev.rows:
-        lines.append("No records matched this question.")
-        return "\n\n".join(lines)
+        if not ev.query:  # nothing was looked up, so nothing can be said about records
+            return response.NO_FIGURES_REPLY
+        return "\n\n".join(["No records matched this question.", *lines[1:]])
     metric_cols = _metric_cols(ev)
+    if ev.average:
+        a = ev.average
+        lines.append(f"- Average per {a['per']}: {_fmt(a['value'])} (over {a['over']} whole {a['per']}s)")
     dim_cols = [c for c in ev.columns if c not in metric_cols]
     if ev.comparison and all(
             str(r.get(f"{side}_period")) == str(ev.comparison.get(side) or "")
@@ -275,11 +329,11 @@ def data_only_answer(ev: Evidence) -> str:
     shown = _data_only_rows(ev)
     for r in ev.rows[:shown]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
-        values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
-        lines.append(f"- {label + ' — ' if label else ''}{values}")
+        values = "; ".join(f"{c.replace('_', ' ')}: {'not defined' if r.get(c) is None and 'percent' in c else _fmt(r.get(c))}" for c in metric_cols)
+        lines.append(f"- {label + ': ' if label else ''}{values}")
     if ev.row_count > shown:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")
     if ev.truncated:
         lines.append("The result was capped, so the table is not the complete result.")
-    lines += [f"Note: {c}" for c in ev.caveats[:2]]
+    lines += [f"Note: {c}" for c in ev.caveats[:4]]
     return "\n".join(lines)

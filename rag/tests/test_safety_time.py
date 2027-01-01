@@ -70,7 +70,7 @@ NEVER_IN_HISTORY = ["safest", "safe hour", "safe time", "risk probability",
                     "best time", "crimes_all_days", "crimes all days"]
 
 EXPECTED_PRODUCTION_REPLY = """\
-I can't tell you a safe time to visit One Trade Center, or how likely anyone is to become a \
+I can't tell you a safe time to visit that place, or how likely anyone is to become a \
 victim there. This service cannot determine a safe time or an individual's risk.
 
 - There is no hour-level forecast for Sunday 20 December 2026. The forecasts here are daily \
@@ -84,7 +84,7 @@ exposure. An hour with few complaints is not shown to be safer.
 
 If it helps, I can show one of these instead. Reply with its number:
 1. Historical pattern: the average number of reported complaints per hour on past Sundays in \
-the neighborhood that contains One Trade Center (counts for the whole neighborhood, not the \
+the neighborhood that contains that place (counts for the whole neighborhood, not the \
 building or a radius around it).
 2. The daily forecast of reported complaints for that neighborhood on Sunday 20 December \
 2026, if one is available.
@@ -163,7 +163,7 @@ async def test_choices_are_short_replies(reply, choice):
 async def test_the_production_reply_is_fixed_and_says_everything_required():
     text, pending = safety.notice(PRODUCTION, TODAY)
     assert text == EXPECTED_PRODUCTION_REPLY
-    assert pending == {"place": "one trade center", "day": "2026-12-20", "weekday": 6,
+    assert pending == {"place": "one trade center", "name": "that place", "day": "2026-12-20", "weekday": 6,
                        "candidates": [], "lang": "en"}
     low = text.lower()
     for required in ("cannot determine a safe time or an individual's risk",
@@ -406,7 +406,7 @@ async def test_no_query_runs_until_the_historical_pattern_is_chosen(rec):
     assert params == {"area": "MN0101", "start": dt.date(2023, 10, 1),
                       "end": dt.date(2026, 10, 1), "dow": 0}
     resolved = dict(events)["resolved"]["places"][0]
-    assert resolved == {"mentioned": "one trade center", "name": FIDI["name"],
+    assert resolved == {"mentioned": FIDI["name"], "name": FIDI["name"],
                         "type": "neighborhood"}
     table = dict(events)["table"]
     assert table["columns"] == ["hour", "hour_of_day", "reported_complaints_total",
@@ -511,7 +511,8 @@ async def test_a_new_question_after_the_limitation_goes_to_the_planner_and_close
     rec.planner.append({"standalone_question": "hello there, what can you do?", "intent":
                         "greeting"})
     events = await ask("hello there, what can you do?")
-    assert done(events)["route"] == "none" and rec.model_calls == 1 and rec.writer_calls >= 1
+    assert done(events)["route"] == "none" and rec.model_calls == 1
+    assert rec.writer_calls == 0  # a greeting is written by code
     assert await pending_of() == {}
     # "1" is now an ordinary message again (the planner gets it)
     rec.planner.append({"standalone_question": "1", "intent": "greeting"})

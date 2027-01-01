@@ -20,7 +20,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from nyc_crime_rag import resolve
+from nyc_crime_rag import labels, resolve
 
 # What the forecast models predict (airflow nyc_crime_scripts/taxonomy.py
 # FORECAST_CRIME_TYPES and ROLLUPS; tests check the two lists agree).
@@ -33,10 +33,19 @@ FORECAST_CATEGORIES = ("Violent", "Property", "Drug", "Weapons")
 # Catalog crime types without a forecast of their own, by what taxonomy.py says about them
 # (tests derive both from the taxonomy). Said to the user; never substituted silently.
 # - counted in a category rollup (ROLLUPS: violent / property / drug / weapon counts):
-COUNTED_IN = {"Murder": "Violent", "Kidnapping": "Violent", "Arson": "Property",
-              "Fraud": "Property", "Forgery": "Property", "Criminal Trespass": "Property"}
+COUNTED_IN = {"Murder": "Violent", "Kidnapping": "Violent", "Negligent Homicide": "Violent",
+              "Offenses Against The Person": "Violent", "Arson": "Property", "Fraud": "Property", "Forgery": "Property",
+              "Criminal Trespass": "Property", "Possession Of Stolen Property": "Property", "Theft Fraud": "Property",
+              "Theft Of Services": "Property", "Unauthorized Use Of A Vehicle": "Property", "Jostling": "Property",
+              "Cannabis": "Drug"}
 # - in a category that has no rollup forecast (only in all reported complaints):
-IN_NO_CATEGORY_FORECAST = {"Rape": "Sex offense", "Sex Crimes": "Sex offense"}
+IN_NO_CATEGORY_FORECAST = {
+    "Rape": "Sex offense", "Sex Crimes": "Sex offense", "Prostitution": "Sex offense",
+    **dict.fromkeys(("Alcohol Law Violation", "Disorderly Conduct", "Escape", "Gambling", "Loitering",
+                     "Offenses Against Public Administration"), "Public order"),
+    **dict.fromkeys(("Administrative Code", "For Other Authorities", "Health Code", "Impaired Driving", "Miscellaneous Penal Law",
+                     "Offenses Involving Children", "Other Offense", "Other State Laws", "Traffic Infraction",
+                     "Vehicle And Traffic Laws"), "Other")}
 AREA_TYPES = ("borough", "precinct", "council_district", "neighborhood")
 DEFAULT_DAYS = 7
 MAX_HORIZON_DAYS = 150  # studio.py MAX_HORIZON: days past the latest NYPD data
@@ -743,19 +752,19 @@ def gate(slots: dict, es: bool = False) -> Gate:
     plan = slots.get("plan") or {}
     types = list(plan.get("crime_types") or [])
     rejected = list(slots.get("rejected_types") or []) + unsupported(types)
-    rejected = list(dict.fromkeys(rejected))
+    rejected = list(dict.fromkeys(labels.crime_type(t) or ("ese tipo de delito" if es else "that crime type") for t in rejected))
     places = slots.get("places") or []
     has_area = bool(places) or bool(slots.get("citywide"))
     window = _window_text(slots, es)
     defaulted = ["period"] if slots.get("period_defaulted") else []
     if slots.get("ambiguous"):
         amb = slots["ambiguous"]
-        q = (f'"{amb["name"]}" coincide con varias zonas: {_list(amb["options"], True)}. '
+        q = (f'Ese nombre coincide con varias zonas: {_list(amb["options"], True)}. '
              "¿Cuál quieres?" if es else
-             f'"{amb["name"]}" matches several areas: {_list(amb["options"], False)}. '
+             f'That name matches several areas: {_list(amb["options"], False)}. '
              "Which one do you mean?")
         return Gate(False, MISSING_SLOT, ["area"], q, defaulted)
-    bad_geo = [p.get("mentioned") or p["primary"]["name"] for p in places
+    bad_geo = [labels.area(p) or ("ese lugar" if es else "that place") for p in places
                if (p.get("primary") or {}).get("area_type") not in AREA_TYPES]
     if rejected:
         missing = ["crime_type"] + ([] if has_area else ["area"])
@@ -781,8 +790,8 @@ def gate(slots: dict, es: bool = False) -> Gate:
                    + "?")
         return Gate(False, UNSUPPORTED_CRIME_TYPE, missing, f"{head} {ask} {window}", defaulted)
     if bad_geo:
-        q = (f"No tengo pronósticos para {_list(bad_geo, True)}. {AREA_QUESTION_ES}" if es else
-             f"Forecasts aren't available for {_list(bad_geo, False)}: they cover boroughs, NYPD "
+        q = (f"No tengo pronósticos para {_list(list(dict.fromkeys(bad_geo)), True)}. {AREA_QUESTION_ES}" if es else
+             f"Forecasts aren't available for {_list(list(dict.fromkeys(bad_geo)), False)}: they cover boroughs, NYPD "
              f"precincts, council districts, neighborhoods and the whole city. {AREA_QUESTION}")
         return Gate(False, UNSUPPORTED_GEOGRAPHY, ["area"], f"{q} {window}", defaulted)
     if not has_area:
