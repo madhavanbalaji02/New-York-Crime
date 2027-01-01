@@ -2,9 +2,11 @@
 
 ## What was wrong
 Two pipelines, `nyc_crime_predict_daily` and `nyc_crime_neo4j_sync`, start containers that need a
-password. They passed it in `DockerOperator`'s `environment`, which is a template field: Airflow
-saves it in the serialized DAG and in the rendered templates of every run. Three passwords were
-stored this way in Airflow's own database: PostgreSQL, MinIO and Neo4j.
+password. They passed it in `DockerOperator`'s `environment`, and Airflow saves an operator's
+arguments in the serialized DAG. Three passwords were stored this way in Airflow's own database:
+PostgreSQL, MinIO and Neo4j. `environment` is also a template field, which Airflow saves again for
+every run as rendered templates. On the live server those copies were already masked (`***`) before
+this fix, so the readable copies were the ones in the serialized DAGs.
 
 **Historical exposure.** Every full backup of that database made before this fix holds the three
 passwords. A search for the actual values found copies only on machines the owner controls. None
