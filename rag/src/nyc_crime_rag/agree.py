@@ -17,6 +17,7 @@ Anything else is asked about. A reading is never repaired, and agreement alone n
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass
 
@@ -211,6 +212,11 @@ def unheld(plan: dict, message: str, claims: list[dict], ops: list[updates.Const
     if items is None:
         return "unread part"
     toks = [(m.start(), m.end(), m[0].lower()) for m in updates._WORD.finditer(message)]
+    plain_words = updates._GLUE | updates._KEEP | updates._ADD | updates._REMOVE | updates._REPLACE | _TIES | updates._w("reported recorded total more no not count counting see")
+    for (a, _, w), (c, _, noun) in itertools.pairwise(toks):  # "first arrests": an ordinary word, and here it says which ones are counted
+        if (noun in updates._records(previous) or any(i.slot == "crime" and i.a <= c < i.b for i in items)) and w[0].isalpha() and w not in plain_words \
+                and not any(i.a <= a < i.b for i in items):
+            return "described records"
     for d in found:
         m = re.search(r'"([^"]*)"', d.what)
         words = re.findall(r"[\w'’-]+", (m[1] if m else d.what).lower())
@@ -275,6 +281,8 @@ def _unread_clause(plan: dict, message: str) -> bool:
 def unreflected(x: dict, before: dict, plan: dict, message: str) -> str | None:
     """Every value the code can read in the message must stand in the new state, or have stood in the old one and gone."""
     asked = people.demographics_asked(message)
+    if x["sex"] is not None and updates.both_sexes(message):
+        return "sex"
     for key, p in (("sex", "sex"), ("age_group", "age")):
         v = asked.get(key)
         if asked.get("ask") or v and x[p] != v and not (before[p] == v and x[p] != before[p]) and not (

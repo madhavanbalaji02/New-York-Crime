@@ -26,6 +26,7 @@ the message is asked about. A limit can therefore not disappear because the plan
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -221,6 +222,18 @@ def _current(state: dict, slot: str) -> object:
     return tuple(v) if isinstance(v, list) else v
 
 
+_JOINED = re.compile(r"(?:,?\s*(?:and|or|&|plus|as\s+well\s+as|y|o)(?:\s+(?:the|for))?)", re.IGNORECASE)
+
+
+def both_sexes(message: str) -> bool:
+    """"both men and women": neither stands instead of the other."""
+    from nyc_crime_rag import semantic
+
+    said = list(semantic._SEX.finditer(message))
+    return any(_JOINED.fullmatch(message[x.end():y.start()].strip()) and bool(semantic._WOMEN.search(x[0])) != bool(semantic._WOMEN.search(y[0]))
+               for x, y in itertools.pairwise(said))
+
+
 def _clauses(message: str) -> list[tuple[str, str]]:
     """(clause, what joins the next one to it)"""
     text, out, at = message.strip().rstrip("?.! "), [], 0
@@ -243,7 +256,7 @@ def read(state: dict, message: str, reported: list[ConstraintUpdate]) -> Read | 
     compared = state.get("comparison") or "none"
     if state.get("intent") != "data" or state.get("metric") not in ("count", "trend", *(("percent_change",) if compared != "none" else ())) \
             or compared not in ("none", "previous_year", "between_periods") or state.get("requires_graph_relationships") or state.get("cut_places") \
-            or state.get("dataset") not in ("complaints", "arrests", "demographics") or describes(state, message):
+            or state.get("dataset") not in ("complaints", "arrests", "demographics") or describes(state, message) or both_sexes(message):
         return None
     got, before, joined, clauses, votes = Read(), "", "", _clauses(message), supported(reported, message)
     for n, (clause, then) in enumerate(clauses):

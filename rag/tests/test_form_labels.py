@@ -72,3 +72,22 @@ def test_a_year_back_is_the_year_before_and_no_other(message, year, ok):
                                          ("leave out the 75th precinct and count men", False), ("go to the 75th precinct", False)])
 def test_an_area_is_left_out_only_when_nothing_else_is_said(message, ok):
     assert agree.only_leaves_out(message) is ok
+
+
+@pytest.mark.parametrize("message", ["both men and women", "men and women", "women or men", "men as well as women"])
+def test_two_sexes_named_together_are_never_one_instead_of_the_other(message):
+    got = updates.read(BEFORE, message, [])
+    assert got is None or got.changes.get("sex", "none") is None
+    got = after(message, [op("REPLACE", "sex", "Male", message)], sex="Male")
+    assert got.read is None
+
+
+@pytest.mark.parametrize("message, ok", [("men, first arrests only", False), ("men, repeat arrests", False), ("men, same arrests", True), ("men arrested", True)])
+def test_an_ordinary_word_before_what_is_counted_is_a_condition(message, ok):
+    got = after(message, [op("REPLACE", "sex", "Male", "men")], sex="Male")
+    assert bool(got.read) is ok
+
+
+def test_the_verb_before_what_is_counted_is_no_condition():
+    got = after("count burglaries too", [op("ADD", "crime", "Burglary", "count burglaries too")], crime_types=["Burglary"])
+    assert got.read and set(got.read.changes["crime_types"]) == {"Robbery", "Burglary"}
