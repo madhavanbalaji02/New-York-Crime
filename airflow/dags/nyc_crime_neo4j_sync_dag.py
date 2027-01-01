@@ -13,9 +13,13 @@ from __future__ import annotations
 import os
 
 import pendulum
-from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import DAG
+
+from nyc_crime_scripts.docker_task import SecretDockerOperator
+from nyc_crime_scripts.task_secrets import mask_environment_secrets
+
+mask_environment_secrets()  # in the log of every task of this DAG
 
 RAG_IMAGE = os.environ.get("RAG_IMAGE", "nyc-crime-rag:latest")
 NETWORK = os.environ.get("DOCKER_NETWORK", "nyc-crime-net")
@@ -39,16 +43,16 @@ with DAG(
 ) as dag:
     graph = PythonOperator(task_id="sync_graph", python_callable=sync_graph,
                            execution_timeout=pendulum.duration(hours=2))
-    knowledge = DockerOperator(
+    knowledge = SecretDockerOperator(
         task_id="build_knowledge",
         image=RAG_IMAGE,
         command="python -m nyc_crime_rag.knowledge.build",
         environment={
             "NEO4J_URI": os.environ.get("NEO4J_URI", "bolt://neo4j:7687"),
             "NEO4J_USER": os.environ.get("NEO4J_USER", "neo4j"),
-            "NEO4J_PASSWORD": os.environ.get("NEO4J_PASSWORD", ""),
             "EMBEDDINGS_URL": os.environ.get("EMBEDDINGS_URL", "http://embeddings:80"),
         },
+        secret_env=("NEO4J_PASSWORD",),  # read when the task runs, and never stored
         network_mode=NETWORK,
         docker_url="unix://var/run/docker.sock",
         auto_remove="success",

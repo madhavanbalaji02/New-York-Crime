@@ -23,6 +23,10 @@ from airflow.providers.standard.operators.python import PythonOperator, ShortCir
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, Param
 
+from nyc_crime_scripts.task_secrets import mask_environment_secrets
+
+mask_environment_secrets()  # in the log of every task of this DAG
+
 SCRIPTS = "/opt/airflow/project/nyc_crime_scripts"
 
 
