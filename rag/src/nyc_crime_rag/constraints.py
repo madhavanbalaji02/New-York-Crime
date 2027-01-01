@@ -20,6 +20,7 @@ same as without it."""
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -159,7 +160,7 @@ def check(message: str, claims: list[dict], toks: list, material: Callable[[int]
         if m[1].lower() not in _HOW_COUNTED and not any(a <= m.start() < b for a, b in held):
             out.append(Open(m[0], "unsupported"))
     out += [Open(m[0], "unsupported") for m in _WHY.finditer(message)]
-    out += [Open(t.text, "unplaced") for t, after in zip(toks, toks[1:], strict=False)  # "new burglaries": not "New York"
+    out += [Open(t.text, "unplaced") for t, after in itertools.pairwise(toks)  # "new burglaries": not "New York"
             if t.text.lower() in ("new", "nuevos", "nuevas") and after.tag in ("noun", "known") and not re.match(r"york|year", after.text, re.IGNORECASE)]
 
     apart = asides(toks)
