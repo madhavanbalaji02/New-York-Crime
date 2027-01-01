@@ -23,8 +23,8 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field, field_validator
 
-from nyc_crime_rag import updates as state_updates
 from nyc_crime_rag import (
+    agree,
     answer_cache,
     contract,
     diagnostics,
@@ -42,6 +42,7 @@ from nyc_crime_rag import (
     semantic,
 )
 from nyc_crime_rag import constraints as constraints_mod
+from nyc_crime_rag import updates as state_updates
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import (
     Clarify,
@@ -158,6 +159,7 @@ class State(TypedDict, total=False):
     open: dict
     # per run
     declined: list[dict]  # the limits this turn could not apply (limits.Declined)
+    agreed: dict | None  # a follow-up's validated state (agree.py), which the query must match
     alternative: dict | None  # the wider area offered beside a refusal, never used unasked
     let_go: list[str]  # places the message names only to replace or remove them (updates.py)
     follow_up: list[str]  # fields a follow-up changed (empty: not a follow-up)
@@ -265,7 +267,7 @@ _RESET = {
     "places": [], "unresolved_places": [], "examples": [], "glossary": [], "profiles": [],
     "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
     "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
-    "contract_violation": False,
+    "contract_violation": False, "agreed": None,
     "visit": None, "pattern": None, "semantics": {}, "params": {}, "description": {},
     "validation": {}, "caveats": [], "preset_places": None,
     "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
@@ -486,7 +488,7 @@ async def plan_node(state: State) -> dict:
     # crime types, borough aliases, ranking direction, allowlists (see resolve.py).
     last = state.get("last") or {}
     previous, had = last.get("semantic"), list(last.get("places") or [])
-    change = state_updates.read(previous, message, plan.updates) if previous and not waiting and planned.get("intent") == "data" and not people.only_demographics(message) else None
+    change = state_updates.read(previous, message, plan.updates) if agree.MODE != "B" and previous and not waiting and planned.get("intent") == "data" and not people.only_demographics(message) else None
     if waiting:  # the last question got no figure: its limits still stand
         previous, had = waiting.get("plan"), list(waiting.get("places") or [])
     raw = planned
@@ -499,6 +501,9 @@ async def plan_node(state: State) -> dict:
         waiting and planned.get("intent") == "data" == (previous or {}).get("intent") and not limits.names_subject(message))
     shown, which = (None, None) if waiting or planned.get("intent") != "data" else scope.shown_rows(last.get("shown"), message)
     follow_up = follow_up or bool(previous and (shown or which))
+    if agree.MODE == "C" and previous and not waiting and planned.get("intent") == "data" and agree.applies(previous, message):
+        # An operation on the question before, or that very question again for a message that asks no question of its own.
+        follow_up = follow_up or bool(plan.updates) or agree.state(plan.model_dump()) == agree.state(previous) and not limits.names_subject(message)
     if change:
         return _updated(ctx, previous, had, change, message)
     told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and (
@@ -565,6 +570,14 @@ async def plan_node(state: State) -> dict:
         if reuse_places and _spans_all(planned, changed, had, message):
             planned, reuse_places = {**planned, "places": []}, False
         log.info("follow-up: changed %s", changed or "nothing")
+        if agree.MODE != "A" and data and previous and not waiting and not shown and not which and agree.applies(previous, message) and not (
+                period_question or resolve.privacy_request(message) or safety.historical_pattern_request(message)
+                or people.question(previous, message, scope.spanish(message))):
+            settled = agree.decide(previous, message, plan.model_dump(), plan.updates, None if clarification else planned)
+            log.info("follow-up: %s", settled.why)
+            if settled.read:
+                return {**_updated(ctx, previous, had, settled.read, message), "agreed": settled.state}
+            clarification = clarification or settled.ask
     new_slots: dict = {}
     preset = None
     if planned.get("intent") == "forecast":
@@ -719,6 +732,12 @@ async def route_node(state: State) -> dict:
                  len(places))
         intent = "data"
         plan = semantic.normalize({**plan, "intent": "data"}, state["message"])
+        if agree.MODE != "A" and not plan.get("clarification"):
+            # plan_node checked nothing of a message it took for off topic: its limits are checked here, and a
+            # fragment that does not say what to count ("show me each month it rained") is no question of its own.
+            found = limits.unsupported(plan, scope.asked(state["message"]), None)
+            if found or not limits.names_subject(state["message"]):
+                plan = {**plan, "clarification": limits.reply(found, state["message"]) if found else agree.ASK}
     alternative = None
     spots = [p for p in places if p.get("point")]
     pattern = safety.historical_pattern_request(state.get("message", ""))
@@ -983,6 +1002,8 @@ async def compiled_analyst(state: State) -> dict:
         return {"language": "sql", "query": postgres.render(compiled.sql, compiled.params),
                 "attempts": 1, "error": "the query failed", "outcome": "query_error"}
     problems = contract.violations(plan, columns, compiled.semantics, compiled.description)
+    if state.get("agreed") and agree.MODE == "C":
+        problems = [*problems, *agree.query_problems(state["agreed"], plan, places, compiled.sql, compiled.params)]
     if problems:
         # The rows answer a different question than the plan asked: never write an answer
         # from them (plan fields and column names only in the log, never the question).
