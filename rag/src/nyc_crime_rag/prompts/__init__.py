@@ -119,8 +119,7 @@ Fields:
   that say so, the verb included, copied exactly. Never list a part the message does not mention, and
   never leave out a condition because no slot holds it: it belongs in constraints as unsupported.
   After "women arrested in Brooklyn in 2023 by month": "scrap the monthly split, men this time" ->
-  [{{{{"op": "REMOVE", "slot": "rows", "value": null, "evidence": "scrap the monthly split"}}}},
-  {{{{"op": "REPLACE", "slot": "sex", "value": "Male", "evidence": "men this time"}}}}]
+  REMOVE rows, evidence "scrap the monthly split"; REPLACE sex with Male, evidence "men this time".
 - clarification: a short question to ask back ONLY when the request cannot be answered without
   it (e.g. an ambiguous place with no way to choose); otherwise null.
 - reason: at most 12 words."""

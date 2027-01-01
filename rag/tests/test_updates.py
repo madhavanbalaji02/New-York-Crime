@@ -60,7 +60,7 @@ def test_contradicting_invented_and_malformed_operations_are_no_votes():
     said = "Ditch the sex filter"
     good = vote("sex", "remove", said)
     assert updates.read(ARRESTS, said, good + vote("sex", "keep", said)) is None
-    assert updates.read(ARRESTS, said, vote("sex", "remove", "Forget the sex")) is None  # words that are not there
+    assert updates.read(ARRESTS, said, vote("sex", "remove", "Ditch the sex filter and the rest")) is None  # words that are not there
     raw = [{"op": "DELETE", "slot": "sex", "evidence": said}, {"op": "REMOVE"}, None, "REMOVE", {"op": "REMOVE", "slot": "sex", "evidence": None}]
     assert updates.parse(raw) == [] and updates.parse("nonsense") == [] and updates.parse(None) == []
     plan = agent.Plan(standalone_question="x", intent="data", updates=[*raw, good[0].model_dump()])
@@ -89,6 +89,7 @@ def test_comparison_periods():
     assert got.changes["comparison"] == "none" and "time_start" not in got.changes
     two = {**ARRESTS, "comparison": "between_periods", "metric": "percent_change", "time_start": "2022-01-01"}
     assert updates.read(two, "Drop the comparison", []) is None  # which year stays?
+    assert updates.read(two, "Drop the comparison, switch to Queens", []) is None  # never Queens with the comparison left in
     got = updates.read(two, "Drop 2022", [])
     assert got.changes["comparison"] == "none" and got.changes["time_start"] == "2023-01-01" and got.changes["time_end"] == "2023-12-31"
     assert updates.read(two, "Just 2023, no comparison", []).changes["time_start"] == "2023-01-01"
