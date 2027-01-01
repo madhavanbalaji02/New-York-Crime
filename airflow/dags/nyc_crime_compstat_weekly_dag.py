@@ -10,6 +10,10 @@ import pendulum
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import DAG
 
+from nyc_crime_scripts.task_secrets import mask_environment_secrets
+
+mask_environment_secrets()  # in the log of every task of this DAG
+
 
 def compstat() -> dict:
     from nyc_crime_scripts.compstat import refresh

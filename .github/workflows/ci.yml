@@ -123,6 +123,27 @@ jobs:
           python3 ../security/audit.py run --set airflow -r /tmp/req.txt \
             --allow lightgbm:CVE-2026-92786
 
+  # The DAGs on a real Airflow with made-up passwords: none may be in its database or logs.
+  airflow-credentials:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: airflow
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.17"
+      # The version the image runs (airflow/Dockerfile), with Airflow's own published pins.
+      - name: Install Airflow
+        run: |
+          V="$(sed -nE 's|^FROM apache/airflow:([0-9.]+)-.*|\1|p' Dockerfile)"
+          uv venv --python 3.12 /tmp/airflow
+          uv pip install --python /tmp/airflow/bin/python "apache-airflow==$V" \
+            apache-airflow-providers-docker pytest \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-$V/constraints-3.12.txt"
+      - run: PATH="/tmp/airflow/bin:$PATH" python -m pytest -q -p no:cacheprovider tests_runtime
+
   rag:
     runs-on: ubuntu-latest
     defaults:

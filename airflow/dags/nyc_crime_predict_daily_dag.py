@@ -17,26 +17,32 @@ from __future__ import annotations
 import os
 
 import pendulum
-from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
 from airflow.sdk import DAG, Param
+
+from nyc_crime_scripts.docker_task import SecretDockerOperator
+from nyc_crime_scripts.task_secrets import mask_environment_secrets
+
+mask_environment_secrets()  # in the log of every task of this DAG
 
 # The training image (backend/Dockerfile, target training): the serving image has no ML packages.
 BACKEND_IMAGE = os.environ.get("BACKEND_IMAGE", "nyc-crime-backend-training:latest")
 NETWORK = os.environ.get("DOCKER_NETWORK", "nyc-crime-net")
-# Passed through from the Airflow container's own environment (infra/.env).
-ENV_KEYS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB", "MLFLOW_TRACKING_URI",
-            "FORECAST_DAYS_AHEAD", "MLFLOW_S3_ENDPOINT_URL", "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY")
+# Passed through from the Airflow container's own environment (infra/.env). Airflow stores these.
+ENV_KEYS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_DB", "MLFLOW_TRACKING_URI",
+            "FORECAST_DAYS_AHEAD", "MLFLOW_S3_ENDPOINT_URL", "AWS_ACCESS_KEY_ID")
+# Read when the task runs, and never stored (nyc_crime_scripts/docker_task.py).
+SECRET_KEYS = ("PG_PASSWORD", "AWS_SECRET_ACCESS_KEY")
 
 
-def backend_task(task_id: str, module: str, args: str = "", **kwargs) -> DockerOperator:
+def backend_task(task_id: str, module: str, args: str = "", **kwargs) -> SecretDockerOperator:
     """Runs `python -m nyc_crime_backend.<module>` in the backend image."""
-    return DockerOperator(
+    return SecretDockerOperator(
         task_id=task_id,
         image=BACKEND_IMAGE,
         command=f"python -m nyc_crime_backend.{module} {args}".strip(),
         environment={k: os.environ[k] for k in ENV_KEYS if k in os.environ},
+        secret_env=SECRET_KEYS,
         network_mode=NETWORK,
         docker_url="unix://var/run/docker.sock",
         auto_remove="success",
