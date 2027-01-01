@@ -151,3 +151,13 @@ test('global chat capacity limits exist in nginx besides the per-visitor one', (
   assert.match(site, /limit_conn chat_streams \d+;/)
   assert.match(site, /add_header Retry-After/)
 })
+
+test('changed filters have their own per-visitor limit and the same cap on open streams', () => {
+  const block = read('nginx-site.conf').match(/location \^~ \/rag-api\/filters\/ \{([\s\S]*?)\n\}/)[1]
+  assert.match(read('nginx.conf'), /limit_req_zone \$binary_remote_addr zone=filters:10m rate=60r\/m;/)
+  for (const d of ['limit_req zone=filters burst=30 nodelay;', 'limit_req_status 429;', 'limit_conn chat_streams 24;',
+    'proxy_buffering off;', 'proxy_cache off;', 'client_max_body_size 16k;']) {
+    assert.ok(block.includes(d), d)
+  }
+  assert.doesNotMatch(block, /zone=chat[ _]/) // a question's limits are the model quota's
+})

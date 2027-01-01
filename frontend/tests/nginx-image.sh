@@ -165,6 +165,10 @@ for MODE in unset secret; do
              "limit_req zone=chat_global burst=20 nodelay;" "limit_conn chat_streams 24;"; do
         check "/rag-api/chat has: $d" 'grep -qF "$d" <<<"$chat"'
     done
+    filters=$(location_block "^~ /rag-api/filters/" "$full")
+    for d in "limit_req zone=filters burst=30 nodelay;" "limit_conn chat_streams 24;" "proxy_buffering off;" "proxy_cache off;"; do
+        check "/rag-api/filters/ has: $d" 'grep -qF "$d" <<<"$filters"'
+    done
     check "/rag-api/ streams unbuffered" 'grep -qF "proxy_buffering off;" <<<"$rag"'
 
     # 3. The container starts and stays up

@@ -1,6 +1,8 @@
 // Shapes of the /rag-api/chat server-sent events (rag/DESIGN.md section 6) and of a chat
 // message as the page keeps it.
 
+import type { Filters } from './filters.ts'
+
 export type ChartSpec = Record<string, unknown>
 
 export interface TableData {
@@ -43,6 +45,8 @@ export interface ChatMessage {
   chart?: ChartSpec
   query?: QueryInfo
   resolved?: ResolvedInfo
+  filters?: Filters
+  fromFilters?: boolean // the answer to changed filters, not to a typed question
   traceId?: string | null
   outcome?: string
   dataThrough?: string | null

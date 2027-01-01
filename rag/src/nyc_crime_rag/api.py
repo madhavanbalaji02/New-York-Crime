@@ -20,6 +20,7 @@ from typing import Literal
 import groq
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.exceptions import OutputParserException
 from langfuse import Langfuse, get_client, propagate_attributes
@@ -27,9 +28,19 @@ from langfuse.langchain import CallbackHandler
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from nyc_crime_rag import agent, answer_cache, llm, observability, resolve, response, safety, scope
+from nyc_crime_rag import (
+    agent,
+    answer_cache,
+    filters,
+    llm,
+    observability,
+    resolve,
+    response,
+    safety,
+    scope,
+)
 from nyc_crime_rag.concurrency import (
     Capacity,
     CapacityFull,
@@ -238,7 +249,7 @@ async def _replay_cached(message: str, config: dict, channel: Channel, models: l
     return True
 
 
-async def _run_turn(req: ChatRequest, message: str, channel: Channel,
+async def _run_turn(req: ChatRequest | FilterRequest, message: str, channel: Channel,
                     reservation: Reservation | None = None) -> None:
     """One question, holding its conversation's lock and a capacity slot (claimed with the
     place the request reserved when it was admitted)."""
@@ -313,7 +324,7 @@ async def _run_turn(req: ChatRequest, message: str, channel: Channel,
             await _touch_thread(req.thread_id)
 
 
-async def _answer(req: ChatRequest, message: str, channel: Channel,
+async def _answer(req: ChatRequest | FilterRequest, message: str, channel: Channel,
                   models: list[str]) -> tuple[dict, str]:
     config = {"configurable": {"thread_id": req.thread_id},
               "callbacks": [CallbackHandler()], "recursion_limit": 25}
@@ -327,20 +338,21 @@ async def _answer(req: ChatRequest, message: str, channel: Channel,
     committed = False
     try:
         values = (await graph.aget_state(config)).values
-        if values.get("safety_pending"):
+        chosen = req.filters.model_dump(mode="json") if isinstance(req, FilterRequest) else None
+        if values.get("safety_pending") and not chosen:
             # A reply to a personal-safety limitation ("1", "the forecast"): code only.
             handled = await _safety_follow_up(message, values["safety_pending"], config,
                                               channel)
             if handled is not None:
                 return handled
         ctx = await agent.data_context()
-        first = not values.get("turns")
+        first = not values.get("turns") and not chosen  # an answer is stored for a question, not for filters
         if first and await _replay_cached(message, config, channel, models, ctx):
             observability.metrics().set(answer_cache="hit")
             return {"outcome": "answered", "route": "cache", "context": ctx}, "answered"
         before = await _turn_start(req.thread_id)
         async for mode, chunk in graph.astream(
-                {"message": message}, config, stream_mode=["custom", "values"]):
+                {"message": message, "filters": chosen}, config, stream_mode=["custom", "values"]):
             if mode == "custom":
                 event = response.public_event(chunk)
                 if event is None:
@@ -617,6 +629,12 @@ async def chat(req: ChatRequest, request: Request):
     if safety.personal_safety_request(message):
         # The same place in the order, for the same reasons: a fixed limitation needs nothing.
         return await _safety_notice(req, message)
+    return _start_turn(req.model_copy(update={"user_id": user_id}), message, request)
+
+
+def _start_turn(req: ChatRequest | FilterRequest, message: str, request: Request):
+    """Admit one turn (capacity, one turn per conversation), run it in the background and stream it."""
+    s = settings()
     if app_state.get("draining"):
         return _busy(503, s.retry_after_s, "The assistant is restarting; try again shortly.")
     try:
@@ -629,7 +647,6 @@ async def chat(req: ChatRequest, request: Request):
         place.release()
         return _busy(429, exc.retry_after,
                      "This conversation is still answering an earlier question.")
-    req = req.model_copy(update={"user_id": user_id})
     channel = Channel(maxsize=s.sse_queue_size)
     try:
         # Runs to completion even if the client disconnects, so the turn is remembered.
@@ -657,6 +674,57 @@ async def chat(req: ChatRequest, request: Request):
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ── filters beside an answer (no model call) ────────────────────────────────────────────
+
+
+class FilterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filters: filters.State
+    thread_id: str
+    user_id: str | None = None
+
+
+class FilterCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filters: filters.State
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """A request that does not have the right shape: which fields, never what was sent in them."""
+    fields = sorted({".".join(str(x) for x in e["loc"][1:3] if str(x).isidentifier()) for e in exc.errors()} - {""})
+    known = {*ChatRequest.model_fields, *filters.State.model_fields, "filters", "comment", "trace_id", "value"}
+    return JSONResponse({"detail": "That request is not complete or has a value that is not accepted.",
+                         "fields": [f for f in fields if all(p in known for p in f.split("."))]}, status_code=422)
+
+
+@app.get(f"{PREFIX}/filters/options")
+async def filter_options():
+    """Every value the filters can hold, with its name. The same for everyone; holds no answer."""
+    return filters.options(await agent.data_context())
+
+
+@app.post(f"{PREFIX}/filters/check")
+async def filter_check(req: FilterCheck):
+    """Can these filters be answered together, and which single changes could not. Runs no query."""
+    ctx = await agent.data_context()
+    return {"problem": filters.problem(req.filters, ctx), "unavailable": filters.choices(req.filters, ctx)}
+
+
+@app.post(f"{PREFIX}/filters/apply")
+async def filter_apply(req: FilterRequest, request: Request):
+    """A new answer for a changed set of filters, as a turn of the conversation: the same query
+    builder, checks and code-written answer as a question, without the planner."""
+    if not _CLIENT_ID.match(req.thread_id):
+        raise HTTPException(400, "invalid thread_id")
+    if why := filters.problem(req.filters, await agent.data_context()):
+        return JSONResponse({"detail": why}, status_code=422)
+    user_id = req.user_id if req.user_id and _CLIENT_ID.match(req.user_id) else None
+    return _start_turn(req.model_copy(update={"user_id": user_id}), filters.summary(req.filters), request)
 
 
 # ── feedback (mirrors sql_chatbot's /api/feedback) ───────────────────────────────────────

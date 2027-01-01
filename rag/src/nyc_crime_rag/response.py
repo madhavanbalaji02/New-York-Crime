@@ -34,7 +34,7 @@ from pathlib import Path
 
 import yaml
 
-from nyc_crime_rag import labels, prompts, semantic
+from nyc_crime_rag import filters, labels, prompts, semantic
 from nyc_crime_rag.config import Settings, settings
 
 # ── what a visitor may receive ───────────────────────────────────────────────────────────
@@ -500,7 +500,17 @@ def _token(data) -> str | None:
     return data if isinstance(data, str) else None
 
 
-EVENTS = {"status": _status, "token": _token, "resolved": public_resolved, "table": public_table, "query": public_query,
+def public_filters(data) -> dict | None:
+    """The filters beside a turn: values from our own lists only, rebuilt by the strict type."""
+    try:
+        state = filters.State.model_validate(data["state"])
+        known = all(filters.name(a) for a in (*state.areas, *state.left_out)) and all(c in filters.CRIMES for c in state.crimes)
+        return {"basis": data["basis"], "state": state.model_dump(mode="json")} if known and data["basis"] in ("answer", "previous", "start") else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+EVENTS = {"filters": public_filters, "status": _status, "token": _token, "resolved": public_resolved, "table": public_table, "query": public_query,
           "chart": public_chart, "guardrail": _guardrail, "error": public_error, "done": public_done}
 
 

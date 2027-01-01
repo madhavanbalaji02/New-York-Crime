@@ -309,7 +309,7 @@ def _clause(state: dict, clause: str, inherited: str, votes: list[ConstraintUpda
     same: set[int] = set()  # items kept by "same": "men of the same age"
     records = _records(state)
     swaps = any(x.slot == y.slot and x.value is not None and y.value is not None and clause[x.b:y.a].strip().lower() in
-                ("for", "for the", "with", "to", "into", "to the") for x, y in zip(items, items[1:]))
+                ("for", "for the", "with", "to", "into", "to the") for x, y in itertools.pairwise(items))
     for k, (a, b, w) in enumerate(toks):
         if any(i.a <= a < i.b for i in items):
             continue
@@ -361,9 +361,8 @@ def _clause(state: dict, clause: str, inherited: str, votes: list[ConstraintUpda
             return None  # "the same age" with no age before
     if same and not by:
         return "keep" if not opened and not set_ and act in ("", "keep") else None
-    if opened and (act or len([s for s, v in by.items() if any(i.value is not None for i in v)]) != 1):
-        if not (any(i.everything for i in items) or every):
-            return None
+    if opened and (act or len([s for s, v in by.items() if any(i.value is not None for i in v)]) != 1) and not (any(i.everything for i in items) or every):
+        return None
     for slot, named in by.items():
         now = _current(state, slot)
         values = list(dict.fromkeys(i.value for i in named if i.value is not None))

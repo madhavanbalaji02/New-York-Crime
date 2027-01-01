@@ -8,6 +8,7 @@ import { useApi } from '../useApi'
 import { AssistantMessage } from '../components/chat/AssistantMessage'
 import { ChartPanel } from '../components/chat/ChartPanel'
 import { ChatSidebar } from '../components/chat/ChatSidebar'
+import { FilterBar } from '../components/chat/FilterBar'
 import { suggestedQuestions } from '../chat/examples'
 import type { ChatSummary } from '../chat/storage'
 import {
@@ -22,7 +23,8 @@ import {
   setCurrentChatId,
   startNewChat,
 } from '../chat/storage'
-import { ChatHttpError, streamChat } from '../chat/stream'
+import { changeText, loadOptions, type FilterOptions, type Filters, type FilterState } from '../chat/filters'
+import { ChatHttpError, streamChat, type Turn } from '../chat/stream'
 import { busyMessage } from '../chat/retry'
 import { nyToday } from '../forecast'
 import { chunkRecovery } from '../shell/chunkRecovery'
@@ -111,25 +113,26 @@ export function ChatPage() {
     setMessages((prev) => prev.map((m) => (m.id === id ? update(m) : m)))
   }, [])
 
-  const send = useCallback(
-    async (text: string) => {
-      const question = text.trim().slice(0, MAX_CHARS)
-      if (!question || busy) return
+  // One turn: the visitor's side, then the answer as it streams. True when it was answered.
+  const run = useCallback(
+    async (shown: string, turn: Omit<Turn, 'thread_id' | 'user_id'>): Promise<boolean> => {
+      if (busy) return false
+      const fromFilters = 'filters' in turn
+      let answered = false
       const botId = newId()
       const at = Date.now()
       setMessages((prev) => [
         ...prev,
-        { id: newId(), role: 'user', content: question, at },
-        { id: botId, role: 'assistant', content: '', pending: true, step: 'planning', at },
+        { id: newId(), role: 'user', content: shown, at },
+        { id: botId, role: 'assistant', content: '', pending: true, step: 'planning', at, fromFilters },
       ])
-      setInput('')
       setBusy(true)
       const controller = new AbortController()
       abortRef.current = controller
 
       try {
         await streamChat(
-          { message: question, thread_id: chatId, user_id: getUserId() },
+          { ...turn, thread_id: chatId, user_id: getUserId() } as Turn,
           (event, data) => {
             switch (event) {
               case 'status':
@@ -150,11 +153,15 @@ export function ChatPage() {
               case 'resolved':
                 patch(botId, (m) => ({ ...m, resolved: data as ResolvedInfo }))
                 break
+              case 'filters':
+                patch(botId, (m) => ({ ...m, filters: data as Filters }))
+                break
               case 'error':
                 patch(botId, (m) => ({ ...m, error: (data as { message: string }).message }))
                 break
               case 'done': {
                 const d = data as DoneEvent
+                answered = d.outcome === 'answered'
                 patch(botId, (m) => ({
                   ...m,
                   at: Date.now(),
@@ -180,7 +187,9 @@ export function ChatPage() {
                   err instanceof ChatHttpError && err.busy
                     ? busyMessage(err.message, err.retryAfter)
                     : err instanceof ChatHttpError
-                      ? `The assistant couldn't take that question (${err.message}).`
+                      ? fromFilters
+                        ? err.message
+                        : `The assistant couldn't take that question (${err.message}).`
                       : 'The assistant is unreachable right now. Please try again in a moment.',
               },
         )
@@ -188,11 +197,40 @@ export function ChatPage() {
         patch(botId, (m) => ({ ...m, pending: false }))
         abortRef.current = null
         setBusy(false)
-        inputRef.current?.focus()
+        if (!fromFilters) inputRef.current?.focus()
       }
+      return answered
     },
     [busy, chatId, patch],
   )
+
+  const send = useCallback(
+    async (text: string) => {
+      const question = text.trim().slice(0, MAX_CHARS)
+      if (!question || busy) return
+      setInput('')
+      await run(question, { message: question })
+    },
+    [busy, run],
+  )
+
+  // Changed filters: a new turn of the conversation, so the answer they came from stays as it is.
+  const applyFilters = useCallback(
+    (before: FilterState | null, after: FilterState, options: FilterOptions) =>
+      run(changeText(before, after, options), { filters: after }),
+    [run],
+  )
+
+  // Filters without a question first. They need no AI quota.
+  const [startState, setStartState] = useState<FilterState | null>(null)
+  const [startFailed, setStartFailed] = useState(false)
+  const openStart = () => {
+    setStartFailed(false)
+    loadOptions().then(
+      (o) => setStartState(o.start),
+      () => setStartFailed(true),
+    )
+  }
 
   // Leave the open chat: stop any answer in progress and save what's there first.
   const openChat = (id: string, next: ChatMessage[]) => {
@@ -207,6 +245,7 @@ export function ChatPage() {
     setChatId(id)
     setMessages(next)
     setPanel(null)
+    setStartState(null)
     setDrawerOpen(false)
     setInput('')
     inputRef.current?.focus()
@@ -306,6 +345,21 @@ export function ChatPage() {
                 </button>
               ))}
             </div>
+            {startState ? (
+              <FilterBar
+                filters={{ basis: 'start', state: startState }}
+                busy={busy}
+                startOpen
+                onApply={applyFilters}
+              />
+            ) : (
+              <p className="ask-filter-start">
+                <button type="button" className="chip" onClick={openStart}>
+                  Choose filters instead
+                </button>
+                {startFailed && <span role="alert">The filters can't be loaded right now.</span>}
+              </p>
+            )}
             <p className="page-header-note forecast-help">
               For the most precise forecast answer, specify one area, one crime type and exact
               dates. Here, per-crime forecasts for a precinct, council district or neighborhood
@@ -334,6 +388,8 @@ export function ChatPage() {
                 key={m.id}
                 message={m}
                 onExpand={setPanel}
+                busy={busy}
+                onApplyFilters={applyFilters}
                 onFeedback={(id, value) => patch(id, (x) => ({ ...x, feedback: value }))}
               />
             ),

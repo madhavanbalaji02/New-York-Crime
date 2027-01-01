@@ -30,6 +30,7 @@ from nyc_crime_rag import (
     counted,
     diagnostics,
     factual,
+    filters,
     forecast_answer,
     forecast_slots,
     labels,
@@ -123,6 +124,8 @@ class Turn(TypedDict, total=False):
 class State(TypedDict, total=False):
     # input (per run)
     message: str
+    filters: dict | None  # a changed set of filters (filters.State) instead of a message: no planner
+    filtered: dict | None  # the same, for the steps after the plan
     # persisted across turns (checkpointer)
     turns: list[Turn]
     # per run
@@ -169,6 +172,7 @@ class State(TypedDict, total=False):
     reuse_places: bool
     semantics: dict  # ResultSemantics.as_dict() of the result
     params: dict  # bound query parameters (compiled path)
+    sql: str | None  # the compiled statement before its values are written in
     description: dict  # exact parameters of a compiled query
     validation: dict  # {"status": passed | regenerated | data_only, "problems": [...]}
     caveats: list[str]
@@ -277,10 +281,11 @@ _RESET = {
     "language": None, "query": None, "columns": [], "rows": [], "truncated": False,
     "attempts": 0, "error": None, "outcome": "", "answer": "", "chart": None,
     "contract_violation": False, "agreed": None,
-    "visit": None, "pattern": None, "semantics": {}, "params": {}, "description": {},
+    "visit": None, "pattern": None, "semantics": {}, "params": {}, "sql": None, "description": {},
     "validation": {}, "caveats": [], "preset_places": None,
     "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
     "evaluation": [], "partial_note": None, "parts": {}, "let_go": [], "declined": [], "alternative": None,
+    "filters": None, "filtered": None,
 }
 
 # Outcomes that commit the turn's proposed conversation state (forecast_slots, last). Every
@@ -423,6 +428,8 @@ def _explicit_plan(explicit: forecast_slots.Explicit) -> Plan:
 
 
 async def plan_node(state: State) -> dict:
+    if state.get("filters"):
+        return await _filter_turn(state)
     emit("status", {"step": "planning"})
     if safety.personal_safety_request(state["message"]):
         # api.chat answers these before the graph; the same rule holds here: no model, no query.
@@ -645,6 +652,20 @@ async def plan_node(state: State) -> dict:
             "quant": req.as_dict() if planned.get("intent") == "forecast" else {}}
 
 
+async def _filter_turn(state: State) -> dict:
+    """The plan of a changed set of filters. Code only: the values are the plan, nothing is read from words."""
+    ctx, chosen = await data_context(), filters.State.model_validate(state["filters"])
+    if why := filters.problem(chosen, ctx):  # checked by the API already; a stored or other caller is not trusted
+        log.error("filters refused in the plan step")
+        raise filters.NotPossible(why)
+    before = (state.get("last") or {}).get("semantic") or {}
+    text = filters.summary(chosen)
+    plan = {**filters.to_plan(chosen, "es" if before.get("language") == "es" else "en"), "clarification": None, "standalone_question": text}
+    turn_metrics().set(planner="filters", follow_up=False, dataset_version=ctx.get("dataset_version"))
+    return {**_RESET, "message": "", "plan": plan, "context": ctx, "follow_up": [], "reuse_places": False, "period_note": None,
+            "turn_slots": {}, "preset_places": filters.places(chosen), "quant": {}, "filtered": {"state": chosen.model_dump(mode="json"), "text": text}}
+
+
 def _updated(ctx: dict, previous: dict, had: list[dict], change: state_updates.Read, message: str) -> dict:
     """The plan of the question before with the updates of this message. What it does not name is the same as before."""
     plan = {**previous, **change.changes, "clarification": None, "scope_note": "", "refers_to_previous_result": True,
@@ -770,7 +791,7 @@ async def route_node(state: State) -> dict:
     seen: set = set()  # "the 40th and 75th precincts" can name one area twice
     places = [p for p in places if (k := (p["primary"]["profile_id"], bool(p.get("cut")), bool(p.get("point"))))
               not in seen and not seen.add(k)]
-    if intent == "data" and not plan.get("clarification") and not unresolved:
+    if intent == "data" and not plan.get("clarification") and not unresolved and not state.get("filtered"):
         had = ((state.get("last") or {}).get("semantic") or {}).get("dimensions") or [] if state.get("follow_up") else []
         plan = semantic.drop_single_values(plan, places, state.get("message", ""), *plan_period(plan, ctx), had=tuple(had))
         plan = semantic.drop_unasked(plan, state.get("message", ""), had=tuple(had))
@@ -789,7 +810,7 @@ async def route_node(state: State) -> dict:
             and places \
             else "safety"
     turn_metrics().set(route=route)
-    if route not in ("none", "clarify", "safety") and (state.get("period_note") or places):
+    if route not in ("none", "clarify", "safety") and not state.get("filtered") and (state.get("period_note") or places):
         # Show how the question was read before the answer arrives.
         emit_public("resolved", {
             "period": (f"{plan['time_start']} to {plan['time_end']}"
@@ -1013,16 +1034,17 @@ async def compiled_analyst(state: State) -> dict:
     problems = contract.violations(plan, columns, compiled.semantics, compiled.description)
     if state.get("agreed") and agree.MODE == "C":
         problems = [*problems, *agree.query_problems(state["agreed"], plan, places, compiled.sql, compiled.params)]
+    if state.get("filtered"):
+        problems = [*problems, *filters.uncovered(filters.State.model_validate(state["filtered"]["state"]), compiled.description, compiled.params)]
     if problems:
         # The rows answer a different question than the plan asked: never write an answer
         # from them (plan fields and column names only in the log, never the question).
         log.error("compiled result does not have the shape the plan asks for: %s", problems)
         return _contract_failure(attempts=1)
-    got = await _retrieve(plan["standalone_question"], examples=0, glossary=2,
-                          places=state.get("places", []))
+    got = {} if state.get("filtered") else await _retrieve(plan["standalone_question"], examples=0, glossary=2, places=state.get("places", []))
     caveats = list(compiled.description.get("notes") or []) + _dataset_caveats(plan, ctx)
     return {**got, "language": "sql", "query": postgres.render(compiled.sql, compiled.params),
-            "params": compiled.params, "description": compiled.description,
+            "params": compiled.params, "description": compiled.description, "sql": compiled.sql,
             "semantics": compiled.semantics.as_dict(), "columns": columns, "rows": rows,
             "truncated": truncated, "attempts": 1, "outcome": "answered", "caveats": caveats}
 
@@ -1747,10 +1769,34 @@ def _last(state: State, plan: dict, rows: list[dict], columns: list[str]) -> dic
         # What the answer covers: a stored answer is replayed only for a question it covers.
         **({"covers": scope.Covered.of(state["description"]).as_dict()}
            if (state.get("description") or {}).get("area_keys") is not None else {}),
-        "top": _top(state, plan, columns, rows), "shown": _shown(plan, columns, rows),
+        "top": _top(state, plan, columns, rows), "shown": _shown(plan, columns, rows), "filters": _filters_of(state, plan),
         **({"period_source": forecast_slots.period_source(state["turn_slots"])}
            if plan.get("intent") == "forecast" and state.get("turn_slots") else {}),
     }
+
+
+def _filters_of(state: State, plan: dict) -> dict | None:
+    """The filters that are exactly the query of this answer, or None."""
+    if state.get("route") != "compiled" or not state.get("sql"):
+        return None
+    got = filters.of_turn(plan, state.get("places") or [], state["context"], state["sql"], state.get("params") or {})
+    return got.model_dump(mode="json") if got else None
+
+
+def _offered(state: State, plan: dict, outcome: str) -> dict | None:
+    """The filters shown with this turn. Beside an answer: its own. Beside a question back: those of
+    the last answer, or of all reported crime, never a guess at what the message meant."""
+    if outcome == "answered":
+        own = _filters_of(state, plan)
+        return {"basis": "answer", "state": own} if own else None
+    if outcome not in ("clarify", "unavailable") or plan.get("intent") != "data" or not state.get("context") or state.get("route") == "safety" or \
+            resolve.privacy_request(state.get("message", "")):
+        return None
+    ctx, last = state["context"], (state.get("last") or {}).get("filters")
+    with contextlib.suppress(ValueError):
+        if last and not filters.problem(filters.State.model_validate(last), ctx):
+            return {"basis": "previous", "state": last}
+    return {"basis": "start", "state": filters.start(ctx).model_dump(mode="json")}
 
 
 def _shown(plan: dict, columns: list[str], rows: list[dict]) -> dict | None:
@@ -1911,7 +1957,11 @@ async def answer(state: State) -> dict:
         emit("chart", chart)
     turn_metrics().set(validation=validation["status"])
 
-    turn: Turn = {"question": state["message"], "standalone_question": plan["standalone_question"],
+    offered = _offered(state, plan, outcome)
+    if offered:
+        emit_public("filters", offered)
+    asked = (state.get("filtered") or {}).get("text") or state["message"]
+    turn: Turn = {"question": asked, "standalone_question": plan["standalone_question"],
                   "route": state.get("route", ""), "language": state.get("language") or "",
                   "query": "" if gap else state.get("query") or "", "row_count": len(rows),
                   "answer": text[:600]}

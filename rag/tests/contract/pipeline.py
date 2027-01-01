@@ -59,7 +59,7 @@ class _Conn:
 
 
 def converse(cur, turns, writer=None, patch=None, graph_down=None) -> list[SimpleNamespace]:
-    """turns: [(message, planner reply)]. `cur` is a cursor on the made-up database.
+    """turns: [(message, planner reply)], or ("", {"filters": ...}) for changed filters. `cur` is a cursor on the made-up database.
 
     Answers with figures are written by code, as in production. With a `writer`, the code-written
     answer is switched off and the writer's text goes through the validator instead: that is how the
@@ -103,6 +103,7 @@ def converse(cur, turns, writer=None, patch=None, graph_down=None) -> list[Simpl
 
     async def invoke(model, _messages):
         assert model.plan, "a model was asked for something other than a plan"
+        assert "filters" not in now["plan"], "a model was asked about filters"
         return agent.Plan(**({"places": [], "crime_types": [], "intent": "data",
                               "standalone_question": now["message"]} | now["plan"]))
 
@@ -129,7 +130,7 @@ def converse(cur, turns, writer=None, patch=None, graph_down=None) -> list[Simpl
             for message, plan in turns:
                 now.update(message=message, plan=plan)
                 sent.clear()
-                f = await g.ainvoke({"message": message}, {"configurable": {"thread_id": "t"}, "recursion_limit": 25})
+                f = await g.ainvoke({"message": message, "filters": plan.get("filters")}, {"configurable": {"thread_id": "t"}, "recursion_limit": 25})
                 out.append(SimpleNamespace(
                     answer=f["answer"], outcome=f["outcome"], route=f.get("route"),
                     status=(f.get("validation") or {}).get("status"),
