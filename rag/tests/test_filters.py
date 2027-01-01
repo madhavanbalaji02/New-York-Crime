@@ -113,6 +113,36 @@ def test_every_value_and_pair_gives_the_independent_count(cur):
     assert right > 1200 and refused < right
 
 
+TWO = sweep.a(("borough", "Queens"), ("borough", "Bronx"))
+
+
+@pytest.mark.parametrize("s, words", [
+    ({"areas": TWO, "together": True}, "in Queens and the Bronx in 2024"), ({"areas": TWO}, "than"),
+    ({"compare_year": 2023}, "in 2023 to"), ({"compare_year": 2021}, "in 2021 to"),
+    ({"measure": "rate", "split": ["borough"], "compare_year": 2023}, "highest rate in 2024"),
+    ({"measure": "rate", "split": ["borough"], "compare_year": 2021}, "highest rate in 2024"),
+    ({"left_out": sweep.a(("borough", "Queens"))}, "except Queens")])
+def test_a_supported_combination_is_answered_not_refused(cur, s, words):
+    """A filter lost on the way to the query is refused, which is safe but would leave it unusable."""
+    assert filters.problem(st(**s), CTX) is None
+    [t] = pipeline.converse(cur, [("", {"filters": dump(**s)})])
+    assert t.outcome == "answered" and words in t.answer, t.answer
+    assert shown(t) == {"basis": "answer", "state": dump(**s)}
+
+
+def test_places_left_out_are_in_the_plan_a_later_question_builds_on():
+    assert filters.to_plan(st(left_out=TWO))["cut_places"] == ["Queens", "Bronx"]
+
+
+def test_filters_are_shown_only_for_exactly_the_query_that_ran():
+    s = st(crimes=["Robbery"], areas=TWO)
+    plan, where, ran = filters.to_plan(s), filters.places(s), filters.compiled(s, CTX)
+    assert filters.of_turn(plan, where, CTX, ran.sql, ran.params) == s
+    assert filters.of_turn(plan, where, CTX, ran.sql + " ", ran.params) is None
+    key = next(iter(ran.params))
+    assert filters.of_turn(plan, where, CTX, ran.sql, {**ran.params, key: "other"}) is None
+
+
 @pytest.mark.parametrize("lost", ["crime_types", "law_category", "completed", "subway_premises", "sex", "age_group", "role", "time_start", "time_end",
                                   "dimensions", "top_n", "sort", "metric", "dataset", "shooting_measure"])
 def test_a_limit_lost_between_the_filters_and_the_query_is_found(monkeypatch, lost):

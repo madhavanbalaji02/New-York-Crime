@@ -168,8 +168,6 @@ def to_plan(s: State, language: str = "en") -> dict:
             plan["comparison"] = "previous_year"
         else:
             plan |= {"comparison": "between_periods", "time_start": f"{s.compare_year}-01-01"}
-        if rate and s.split:
-            plan["ranking_period"] = s.end.year
     return plan
 
 
