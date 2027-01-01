@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -133,10 +134,15 @@ SHOOTING_VICTIMS = Source(
     borough="s.borough", precinct="s.precinct", nta="s.nta_code",
     council="s.council_district", hour="s.hour", noun="shooting records")
 DEMOGRAPHICS = Source(
-    "complaint_demographics", "d", "sum(d.complaints)", "complaints", None, "d.year",
+    "complaint_demographics", "d", "coalesce(sum(d.complaints), 0)", "complaints", None, "d.year",
     "d.crime_type_clean", "d.crime_category", None, "d.borough", "d.precinct",
     age_group="d.age_group", sex="d.sex", race="d.race", role="d.role",
     noun="victim and suspect profiles")
+
+# A record without the value a list is split by is counted in a row of its own, so that the rows
+# add up to the total. The row comes last and is never named as the highest or the lowest.
+NOT_RECORDED, OTHER_SEX, UNKNOWN = "Not recorded", "Other or not recorded", "Unknown"
+UNRECORDED = (NOT_RECORDED, OTHER_SEX, UNKNOWN, "UNKNOWN")
 
 POPULATION = {
     "precinct": ("precinct_names", "precinct_id", "precinct_name", None),
@@ -397,22 +403,33 @@ class _Dim:
     names_sql: str | None = None  # area breakdowns: SELECT key, name [, population, kind] ...
     replaces_scope: bool = False  # the borough is applied through the areas it contains
     partial: bool = False  # rows are parts of areas: only the areas with a record are listed
+    open_where: tuple[str, ...] | None = None  # the same as `where`, with the records that have no such area
+
+
+def _last(key: str, dim: str) -> list[str]:
+    """The ORDER BY part that keeps the row of records without a value last."""
+    return [] if dim in PERIOD_DIMENSIONS else [f"{key} IN ({', '.join(repr(u) for u in UNRECORDED)})"]
+
+
+def _no_area(i: str, value: str) -> str:
+    """The rest of SELECT: what the query counted for records that belong to no area of the list."""
+    return f"coalesce(sum({value}), 0)::bigint AS v FROM r WHERE NOT EXISTS (SELECT 1 FROM n WHERE n.key = {i})"
 
 
 def _sex_label(src: Source) -> str:
     if not src.sex_values:
-        return str(src.sex)
+        return f"coalesce({src.sex}, '{OTHER_SEX}')"
     cases = " ".join(f"WHEN '{raw}' THEN '{word}'" for word, raw in src.sex_values)
-    return f"CASE {src.sex} {cases} ELSE 'Other or not recorded' END"  # "U" and empty: a row, never dropped
+    return f"CASE {src.sex} {cases} ELSE '{OTHER_SEX}' END"  # "U" and empty: a row, never dropped
 
 
 def _age_label(src: Source) -> str | None:
     """The arrest records have empty ages and a few that are no age group ("895"). Both are a row,
     named as in the victim and suspect records, so that the rows add up to all arrests."""
     if src is not ARRESTS:
-        return src.age_group
+        return src.age_group and f"coalesce({src.age_group}, '{UNKNOWN}')"
     known = ", ".join(f"'{a}'" for a in ("<18", "18-24", "25-44", "45-64", "65+"))
-    return f"CASE WHEN {src.age_group} IN ({known}) THEN {src.age_group} ELSE 'Unknown' END"
+    return f"CASE WHEN {src.age_group} IN ({known}) THEN {src.age_group} ELSE '{UNKNOWN}' END"
 
 
 def _dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: list[dict] | None = None,
@@ -435,8 +452,10 @@ def _dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: list[di
         if not e:
             raise _Unsupported(f"the {src.noun} have no time of day")
         return _Dim(dim, e, e)
-    col = {"crime_type": src.crime_type, "crime_category": src.category, "law_category": src.law,
-           "age_group": _age_label(src), "sex": src.sex and _sex_label(src), "race": src.race}.get(dim)
+    def text(c: str | None) -> str | None:
+        return c and f"coalesce({c}, '{NOT_RECORDED}')"
+    col = {"crime_type": text(src.crime_type), "crime_category": text(src.category), "law_category": text(src.law),
+           "age_group": _age_label(src), "sex": src.sex and _sex_label(src), "race": text(src.race)}.get(dim)
     if not col:
         raise _Unsupported(f"the {src.noun} have no breakdown by {dim.replace('_', ' ')}")
     return _Dim(dim, col, col)
@@ -449,6 +468,7 @@ def _area_dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: li
     col = _area_column(src, dim)
     b.use(f"by {dim}")
     where, keep, replaces, partial = [f"{col} IS NOT NULL"], [], False, False
+    loose: list[str] | None = []  # None: every record of the list is in one of its areas
     if dim == "borough":
         table = ("(SELECT borough AS key, borough AS name, sum(population) AS population, "
                  "'residential' AS kind, borough FROM neighborhood_names GROUP BY borough)")
@@ -461,6 +481,7 @@ def _area_dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: li
     if listed is not None:
         ids = b.bind([_area_value(a) for a in listed])
         where.append(f"{col} = ANY({ids})")
+        loose = None
         keep.append(f"z.key = ANY({ids})")
         b.use("listed")
     if scope.areas:
@@ -486,6 +507,11 @@ def _area_dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: li
             else:
                 keep.append(f"z.borough = {boro}")
             where.append(f"{col} IN (SELECT z.key FROM {table} z WHERE {keep[-1]})")
+            if loose is not None:
+                loose += [*where[1:-1], f"({where[-1]} OR {col} IS NULL AND {src.borough} = {boro})"]
+                if not populated:
+                    b.note(f"Each {KIND_NOUN[dim]} is counted whole. A few records name an area but no borough, so the "
+                           f"rows can add up to slightly more than the figure for {parent['name']} itself.")
             replaces = True
             b.use("areas")
         elif kinds == {dim} and scope.mode != "within":
@@ -505,6 +531,8 @@ def _area_dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: li
             keep.append(f"z.borough <> {boro} AND z.key <> ALL({split}::int[])" if dim != "neighborhood"
                         else f"z.borough <> {boro}")
             where.append(f"{col} IN (SELECT z.key FROM {table} z WHERE {keep[-1]})")
+            if loose is not None:
+                loose.append(f"({where[-1]} OR {col} IS NULL AND {src.borough} IS DISTINCT FROM {boro})")
             if dim == "council_district" and geo.split_districts(c["name"]):
                 b.note(f"Council districts {_numbers(geo.split_districts(c['name']))} lie partly in "
                        f"{c['name']} and are left out of the list.")
@@ -515,7 +543,9 @@ def _area_dimension(src: Source, dim: str, scope: Scope, b: _Builder, listed: li
                                "I can give the total without it.")
     names = (f"SELECT z.key, {label} AS name, z.population, z.kind FROM {table} z"
              + (f" WHERE {' AND '.join(keep)}" if keep else ""))
-    return _Dim(dim, col, "name", tuple(where), names, replaces, partial)
+    if populated and not scope.areas and listed is None:
+        b.note(f"Records with no recorded {KIND_NOUN[dim]} are in no row, because a rate needs an area's residents.")
+    return _Dim(dim, col, "name", tuple(where), names, replaces, partial, None if loose is None else tuple(loose))
 
 
 def _inside(scope: Scope) -> str:
@@ -560,9 +590,10 @@ def _count(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
     if not dims:
         return (f"SELECT {src.value_sql} AS {v} FROM {src.table} {src.alias} " \
                f"WHERE {' AND '.join(where)}"), sem
-    for d in dims:
-        where += d.where or (f"{d.key} IS NOT NULL",)
     area = next((d for d in dims if d.names_sql), None)
+    rest = area is not None and area.open_where is not None  # a row for the records in none of the areas
+    for d in dims:
+        where += (d.open_where or ()) if d is area and rest else d.where or (f"{d.key} IS NOT NULL",)
     if sum(d.names_sql is not None for d in dims) > 1:
         raise _Unsupported("I can break a figure down by one kind of area at a time")
     keys = ", ".join(f"{d.key} AS k{i}" for i, d in enumerate(dims))
@@ -579,7 +610,7 @@ def _count(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
             sort.append("n.name")
         else:
             cols.append(f"r.k{i} AS {d.name}")
-            sort.append(f"r.o{i}" if d.name == "day_of_week" else f"r.k{i}")
+            sort += [*_last(f"r.k{i}", d.name), f"r.o{i}" if d.name == "day_of_week" else f"r.k{i}"]
     if area:
         ctes.append(f"n AS ({area.names_sql})")
         if len(dims) == 1:
@@ -597,8 +628,6 @@ def _count(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
                            "\"fewest\" ranking.")
         else:
             join = f"FROM r JOIN n ON n.key = r.k{i_area}"
-        if not scope.areas and listed is None:
-            b.note("Records with no published location are in the citywide total but in no area's row.")
     elif len(dims) == 1 and names[0] in PERIOD_DIMENSIONS:
         domain = _domain(names[0], start, end, b)
         if domain:  # the whole period domain, so zeros are real rows
@@ -607,13 +636,24 @@ def _count(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
             cols, sort = [f"d.{names[0]} AS {names[0]}"], ["d.ord" if names[0] == "day_of_week"
                                                           else f"d.{names[0]}"]
             sem.complete_domain = names[0]
+    if rest:
+        others = [(f"r.k{i}", d, i) for i, d in enumerate(dims) if d is not area]
+        cells = [f"'{NOT_RECORDED}' AS {d.name}" if d is area else f"r.k{i} AS {d.name}" for i, d in enumerate(dims)]
+        days = [f"r.o{i} AS o{i}" for _k, d, i in others if d.name == "day_of_week"]
+        group = ", ".join([k for k, _d, _i in others] + [d.split(" AS ")[0] for d in days])
+        ctes.append(f"j AS (SELECT {', '.join([*cols, *days])}, {value} AS v {join} UNION ALL "
+                    f"SELECT {', '.join([*cells, *days])}, {_no_area(f'r.k{i_area}', 'r.v')}"
+                    f"{f' GROUP BY {group}' if group else ''} HAVING sum(r.v) > 0)")
+        cols, value, join = [f"j.{d.name}" for d in dims], "j.v", "FROM j"
+        sort = [x for i, d in enumerate(dims) for x in (*_last(f"j.{d.name}", d.name), f"j.o{i}" if d.name == "day_of_week" else f"j.{d.name}")]
+    last = [x for x in sort if " IN (" in x]
     order = ", ".join(sort)
     sql = f"WITH {', '.join(ctes)} SELECT {', '.join(cols)}, {value} AS {v} {join} "
     if _ranked(plan):
-        sql += f"ORDER BY {v} {_direction(plan)}, {order}{_limit(plan, b)}"
+        sql += f"ORDER BY {', '.join([*last, f'{v} {_direction(plan)}'])}, {order}{_limit(plan, b)}"
         sem.order_by, sem.complete_domain = v, None
     elif plan.get("sort") and plan.get("metric") != "trend":
-        sql += f"ORDER BY {v} {_direction(plan)}, {order}"
+        sql += f"ORDER BY {', '.join([*last, f'{v} {_direction(plan)}'])}, {order}"
         sem.order_by = v
         b.use("sort")
     else:
@@ -687,8 +727,8 @@ def _rate(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
                f"round(100000.0 * c.{v} / NULLIF({pop}, 0), 1) AS {rate_col} FROM c ORDER BY ")
         if _ranked(plan) or plan.get("sort"):
             sem.order_by = rate_col
-            return sql + f"{rate_col} {_direction(plan)}, c.o{_limit(plan, b)}", sem
-        return sql + "c.o", sem
+            return sql + f"{', '.join([*_last('c.k', d.name), f'{rate_col} {_direction(plan)}'])}, c.o{_limit(plan, b)}", sem
+        return sql + ", ".join([*_last("c.k", d.name), "c.o"]), sem
     d = _dimension(src, dims[0], scope, b, listed, populated=True)
     where = _filters(src, plan, b, start, end, scope.cuts_only if d.replaces_scope else scope, ctx)
     # Areas with almost no residents (parks, cemeteries, airports) and Rikers Island (whose
@@ -850,6 +890,12 @@ def _share_words(src: Source, plan: dict, scope: Scope, part: list[str]) -> str:
     return f"Part: {words(part)}. Whole: all {src.noun}{f' ({rest})' if rest else ' citywide'}."
 
 
+def _value_where(src: Source, cond: str) -> str:
+    """The figure for the records that meet `cond`, 0 when there are none."""
+    inner = re.fullmatch(r"coalesce\((sum\(.+?\)), 0\)", src.value_sql)
+    return f"coalesce({inner[1] if inner else src.value_sql} FILTER (WHERE {cond}), 0)"
+
+
 def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
            listed=None) -> tuple[str, ResultSemantics]:
     """A part over its whole. The part's own limits apply to the part only; everything else
@@ -864,8 +910,9 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
     where = _filters(src, plan, b, start, end,
                      whole_scope.cuts_only if d and d.replaces_scope else whole_scope, ctx, skip=tuple(part))
     group = ""
+    rest = d is not None and d.names_sql is not None and d.open_where is not None and not part
     if d:
-        where += d.where or (f"{d.key} IS NOT NULL",)
+        where += (d.open_where or ()) if rest else d.where or (f"{d.key} IS NOT NULL",)
         group = f" GROUP BY {d.key}"
     if part:
         conds = [c for k in part if k != "areas" and (c := _condition(src, plan, b, k))]
@@ -875,7 +922,7 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
         b.use("share_part")
         b.note(_share_words(src, plan, scope, part))
         key = f"{d.key} AS k, " if d else ""
-        inner = (f"SELECT {key}coalesce({src.value_sql} FILTER (WHERE {cond}), 0) AS matching, "
+        inner = (f"SELECT {key}{_value_where(src, cond)} AS matching, "
                  f"{src.value_sql} AS whole FROM {src.table} {src.alias} "
                  f"WHERE {' AND '.join(where)}{group}")
         sem = ResultSemantics({
@@ -902,8 +949,12 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, scope: Scope, ctx,
     if d.names_sql:
         ctes += f", n AS ({d.names_sql})"
         name, join = "n.name", "FROM r JOIN n ON n.key = r.k"
+    if rest:
+        ctes += (f", j AS (SELECT n.name AS k, r.whole {join} UNION ALL SELECT '{NOT_RECORDED}', {_no_area('r.k', 'r.whole')} "
+                 "HAVING sum(r.whole) > 0)")
+        name, join = "r.k", "FROM j r"
     sql = (f"WITH {ctes} SELECT {name} AS {d.name}, {cols} {join} "
-           f"ORDER BY {order} {_direction(plan)}, 1")
+           f"ORDER BY {', '.join([*_last(name, d.name), f'{order} {_direction(plan)}'])}, 1")
     b.use("sort")
     if plan.get("top_n"):
         sql += _limit(plan, b)
@@ -1018,9 +1069,10 @@ def _change_by(src: Source, plan: dict, b: _Builder, earlier: Window, later: Win
                            "Records run from 2006 to the latest published date.")
     d = _dimension(src, dim, scope, b, listed)
     ctes = []
+    rest = d.names_sql is not None and d.open_where is not None
     for a, w in (("e", earlier), ("l", later)):
         where = [*_filters(src, plan, b, w.start, w.end, scope.cuts_only if d.replaces_scope else scope, ctx),
-                 *(d.where or (f"{d.key} IS NOT NULL",))]
+                 *((d.open_where or ()) if rest else d.where or (f"{d.key} IS NOT NULL",))]
         ctes.append(f"{a} AS (SELECT {d.key} AS k, {src.value_sql} AS v FROM {src.table} {src.alias} "
                     f"WHERE {' AND '.join(where)} GROUP BY {d.key})")
     if d.names_sql:
@@ -1032,7 +1084,9 @@ def _change_by(src: Source, plan: dict, b: _Builder, earlier: Window, later: Win
         name, join = "coalesce(e.k, l.k)", "FROM e FULL JOIN l ON l.k = e.k"
     e, n = "coalesce(e.v, 0)", "coalesce(l.v, 0)"
     diff = f"{v}_change"
-    ctes.append(f"r AS (SELECT {name} AS name, {e} AS e, {n} AS l {join})")
+    lost = [f"(SELECT coalesce(sum(x.v), 0)::bigint FROM {a} x WHERE NOT EXISTS (SELECT 1 FROM n WHERE n.key = x.k))" for a in "el"]
+    row = f" UNION ALL SELECT * FROM (SELECT '{NOT_RECORDED}' AS name, {lost[0]} AS e, {lost[1]} AS l) u WHERE u.e + u.l > 0" if rest else ""
+    ctes.append(f"r AS (SELECT {name} AS name, {e} AS e, {n} AS l {join}{row})")
     sql = (f"WITH {', '.join(ctes)} SELECT r.name AS {d.name}, "
            f"{b.bind(earlier.label)}::text AS earlier_period, r.e AS earlier_{v}, "
            f"{b.bind(later.label)}::text AS later_period, r.l AS later_{v}, "
@@ -1047,7 +1101,7 @@ def _change_by(src: Source, plan: dict, b: _Builder, earlier: Window, later: Win
     by_percent = bool(plan.get("rank_by_percent"))
     b.use("rank_by_percent", "sort")
     sem.order_by = "percent_change" if by_percent else diff
-    sql += f"ORDER BY {sem.order_by} {_direction(plan)} NULLS LAST, r.name"
+    sql += f"ORDER BY {', '.join([*_last('r.name', dim), f'{sem.order_by} {_direction(plan)}'])} NULLS LAST, r.name"
     # A named list of areas is shown whole unless the question asks for its top few.
     if plan.get("top_n") or (_ranked(plan) and listed is None):
         sql += _limit(plan, b)
@@ -1070,8 +1124,9 @@ def _arrest_ratio(src: Source, plan: dict, b: _Builder, start, end, scope: Scope
         where = _filters(s, plan, b, start, end, scope, ctx)
         if dims:
             d = _dimension(s, dims[0], CITY, b)
-            parts.append(f"SELECT {d.key} AS k, count(*) AS n FROM {s.table} {s.alias} "
-                         f"WHERE {' AND '.join(where)} AND {d.key} IS NOT NULL GROUP BY {d.key}")
+            key = d.key if dims[0] == "year" else f"coalesce({d.key}, '{NOT_RECORDED}')"
+            parts.append(f"SELECT {key} AS k, count(*) AS n FROM {s.table} {s.alias} "
+                         f"WHERE {' AND '.join(where)} GROUP BY {key}")
         else:
             parts.append(f"SELECT count(*) AS n FROM {s.table} {s.alias} "
                          f"WHERE {' AND '.join(where)}")
@@ -1087,14 +1142,17 @@ def _arrest_ratio(src: Source, plan: dict, b: _Builder, start, end, scope: Scope
         return (f"WITH a AS ({parts[0]}), c AS ({parts[1]}) SELECT a.n AS arrests, "
                 f"c.n AS complaints, {ratio} FROM a CROSS JOIN c"), sem
     sem.columns[dims[0]] = ColumnSemantics(dims[0], "dimension")
-    order = "1"
+    last = _last("coalesce(c.k, a.k)", dims[0])
+    if last:  # two groups without a borough are not the same cases, so they have counts and no ratio
+        ratio = f"CASE WHEN NOT {last[0]} THEN {ratio.split(' AS ')[0]} END AS arrests_per_100_complaints"
+    order = [*last, "1"]
     if _ranked(plan) or plan.get("sort"):
-        order = f"arrests_per_100_complaints {_direction(plan)} NULLS LAST, 1"
+        order = [*last, f"arrests_per_100_complaints {_direction(plan)} NULLS LAST", "1"]
         sem.order_by = "arrests_per_100_complaints"
         b.use("sort")
-    sql = (f"WITH a AS ({parts[0]}), c AS ({parts[1]}) SELECT c.k AS {dims[0]}, "
-           f"coalesce(a.n, 0) AS arrests, c.n AS complaints, {ratio} "
-           f"FROM c LEFT JOIN a ON a.k = c.k ORDER BY {order}")
+    sql = (f"WITH a AS ({parts[0]}), c AS ({parts[1]}) SELECT coalesce(c.k, a.k) AS {dims[0]}, "
+           f"coalesce(a.n, 0) AS arrests, coalesce(c.n, 0) AS complaints, {ratio} "
+           f"FROM c FULL JOIN a ON a.k = c.k ORDER BY {', '.join(order)}")
     return sql + (_limit(plan, b) if plan.get("top_n") else ""), sem
 
 

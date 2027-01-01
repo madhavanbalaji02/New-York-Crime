@@ -1,5 +1,7 @@
 """The right answer to a frozen question, counted in plain Python from the made-up records.
 
+Records without the value a list is split by have a row of their own, with None as its value.
+
 Shares no code with the compiler, the planner checks or the graph: only `world.py`. The result is
 {row key: figure}; a row key is a tuple of the breakdown values, area rows as (kind, id).
 """
@@ -117,6 +119,8 @@ def _counts(e: dict, period: dict) -> dict:
         boros = {v for k, v in e.get("areas", []) if k == "borough"}
         for r in rows:
             k = _key(r, kind)
+            if k is None and _place(r, e):
+                out[None,] = out.get((None,), 0) + _n([r], e)
             if k is None or (k,) not in out:
                 continue
             # an area that lies wholly in the borough is counted whole; a split one, inside it
@@ -127,8 +131,7 @@ def _counts(e: dict, period: dict) -> dict:
     for r in rows:
         if _place(r, e):
             k = tuple(_key(r, d) for d in by)
-            if None not in k:
-                out[k] = out.get(k, 0) + _n([r], e)
+            out[k] = out.get(k, 0) + _n([r], e)
     return out
 
 
@@ -154,7 +157,7 @@ def answer(e: dict) -> dict:
     if m == "rate":
         if e.get("by"):
             return {"rows": {k: round(100000 * n / _population(k[0]), 1) for k, n in c.items()
-                             if _population(k[0]) >= 1000}, **top}
+                             if k != (None,) and _population(k[0]) >= 1000}, **top}
         return {"rows": {(): round(100000 * c[()] / _population(e["areas"][0]), 1)}, **top}
     if m == "arrest_ratio":
         a = _counts({**e, "data": "arrests"}, e)

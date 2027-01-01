@@ -88,6 +88,20 @@ export const FIELDS: Record<FilterKey, (keyof FilterState)[]> = {
 }
 export const KEYS = Object.keys(FIELDS) as FilterKey[]
 
+/** Why some choices are grey, in the server's words: one sentence for each reason. */
+export function whyNot(no: Record<string, string>, words: Record<string, string>, chosen: (string | null | undefined)[] = []): string | null {
+  const open = Object.keys(words).filter((v) => !chosen.includes(v))
+  const grey = open.filter((v) => no[v])
+  // "The shooting records have no breakdown by sex.", the same for age and race: said once.
+  const why = (v: string) => no[v].replace(/\bno breakdown by [^.]+\.$/, 'no such breakdown.')
+  const reasons = [...new Set(grey.map(why))]
+  if (!reasons.length) return null
+  if (reasons.length === 1 && grey.length === open.length) return reasons[0]
+  return reasons
+    .map((r) => `Not available now: ${grey.filter((v) => why(v) === r).map((v) => words[v]).join(', ')}. ${r}`)
+    .join(' ')
+}
+
 export const LABEL: Record<FilterKey, string> = {
   records: 'Records',
   measure: 'Measure',

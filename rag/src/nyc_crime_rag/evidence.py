@@ -218,7 +218,9 @@ def validate(answer: str, ev: Evidence, claims: list | None = None) -> list[str]
 
 
 def _fmt(v) -> str:
-    if isinstance(v, bool) or v is None:
+    if v is None:
+        return "no figure"  # outside the data: never "None", and not the same as 0
+    if isinstance(v, bool):
         return str(v)
     if isinstance(v, int) or (isinstance(v, float) and v.is_integer()):
         return f"{int(v):,}"
@@ -327,7 +329,7 @@ def data_only_answer(ev: Evidence) -> str:
     shown = _data_only_rows(ev)
     for r in ev.rows[:shown]:
         label = ", ".join(str(r.get(c)) for c in dim_cols)  # labels: 2024, not "2,024"
-        values = "; ".join(f"{c.replace('_', ' ')}: {_fmt(r.get(c))}" for c in metric_cols)
+        values = "; ".join(f"{c.replace('_', ' ')}: {'not defined' if r.get(c) is None and 'percent' in c else _fmt(r.get(c))}" for c in metric_cols)
         lines.append(f"- {label + ': ' if label else ''}{values}")
     if ev.row_count > shown:
         lines.append(f"({ev.row_count:,} rows in total; see the table.)")

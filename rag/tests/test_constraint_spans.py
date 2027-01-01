@@ -134,7 +134,7 @@ def test_a_place_only_the_planner_names_is_not_repeated_or_used(cur):
 @pytest.mark.parametrize("claims", [[], [{"text": "Which precincts", "kind": "aside"}]])
 def test_a_breakdown_the_planner_lost_is_given(cur, claims):
     r = ask(cur, "Which precincts in Brooklyn had the most robberies in 2024?", {**form(), "constraints": claims})
-    assert r.outcome == "answered" and len(r.table["rows"]) == 23, r.answer
+    assert r.outcome == "answered" and len([x for x in r.table["rows"] if x["precinct"] != "Not recorded"]) == 23, r.answer
 
 
 @needs_pg

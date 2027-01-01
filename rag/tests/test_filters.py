@@ -9,7 +9,7 @@ from contract import filter_sweep as sweep
 from contract import pipeline, world
 from pydantic import ValidationError
 
-from nyc_crime_rag import agent, answer_cache, api, filters, observability, response
+from nyc_crime_rag import agent, answer_cache, api, filters, limits, observability, response
 
 CTX = world.CTX
 DSN = os.environ.get("RAG_TEST_PG_DSN")
@@ -233,6 +233,36 @@ def test_a_question_back_shows_the_last_answers_filters_never_a_guess(cur):
     assert shown(t) == {"basis": "previous", "state": dump(areas=sweep.a(("borough", "Brooklyn")), crimes=["Robbery"], start="2023-01-01", end="2023-12-31")}
     first = pipeline.converse(cur, [("How many robberies when it rained in 2024?", {"crime_types": ["Robbery"]})])[0]
     assert shown(first) == {"basis": "start", "state": filters.start(CTX).model_dump(mode="json")}
+
+
+RAIN = ("How many robberies were there in Queens when it rained in 2024?", {"crime_types": ["Robbery"], "places": ["Queens"]})
+
+
+def test_an_answer_reached_through_the_filters_says_what_it_leaves_out(cur):
+    """A limit that got a question back must not vanish when the filters give a figure."""
+    queens = dump(areas=sweep.a(("borough", "Queens")), crimes=["Robbery"])
+    for before in ([], [(Q, ROB)]):
+        turns = pipeline.converse(cur, [*before, RAIN, ("", {"filters": queens}), ("", {"filters": {**queens, "crimes": ["Burglary"]}}), ("How many robberies were reported in Brooklyn in 2023?", ROB)])
+        asked, first, second, new = turns[-4:]
+        assert asked.outcome in ("clarify", "unavailable") and asked.table is None
+        for t in (first, second):  # also after a second change: the figure still does not hold it
+            assert t.outcome == "answered" and limits.NOT_IN_FILTERS in t.answer and t.answer.count("It is not part of this answer.") == 1, t.answer
+        assert limits.NOT_IN_FILTERS not in new.answer
+
+
+def test_a_question_of_ours_settled_by_the_filters_says_which_filters_count(cur):
+    told = {"refers_to_previous_result": True, "places": ["Queens"], "crime_types": ["Burglary"]}
+    queens = dump(areas=sweep.a(("borough", "Queens")), crimes=["Burglary"])
+    for note, want in (([], limits.NOT_AS_WRITTEN), ([limits.Declined("place", "Which one?", "")], limits.NOT_AS_WRITTEN),
+                       ([limits.Declined("words", 'I have no filter for "rain"', "the total")], limits.NOT_IN_FILTERS + ' (rain). It is')):
+        assert limits.filters_note(note).startswith(want)
+    _, asked, t = pipeline.converse(cur, [(Q, ROB), ("make it different", told), ("", {"filters": queens})])
+    assert asked.outcome == "clarify" and t.outcome == "answered" and limits.NOT_AS_WRITTEN in t.answer
+
+
+def test_an_ordinary_change_of_filters_has_no_such_note(cur):
+    for t in pipeline.converse(cur, [(Q, ROB), ("", {"filters": dump(subway=True)})]):
+        assert limits.NOT_AS_WRITTEN not in t.answer and limits.NOT_IN_FILTERS not in t.answer
 
 
 def test_a_refusal_that_is_not_about_figures_offers_no_filters(cur):

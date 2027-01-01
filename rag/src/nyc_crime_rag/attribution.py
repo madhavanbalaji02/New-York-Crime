@@ -142,7 +142,7 @@ def problems(answer: str, checked: list, ev, table: rules.Table) -> list[str]:
     """What the prose attaches to a figure that its query did not count."""
     out: list[str] = []
     cols, dims = set(ev.columns), set(table.dims())
-    order = re.findall(r"ORDER\s+BY\s+[\w.\"]+\s+(ASC|DESC)\b", ev.query or "", re.IGNORECASE)
+    order = re.findall(r"ORDER\s+BY\s+(?:[\w.\"(), ]+?\s+IN\s+\([^)]*\),\s+)?[\w.\"]+\s+(ASC|DESC)\b", ev.query or "", re.IGNORECASE)
     descending = order[-1].upper() == "DESC" if order else None
     span = rules.period_bounds(ev.period)
     windows = [w for w in [span, *(rules.period_bounds(v) for v in (ev.comparison or {}).values())] if w]

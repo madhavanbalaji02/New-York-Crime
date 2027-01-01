@@ -330,6 +330,19 @@ def without_note(declined: list[Declined]) -> str:
     return f"This is the figure without the limit that could not be applied{named}; it covers more than the part you first asked about."
 
 
+NOT_IN_FILTERS = "Your earlier message also asked for something the filters do not hold"
+NOT_AS_WRITTEN = "Your earlier message was not applied as written. This answer uses only the filters shown with it."
+
+
+def filters_note(declined: list[Declined]) -> str:
+    """Said under an answer reached through the filters after a question back: what it leaves out."""
+    if not any(d.offer for d in declined):
+        return NOT_AS_WRITTEN  # a question of ours, which the filters may have settled
+    words = list(dict.fromkeys(d.what.split('"')[1] for d in declined if d.offer and d.what.count('"') > 1))
+    named = f" ({' and '.join(words)})" if words else ""
+    return f"{NOT_IN_FILTERS}{named}. It is not part of this answer."
+
+
 def names_subject(message: str) -> bool:
     """The message says what to count, so it can stand alone."""
     return bool(accounting.NOUN.search(message) or semantic.crime_types_in(message))

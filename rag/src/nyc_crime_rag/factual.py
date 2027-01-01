@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from nyc_crime_rag import areas, evidence, scope
 from nyc_crime_rag import claims as claim_rules
+from nyc_crime_rag.compiler import UNRECORDED
 
 LISTED = 12  # rows written out; the table beside the answer has all of them
 DEFAULT_LIMIT = 10  # rows a ranking returns when the question names no number
@@ -375,11 +376,24 @@ def _whole_years(period: str | None) -> bool:
     return bool(re.fullmatch(r"\d{4}-01-01 to \d{4}-12-31", period or ""))
 
 
+def _unrecorded(c: _Ctx, i: int, dims: list[str]) -> bool:
+    return any(c.ev.rows[i].get(d) in UNRECORDED for d in dims)
+
+
+def _named(c: _Ctx, ids: list[int], dims: list[str]) -> list[int]:
+    """The rows that can be the highest or the lowest: "Not recorded" is no place, age or sex."""
+    return [i for i in ids if not _unrecorded(c, i, dims)] or ids
+
+
 def _breakdown(c: _Ctx, dims: list[str], col: str, message: str) -> list[str]:
     ev, about = c.ev, c.about
     ids = [i for i, r in enumerate(ev.rows) if isinstance(r.get(col), int | float)]
     if not ids:
         return [c.t(f"There are no published figures for {subject(c)} {_where(c)} {when(ev.period)}.", f"No hay cifras publicadas de {subject(c)} {_where(c)} {when(ev.period, True)}.")]
+    if all(_unrecorded(c, i, dims) for i in ids) and dims[0] not in _PERIODS:
+        unit = "%" if col == "share_pct" else ""
+        return [c.t(f"The records do not hold this breakdown for any of the {subject(c)} {_where(c)} {when(ev.period)}.",
+                    f"Los registros no tienen este desglose para {subject(c)} {_where(c)} {when(ev.period, True)}."), *_listed(c, ids, dims, lambda i: _cell(c, i, col, unit), False, True)]
     order, down = about.get("order_by"), about.get("sort") != "asc"
     cap = int(about.get("top_n") or DEFAULT_LIMIT)
     ranked = order == col
@@ -399,7 +413,9 @@ def _breakdown(c: _Ctx, dims: list[str], col: str, message: str) -> list[str]:
     at = f" {_where(c)} {when(ev.period, c.es)}".rstrip()
     lines = []
     values = [ev.rows[i][col] for i in ids]
-    top, low = _tied(c, ids, col, max(values)), _tied(c, ids, col, min(values))
+    named = _named(c, ids, dims)
+    best = [ev.rows[i][col] for i in named]
+    top, low = _tied(c, named, col, max(best)), _tied(c, named, col, min(best))
     asked = nth(message)
     if c.about.get("with_city"):  # the city holds the other rows: no ranking between them
         return [c.t(f"{_cap(thing or what)} {when(ev.period)}:", f"{_cap(thing or what)} {when(ev.period, True)}:"), *_listed(c, ids, dims, lambda i: _cell(c, i, col, unit), False, True)]
@@ -427,22 +443,26 @@ def _breakdown(c: _Ctx, dims: list[str], col: str, message: str) -> list[str]:
                         f"{_cap(what)} {_where(c)}: la misma cifra, {c.n(a, col)}, en {ev.rows[a]['year']} y {ev.rows[z]['year']}.")]
         return [c.t(f"{_cap(what)} {_where(c)} {'rose' if new > old else 'fell'} from {c.n(a, col)} in {ev.rows[a]['year']} to {c.n(z, col)} in {ev.rows[z]['year']}.",
                     f"{_cap(what)} {_where(c)}: la cifra {'subió' if new > old else 'bajó'} de {c.n(a, col)} en {ev.rows[a]['year']} a {c.n(z, col)} en {ev.rows[z]['year']}.")]
-    if len(top) == len(ids):
-        lines.append(c.t(f"The {len(ids)} {kinds} listed had the same figure for {thing or what}{at}: {c.n(ids[0], col)}{unit} each.",
-                         f"Las {len(ids)} filas ({kinds}) tienen la misma cifra de {thing or what}{at}: {c.n(ids[0], col)}{unit} cada una."))
+    if len(named) == 1:
+        lines.append(f"{_cap(what if not thing else thing)}{at}, {_label(c, named[0], dims)}: {_cell(c, named[0], col, unit)}.")
+    elif len(top) == len(named):
+        lines.append(c.t(f"The {len(named)} {kinds} listed had the same figure for {thing or what}{at}: {c.n(ids[0], col)}{unit} each.",
+                         f"Las {len(named)} filas ({kinds}) tienen la misma cifra de {thing or what}{at}: {c.n(ids[0], col)}{unit} cada una."))
     elif limited and ranked:
         lines.append(_extreme(c, top if down else low, dims, kinds, most if down else least, at, col, unit) + ".")
     elif limited:
         lines.append(_extreme(c, top, dims, kinds, most, at + c.t(" among the rows listed", " entre las filas mostradas"), col, unit) + ".")
     else:
         lines.append(_extreme(c, top, dims, kinds, most, at, col, unit) + ". " + _extreme(c, low, dims, kinds, c.t("the lowest" if thing else "the fewest", "la cifra más baja" if thing else "la menor cantidad"), "", col, unit) + ".")
-    if limited and ranked and len(top) == len(ids):
+    if limited and ranked and len(top) == len(named):
         lines.append(c.t(f"Other {kinds} not listed may have the same figure.", "Puede haber otras filas con la misma cifra que no aparecen."))
-    if asked and ranked and len(ids) >= asked:
-        i = ids[asked - 1]
-        same = [j for j in ids if j != i and ev.rows[j][col] == ev.rows[i][col]]
+    if asked and ranked and len(named) >= asked:
+        i = named[asked - 1]
+        same = [j for j in named if j != i and ev.rows[j][col] == ev.rows[i][col]]
         lines.append(c.t(f"Number {asked} in that order is {_label(c, i, dims)}, with {c.n(i, col)}{unit}" + (f", tied with {_names(c, same, dims, kinds)}" if same else ""),
                          f"El número {asked} en ese orden es {_label(c, i, dims)}, con {c.n(i, col)}{unit}" + (f", empatado con {_names(c, same, dims, kinds)}" if same else "")) + ".")
+    if len(dims) == 1 and len(named) < len(ids) < 3 and not ranked:  # too short for a list: said here
+        lines += [f"{_cap(_label(c, i, dims))}: {_cell(c, i, col, unit)}." for i in ids if i not in named]
     total = (ev.summary.get(col) or {}).get("total")
     one_kind = len(ids) > 2 and dims == ["area"] and len({k for k, _ in about.get("area_keys") or []}) == 1  # they can't overlap
     if total is not None and not limited and len(ids) == len(ev.rows) and ("area" not in dims or one_kind) and not ev.average and not about.get("neighbors_of"):
@@ -475,7 +495,7 @@ def _listed(c: _Ctx, ids: list[int], dims: list[str], say, ranked: bool, always:
     out, room = [], claim_rules.MAX_CLAIMS
     for k, i in enumerate(ids[:LISTED if len(ids) <= LISTED else DEFAULT_LIMIT]):
         mark = len(c.cells)
-        line = f"{k + 1}. " if ranked else "- "
+        line = f"{k + 1}. " if ranked and not _unrecorded(c, i, dims) else "- "
         line += f"{_cap(_label(c, i, dims, False))}: {say(i)}"
         if len(c.cells) > room:
             del c.cells[mark:]
@@ -492,10 +512,13 @@ def _changes(c: _Ctx, dims: list[str], v: str, message: str) -> list[str]:
     order, down = c.about.get("order_by"), c.about.get("sort") != "asc"
     limited = ev.truncated or len(ids) >= int(c.about.get("top_n") or DEFAULT_LIMIT)
     by = "percent_change" if order == "percent_change" else diff
-    known = [i for i in ids if isinstance(ev.rows[i].get(by), int | float)]
+    known = _named(c, [i for i in ids if isinstance(ev.rows[i].get(by), int | float)], dims)
     kinds = _KINDS[c.lang].get(dims[0], c.t("rows", "filas"))
     what = subject(c, typed="crime_type" not in dims or bool(ev.crime_types))
     lines = [c.t(f"Change in {what} {_where(c)}, {first} to {last}:", f"Cambio en {what} {_where(c)}, de {first} a {last}:")]
+
+    if diff not in ev.columns:  # places named in the question, each compared with itself
+        return lines + _listed(c, ids, dims, lambda i: _moved(c, i, f"earlier_{v}", f"later_{v}", "percent_change"), False, True)
 
     def extreme(sign: int) -> str:
         values = [sign * ev.rows[i][by] for i in known]

@@ -49,6 +49,7 @@ from nyc_crime_rag import constraints as constraints_mod
 from nyc_crime_rag import updates as state_updates
 from nyc_crime_rag.charts import build_chart, chart_title
 from nyc_crime_rag.compiler import (
+    UNRECORDED,
     Clarify,
     Unsupported,
     comparison_windows,
@@ -660,7 +661,10 @@ async def _filter_turn(state: State) -> dict:
         raise filters.NotPossible(why)
     before = (state.get("last") or {}).get("semantic") or {}
     text = filters.summary(chosen)
-    plan = {**filters.to_plan(chosen, "es" if before.get("language") == "es" else "en"), "clarification": None, "standalone_question": text}
+    # A limit that got a question back is not in the filters: the answer says so, and so do the next changes to it.
+    told, waiting = str(before.get("scope_note") or ""), state.get("open") or {}
+    note = limits.filters_note([limits.Declined(**d) for d in waiting.get("limits") or []]) if waiting else told if told.startswith(limits.NOT_IN_FILTERS) else ""
+    plan = {**filters.to_plan(chosen, "es" if before.get("language") == "es" else "en"), "clarification": None, "standalone_question": text, "scope_note": note}
     turn_metrics().set(planner="filters", follow_up=False, dataset_version=ctx.get("dataset_version"))
     return {**_RESET, "message": "", "plan": plan, "context": ctx, "follow_up": [], "reuse_places": False, "period_note": None,
             "turn_slots": {}, "preset_places": filters.places(chosen), "quant": {}, "filtered": {"state": chosen.model_dump(mode="json"), "text": text}}
@@ -1802,7 +1806,7 @@ def _offered(state: State, plan: dict, outcome: str) -> dict | None:
 def _shown(plan: dict, columns: list[str], rows: list[dict]) -> dict | None:
     """The areas of a list by one kind of area, in the order on the page, for "the second one"."""
     kinds = [d for d in plan.get("dimensions") or [] if d in semantic.AREA_DIMENSIONS and d in columns]
-    names = list(dict.fromkeys(str(r[kinds[0]]) for r in rows if r.get(kinds[0]) is not None)) if len(kinds) == 1 else []
+    names = list(dict.fromkeys(str(r[kinds[0]]) for r in rows if r.get(kinds[0]) not in (None, *UNRECORDED))) if len(kinds) == 1 else []
     return {"kind": kinds[0], "names": names[:10], "more": len(names) > 10} if names else None
 
 
@@ -1813,6 +1817,8 @@ def _top(state: State, plan: dict, columns: list[str], rows: list[dict]) -> dict
         return None
     order = (state.get("semantics") or {}).get("order_by")
     if len(rows) > 1 and (order not in columns or rows[0][order] == rows[1][order] or not limits.asks_one(state.get("message", ""))):
+        return None
+    if rows[0][kinds[0]] in UNRECORDED:
         return None
     return {"kind": kinds[0], "name": str(rows[0][kinds[0]])}
 

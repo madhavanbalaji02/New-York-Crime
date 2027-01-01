@@ -125,3 +125,15 @@ test('the lists are read once, and read again after a failure', async () => {
     globalThis.fetch = real
   }
 })
+
+test('grey choices come with the reason, once for each reason', () => {
+  const words = { a: 'Age', b: 'Borough', c: 'Crime' }
+  assert.equal(f.whyNot({}, words), null)
+  assert.equal(f.whyNot({ a: 'No ages here.' }, words, ['a']), null) // the chosen one is not grey
+  assert.equal(f.whyNot({ a: 'None.', b: 'None.', c: 'None.' }, words, [null]), 'None.')
+  assert.equal(f.whyNot({ a: 'No ages here.', b: 'No ages here.' }, words), 'Not available now: Age, Borough. No ages here.')
+  assert.equal(f.whyNot({ a: 'One.', b: 'Two.' }, words), 'Not available now: Age. One. Not available now: Borough. Two.')
+  assert.equal(f.whyNot({ a: 'One.', b: 'Two.', c: 'Two.' }, words), 'Not available now: Age. One. Not available now: Borough, Crime. Two.')
+  assert.equal(f.whyNot({ a: 'The shooting records have no breakdown by age group.', b: 'The shooting records have no breakdown by borough.' }, words),
+    'Not available now: Age, Borough. The shooting records have no such breakdown.')
+})

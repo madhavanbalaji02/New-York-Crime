@@ -2519,6 +2519,10 @@ tr.is-selected:hover td {
   cursor: not-allowed;
 }
 
+.ask-filter-edited .link-btn {
+  min-height: 24px;
+}
+
 .ask-filter-edited,
 .ask-filter-empty {
   color: var(--text-secondary);

@@ -11,6 +11,7 @@ import {
   removed,
   restored,
   valueText,
+  whyNot,
   wholeYear,
   yearDates,
   areaName,
@@ -55,6 +56,7 @@ export function FilterBar({ filters, busy, startOpen = false, onApply }: Props) 
   const [draft, setDraft] = useState<FilterState>(state)
   const [open, setOpen] = useState(startOpen)
   const [check, setCheck] = useState<FilterCheck | null>(null)
+  const [unchecked, setUnchecked] = useState(false)
   const [sending, setSending] = useState(false)
   const form = useRef<HTMLFormElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -76,10 +78,18 @@ export function FilterBar({ filters, busy, startOpen = false, onApply }: Props) 
     if (!open) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      checkFilters(draft, controller.signal).then(setCheck, () => {
-        // Without this answer nothing is marked; the server checks again before it runs anything.
-        if (!controller.signal.aborted) setCheck(null)
-      })
+      checkFilters(draft, controller.signal).then(
+        (c) => {
+          setCheck(c)
+          setUnchecked(false)
+        },
+        () => {
+          // Without this answer nothing is marked; the server checks again before it runs anything.
+          if (controller.signal.aborted) return
+          setCheck(null)
+          setUnchecked(true)
+        },
+      )
     }, CHECK_DELAY_MS)
     return () => {
       window.clearTimeout(timer)
@@ -144,7 +154,12 @@ export function FilterBar({ filters, busy, startOpen = false, onApply }: Props) 
           {open ? 'Close' : basis === 'answer' ? 'Change filters' : 'Use filters'}
         </button>
       </div>
-      {EXPLAIN[basis] && <p className="ask-filter-note">{EXPLAIN[basis]}</p>}
+      {EXPLAIN[basis] && (
+        <p className="ask-filter-note">
+          {basis === 'start' && !startOpen && 'They do not include your message. '}
+          {EXPLAIN[basis]}
+        </p>
+      )}
       <ul className="ask-filter-line" aria-labelledby={`${id}-h`}>
         {shown.map((k) => (
           <li key={k} className="ask-filter-chip">
@@ -186,6 +201,11 @@ export function FilterBar({ filters, busy, startOpen = false, onApply }: Props) 
           }}
         >
           <Fields state={draft} saved={state} options={options} check={check} onEdit={edit} id={id} undo={(k) => setDraft((d) => restored(d, state, k))} />
+          {unchecked && (
+            <p className="ask-filter-note" role="status">
+              I can't check right now which filters go together. They are checked again before anything is looked up.
+            </p>
+          )}
           <div className="ask-filter-actions">
             <p role="status" className={edits.length ? 'ask-filter-status is-edited' : 'ask-filter-status'}>
               {check?.problem
@@ -271,7 +291,7 @@ function Fields({ id, state, saved, options, check, onEdit, undo }: FieldsProps)
           ))}
         </select>
       ),
-      none ? blocked : null,
+      whyNot(no, words, [state[key]]),
     )
   }
   const year = wholeYear(state, options)
@@ -280,6 +300,9 @@ function Fields({ id, state, saved, options, check, onEdit, undo }: FieldsProps)
   const years = Array.from({ length: lastYear - firstYear + 1 }, (_, i) => lastYear - i)
   const compare = compareYears(state, options)
   const split = options.words.split
+  const first = whyNot(off('split'), split, state.split)
+  const second = state.split.length ? whyNot(off('split2'), split, state.split) : null
+  const splitNote = [first, second && second !== first ? `As a second breakdown: ${second}` : null].filter(Boolean).join(' ') || null
   const only = (field: string, v: string) => off(field)[v]
 
   return (
@@ -434,10 +457,11 @@ function Fields({ id, state, saved, options, check, onEdit, undo }: FieldsProps)
 
       <fieldset>
         <legend>How it is shown</legend>
-        {row('split', (inputId) => (
+        {row('split', (inputId, noteId) => (
           <div className={state.split.length ? 'ask-filter-pair' : undefined}>
             <select
               id={inputId}
+              aria-describedby={noteId}
               value={state.split[0] ?? ''}
               onChange={(e) =>
                 onEdit(
@@ -457,6 +481,7 @@ function Fields({ id, state, saved, options, check, onEdit, undo }: FieldsProps)
             {state.split.length > 0 && (
               <select
                 aria-label="Then split by"
+                aria-describedby={noteId}
                 value={state.split[1] ?? ''}
                 onChange={(e) => onEdit({ split: [state.split[0], ...(e.target.value ? [e.target.value] : [])] })}
               >
@@ -469,7 +494,7 @@ function Fields({ id, state, saved, options, check, onEdit, undo }: FieldsProps)
               </select>
             )}
           </div>
-        ))}
+        ), splitNote)}
         {row(
           'order',
           (inputId, noteId) => (
@@ -646,7 +671,8 @@ function AreaPicker({
           ))}
         </select>
       </div>
-      {blocked[kind] && <span className="ask-filter-note">{blocked[kind]}</span>}
+      {whyNot(blocked, options.words.kind) && <span className="ask-filter-note">{whyNot(blocked, options.words.kind)}</span>}
+      {full && <span className="ask-filter-note">At most {options.max_areas} places. Remove one to add another.</span>}
     </div>
   )
 }

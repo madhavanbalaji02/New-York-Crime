@@ -111,6 +111,8 @@ def _people(area: dict | None) -> int:
 
 
 def _named(dim: str, v) -> str:
+    if v is None:
+        return "Not recorded"
     return name(dim, v) if dim in ATTR else v
 
 
@@ -143,9 +145,7 @@ def table(s: dict, year: int | None = None) -> dict:
             continue
         groups: dict = {}
         for r in here:
-            k = tuple(_key(r, d) for d in s["split"])
-            if None not in k:
-                groups.setdefault(k, []).append(r)
+            groups.setdefault(tuple(_key(r, d) for d in s["split"]), []).append(r)
         for k, rs in groups.items():
             out[*head, *(_named(d, v) for d, v in zip(s["split"], k, strict=True))] = _sum(rs, s["records"])
     return out
@@ -203,7 +203,8 @@ def check(s: dict, cols: list[str], rows: list[dict], notes: tuple = ()) -> str 
         d = s["split"][0]
         boros = {x["id"] for x in s["areas"] if x["kind"] == "borough"}
         cut = {x["id"] for x in s["left_out"] if x["kind"] == "borough"}
-        full = dict(want)
+        full = {k: v for k, v in want.items() if k != ("Not recorded",)}
+        rows = [r for r in rows if r[heads[0]] != "Not recorded"]
         boros = boros if not s.get("listed") else set()
         if s.get("listed"):
             d = ""

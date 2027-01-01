@@ -54,7 +54,7 @@ def rows_of(turn, e: dict) -> dict | None:
         return None
     out = {}
     for r in t["rows"]:
-        key = tuple(_area(r[b], e.get("cuts")) if b in AREA_COLUMNS else r[b] for b in by)
+        key = tuple(None if r[b] == "Not recorded" else _area(r[b], e.get("cuts")) or "?" if b in AREA_COLUMNS else r[b] for b in by)
         if key in out:
             return None  # the same row twice
         out[key] = (r[a], r[z]) if "periods" in e else r[a]
@@ -85,6 +85,10 @@ def matches(turn, e: dict, ref: dict) -> str | None:
     if ranked:
         def size(v):
             return (v[1] - v[0]) if isinstance(v, tuple) else v
+        # "Not recorded" has no place in an order: it comes after all the others, if there is room.
+        if any(None in k for k in got) and None not in list(got)[-1]:
+            return "the row of unrecorded values is not last"
+        got, want = ({k: v for k, v in x.items() if None not in k} for x in (got, want))
         best = sorted(map(size, want.values()), reverse=not ref["low"])
         if len(got) != (e.get("top") or min(len(got), len(want))):
             return f"{len(got)} rows instead of {e['top']}"
