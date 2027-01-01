@@ -32,6 +32,7 @@ from nyc_crime_rag import (
     forecast_slots,
     limits,
     llm,
+    people,
     prompts,
     quant,
     resolve,
@@ -40,7 +41,6 @@ from nyc_crime_rag import (
     semantic,
 )
 from nyc_crime_rag import constraints as constraints_mod
-from nyc_crime_rag import people
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import (
     Clarify,
@@ -536,8 +536,9 @@ async def plan_node(state: State) -> dict:
         planned = semantic.normalize(planned, message)
         again = resolve.check_plan(planned, message, ctx, today, follow_up=True)
         planned = again.plan
-        if data and people.unclear(previous or {}, message):  # until the user says which, the records stay as they were
-            planned = {**planned, "dataset": "arrests", "about_arrests": True, "about_people": False, "role": None}
+        if data and (people.unclear(previous or {}, message) or people.links(previous or {}, message)):
+            # until the user says which, the records stay as they were
+            planned |= {k: (previous or {}).get(k) for k in ("dataset", "about_arrests", "about_people", "role")}
         period_note = again.period_note or (period_note if "period" in changed else None)
         clarification = clarification or ask or again.clarification
         reuse_places = "places" not in changed and bool(had)

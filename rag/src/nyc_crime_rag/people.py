@@ -151,9 +151,26 @@ def unclear(previous: dict, message: str) -> bool:
         not re.search(r"\b(?:complaints?|named|denuncias?|nombrad[oa]s?)\b", message, re.IGNORECASE)
 
 
+_OF_THEM = re.compile(r"\b(?:of\s+(?:them|these|those)|they|these\s+\w+|those\s+\w+|de\s+ell[oa]s|de\s+es[oa]s)\b", re.IGNORECASE)
+
+
+def links(previous: dict, message: str) -> bool:
+    """"Were any of them arrested?" after victims: the same people in other records, which nothing connects."""
+    now = {"arrests": "arrests", "demographics": previous.get("role") or "victim", "complaints": "complaints"}.get(str(previous.get("dataset")))
+    named = records_named(message)
+    return bool(now and named and named != now and not (named == "suspect" and now == "arrests") and _OF_THEM.search(message))
+
+
+def spans(message: str) -> list[tuple[int, int]]:
+    """Words a follow-up is changed by (`change`): they are applied, so they are no unknown limit."""
+    return [m.span() for rx in (_ALL_SEXES, _ALL_AGES, _PEOPLE, *(rx for _, rx in _AGE)) for m in rx.finditer(message)]
+
+
 def question(previous: dict, message: str, spanish: bool) -> str | None:
     """What to ask when a follow-up names people in a way one figure cannot hold, or could mean two things."""
     kind = demographics_asked(message).get("ask")
-    if unclear(previous, message):
+    if links(previous, message):
+        kind = "link"
+    elif unclear(previous, message):
         kind = "suspects"  # people arrested, or people named in complaints?
     return ASK[kind][spanish] if kind else None

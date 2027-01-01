@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from nyc_crime_rag import accounting, constraints, dates, meaning, scope, semantic
+from nyc_crime_rag import accounting, constraints, dates, meaning, people, scope, semantic
 from nyc_crime_rag.compiler import Unsupported
 from nyc_crime_rag.resolve import dates_in
 from nyc_crime_rag.resolve import today_nyc as resolve_today
@@ -456,6 +456,8 @@ def unsupported(plan: dict, message: str, claims: list[dict] | None = None) -> l
     if (mixed := records_mixed(plan, message)) and not any(d.kind == "arrest link" for d in out):
         out.append(Declined("arrest link", mixed, "I can give each count on its own."))
     known += meaning.explained(plan, message)
+    if plan.get("refers_to_previous_result") and plan.get("dataset") in ("arrests", "demographics"):
+        known += people.spans(message)
     names = [*(plan.get("places") or []), *(plan.get("buildings") or []), *(plan.get("cut_places") or [])]
     got = accounting.account(message, known=known, names=[str(n) for n in names],
                              has_types=bool(types) or plan.get("dataset") in ("arrests", "shootings", "subway", "compstat"),

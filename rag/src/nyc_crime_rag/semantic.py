@@ -439,7 +439,7 @@ def drop_unasked(plan: dict, message: str, had: tuple[str, ...] = ()) -> dict:
     if plan.get("intent") != "data" or plan.get("requires_graph_relationships") or plan.get("average_per") or compares_periods(plan) or plan.get("dataset") == "compstat":
         return plan
     asked = [d for d in dims if asks_by(d, message)]  # "arrests by sex": rows by sex, and not by crime type as well
-    spare = {d for d in dims if asked and d not in asked and d in _ROWS_BY and plan.get("metric") in ("count", None) and not plan.get("top_n")
+    spare = {d for d in dims if asked and d not in asked and d in _ROWS_BY and d not in PERIOD_DIMENSIONS and plan.get("metric") in ("count", None) and not plan.get("top_n")
              and not re.search(rf"\b(?:{_ROWS_BY[d]})\b", message, re.IGNORECASE)}
     left = [d for d in dims if d in had or d not in spare and not _one_figure(d, plan, message)]
     return plan if left == dims else {**plan, "dimensions": left, **({} if left else {"sort": None})}
@@ -779,12 +779,12 @@ def _follow_up_people(merged: dict, plan: dict, message: str, changed: list[str]
 
     if _ARREST_RATE.search(message):
         dataset("arrests", metric="arrests_per_100_complaints")
-    elif re.search(r"\barrest|\barrestos?\b|\bdeten", message, re.IGNORECASE):
+    elif re.search(r"\barrest|\barrestos?\b|\bdeten", message, re.IGNORECASE) and not people.links(merged, message):
         dataset("arrests")
     elif _SHOOTING.search(message):
         dataset("shootings", crime_types=[],
                 shooting_measure="victims" if _PEOPLE_SHOT.search(message) else "incidents")
-    elif people.unclear(merged, message):
+    elif people.unclear(merged, message) or people.links(merged, message):
         pass  # asked about (people.question): the records stay as they are until then
     elif re.search(r"\b(?:victims?|suspects?)\b", message, re.IGNORECASE) and merged.get("dataset") != "shootings":
         dataset("demographics", role="suspect" if re.search(r"\bsuspects?\b", message, re.IGNORECASE) else "victim")
