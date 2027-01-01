@@ -125,6 +125,74 @@ _ARREST_RATE = re.compile(r"\barrests?\s+(rate|per\s+(100\s+)?complaints?)|\barr
                           re.IGNORECASE)
 
 
+# "How many women were arrested": a count of arrests. A person in the question does not turn it into
+# the profiles of victims and suspects in complaints, which are other records with other totals.
+_ARRESTED = re.compile(r"\b(arrest(s|ed|ees?|ing)?|arrestos?|arrestad[oa]s?|detenid[oa]s?)\b", re.IGNORECASE)
+_IN_COMPLAINTS = re.compile(r"\b(victims?|suspects?|complaints?|report(s|ed|ing)?|v[ií]ctimas?|"
+                            r"sospechos[oa]s?|denuncias?|denunciad[oa]s?)\b", re.IGNORECASE)
+
+
+_VICTIMS = re.compile(r"\b(victims?|v[ií]ctimas?)\b", re.IGNORECASE)
+_SUSPECTS = re.compile(r"\b(suspects?|sospechos[oa]s?)\b", re.IGNORECASE)
+_NOT_ARRESTED = re.compile(r"\b(not|never|n[o']t|without|no|nunca|sin)\s+(yet\s+|ever\s+|being\s+|been\s+|fueron\s+|han\s+sido\s+|ser\s+)*"
+                           r"(arrested|arrestad[oa]s?|detenid[oa]s?)\b|n['’]t\s+(ever\s+|been\s+)*arrested\b", re.IGNORECASE)
+# "suspects and arrests", "arrested or named": two kinds of records, not arrested suspects
+_EITHER = re.compile(r"\b(suspects?|sospechos[oa]s?|arrest\w*|detenid[oa]s?)\s+(and|or|vs\.?|versus|than|y|o)\s+(the\s+|los\s+|las\s+)?\w+", re.IGNORECASE)
+_NAMED = re.compile(r"\b(suspects?|sospechos[oa]s?|arrest\w*|detenid[oa]s?|named|recorded|listed|reported|identified)$", re.IGNORECASE)
+_SPANISH = re.compile(r"[¿¡ñ]|\b(mujer(es)?|hombres?|cu[aá]nt[oa]s?|arrestad[oa]s?|detenid[oa]s?|v[ií]ctimas?|sospechos[oa]s?|sexo|"
+                      r"g[eé]nero|edad(es)?|menores|a[nñ]os|s[oó]lo)\b", re.IGNORECASE)
+ASK = {  # English, Spanish
+    "link": ("Arrests are not linked to victims or to suspects named in complaints. Which should I count: people arrested, victims, or suspects?",
+             "Los arrestos no están vinculados con víctimas ni con sospechosos de denuncias. ¿Qué cuento: personas arrestadas, víctimas o sospechosos?"),
+    "suspects": ("Do you mean suspects who were arrested, or suspects named in complaints? They are separate records.",
+                 "¿Se refiere a sospechosos arrestados o a sospechosos de las denuncias? Son registros distintos."),
+    "who": ("Do you mean victims, suspects, or people arrested? Please name the group with your choice, for example: women among the victims.",
+            "¿Se refiere a víctimas, sospechosos o personas arrestadas? Nombre el grupo con su elección, por ejemplo: mujeres entre las víctimas."),
+    "field": ("Those records don't hold that detail about people, so I can't apply it to this figure.",
+              "Esos registros no tienen ese dato sobre las personas, así que no puedo aplicarlo a esta cifra."),
+    "exclude": ("Should I count only women, only men, or show both?", "¿Cuento solo mujeres, solo hombres, o muestro ambos?"),
+    "groups": ("I can count one sex in one age group, but I can't add up two different groups. Which one should I count?",
+               "Puedo contar un sexo en un grupo de edad, pero no sumar dos grupos distintos. ¿Cuál cuento?"),
+    "ages": ("Ages are recorded in these groups: under 18, 18-24, 25-44, 45-64 and 65 or older. Which one should I use?",
+             "Las edades se registran en estos grupos: menores de 18, 18-24, 25-44, 45-64 y 65 o más. ¿Cuál uso?"),
+    "race": ("I can't count one race on its own. Should I break victims or suspects down by race instead?",
+             "No puedo contar una sola raza. ¿Desgloso víctimas o sospechosos por raza?"),
+    "years": ("Victim and suspect profiles are recorded by whole year only. Which year should I use?",
+              "Los perfiles de víctimas y sospechosos solo existen por año completo. ¿Qué año uso?"),
+    "two": ("I can break a figure down by at most two things at once. Which two should I use?",
+            "Puedo desglosar una cifra por dos datos como máximo. ¿Cuáles dos uso?"),
+}
+
+
+def ask(kind: str, message: str) -> str:
+    return ASK[kind][bool(_SPANISH.search(message))]
+
+
+def records_named(message: str) -> str | None:
+    """The records about people that the words name: "arrests", "victim", "suspect", "link" (both
+    named, and the data does not connect them) or None."""
+    arrested, victims, suspects = (bool(rx.search(message)) for rx in (_ARRESTED, _VICTIMS, _SUSPECTS))
+    if _NOT_ARRESTED.search(message) or arrested and victims:
+        return "link"
+    if arrested and suspects:
+        apart = any(_NAMED.search(m[0]) for m in _EITHER.finditer(message))
+        return "link" if apart or re.search(r"\b(complaints?|denuncias?)\b", message, re.IGNORECASE) else "arrests"
+    if victims and suspects:
+        return None
+    return "arrests" if arrested else "victim" if victims else "suspect" if suspects else None
+
+
+def counts_arrests(p: dict, message: str, follow_up: bool = False) -> bool:
+    """The question counts arrests. Read from the message; from the standalone question only when the
+    message names no records itself ("and men?") and there is no earlier turn whose records it keeps."""
+    text = message if follow_up or _ARRESTED.search(message) or _IN_COMPLAINTS.search(message) else \
+        str(p.get("standalone_question") or "")
+    if records_named(text) != "arrests":
+        return False
+    others = {m[0].lower() for m in _IN_COMPLAINTS.finditer(text) if not _SUSPECTS.fullmatch(m[0])}
+    return not others or p.get("dataset") == "arrests" or bool(p.get("about_arrests"))
+
+
 _LOW = re.compile(r"\b(safest|least\s+dangerous|lowest|fewest|least\s+(crime|crimes|reported)|"
                   r"m[aá]s\s+segur[oa]s?|menos\s+peligros[oa]s?|menor|menos\s+(delitos|"
                   r"cr[ií]menes|denuncias))\b", re.IGNORECASE)
@@ -137,9 +205,10 @@ def mentions_safety(text: str) -> bool:
     return bool(_SAFETY_WORDS.search(text or ""))
 
 
-def normalize(plan: dict, message: str) -> dict:
-    """Deterministic corrections of the planner's semantic fields (returns a new dict)."""
-    p = {**DERIVED_DEFAULTS, **plan}
+def normalize(plan: dict, message: str, follow_up: bool = False) -> dict:
+    """Deterministic corrections of the planner's semantic fields (returns a new dict). `follow_up`:
+    the plan was merged into the previous one, so its records are settled."""
+    p = {**DERIVED_DEFAULTS, **plan, "records_checked": True}
     text = f"{message}\n{p.get('standalone_question', '')}"
     intent = p.get("intent")
     if intent == "forecast":
@@ -154,10 +223,22 @@ def normalize(plan: dict, message: str) -> dict:
             p["shooting_measure"] = "victims"
     elif _SUBWAY_RIDERS.search(text):
         p["dataset"], p["metric"], p["other_dataset"] = "subway", "per_million_riders", True
+    elif records_named(message) == "link" and not _ARREST_RATE.search(text):
+        p["clarification"] = p.get("clarification") or ask("link", message)
+    elif (p.get("about_people") or p.get("dataset") == "demographics" or _SUSPECTS.search(message)) and \
+            counts_arrests(p, message, follow_up):
+        p["dataset"] = "arrests"
+        p["role"] = "suspect" if _SUSPECTS.search(message) or follow_up and p.get("role") == "suspect" else None
+    elif not follow_up and records_named(message) in ("victim", "suspect") and not _ARRESTED.search(text) and \
+            (p.get("dataset") == "arrests" or p.get("about_arrests")):
+        p["dataset"] = "demographics"  # victims and suspects named, and no arrest: the planner's slip
     elif p.get("about_people") and p.get("dataset") not in ("demographics",):
         p["dataset"] = "demographics"
     elif p.get("about_arrests") and p.get("dataset") == "complaints":
         p["dataset"] = "arrests"
+    if p.get("dataset") == "demographics" and not follow_up:
+        named = records_named(message)
+        p["role"] = named if named in ("victim", "suspect") else p.get("role")
     if _ARREST_RATE.search(text):
         p["dataset"], p["metric"] = "arrests", "arrests_per_100_complaints"
     if _RATE.search(text) and p.get("metric") not in ("arrests_per_100_complaints",
@@ -341,7 +422,155 @@ def is_follow_up(message: str, plan: dict, previous: dict | None) -> bool:
         return False
     if plan.get("refers_to_previous_result"):
         return True
-    return bool(_FOLLOW_UP.search(message)) and len(message.split()) <= 12
+    return bool(_FOLLOW_UP.search(message) or only_demographics(message)) and len(message.split()) <= 12
+
+
+# ── who is counted, changed by a follow-up ──────────────────────────────────────────────
+
+_WOMEN = r"(?:wom[ae]n|females?|girls?|mujer(?:es)?|femenin[oa]s?|ni[nñ]as)"
+_MEN = r"(?:m[ae]n|males?|boys?|hombres?|varon(?:es)?|masculin[oa]s?)"
+_SEXES = re.compile(rf"\b(?:(?P<w>{_WOMEN})|(?P<m>{_MEN}))\b", re.IGNORECASE)
+_BY = r"(?:by|per|each|every|for\s+each|por|cada|which|what|qu[eé])\s+(?:the\s+)?"
+_BY_SEX = re.compile(rf"\b{_BY}(?:\w+\s+(?:and|y)\s+)?(?:sex(?:es|o)?|genders?|g[eé]nero)\b|\b(?:sex|gender)\s+(?:breakdown|split)\b", re.IGNORECASE)
+_BY_AGE = re.compile(rf"\b{_BY}(?:\w+\s+(?:and|y)\s+)?(?:ages?|edad(?:es)?)\b|\bage\s+(?:breakdown|split)\b|\bhow\s+old\b", re.IGNORECASE)
+_BY_RACE = re.compile(rf"\b{_BY}(?:\w+\s+(?:and|y)\s+)?(?:races?|ethnicity|raza)\b", re.IGNORECASE)
+_ALSO = re.compile(r"\b(?:also|too|as\s+well|tambi[eé]n|adem[aá]s)\b", re.IGNORECASE)
+_ONE_RACE = re.compile(r"\b(?:black|white|hispanic|latin[oa]s?|asian)\s+(?:people|persons?|wom[ae]n|m[ae]n|victims?|suspects?|arrestees)\b", re.IGNORECASE)
+_NOT_JUST = re.compile(rf"\b(?:not|no)\s+(?:just|only|solo|s[oó]lo)\s+(?:the\s+|las\s+|los\s+)?(?:{_WOMEN}|{_MEN})\b", re.IGNORECASE)
+_INSTEAD = re.compile(rf"\b(?:instead\s+of|rather\s+than|en\s+vez\s+de|en\s+lugar\s+de)\s+(?:the\s+|las\s+|los\s+)?(?:{_WOMEN}|{_MEN})\b", re.IGNORECASE)
+_NOT_SEX = re.compile(rf"\b(?:not|no|non|except|excluding|exclude|without|besides|other\s+than|excepto|sin|menos)\s+(?:the\s+|las\s+|los\s+|counting\s+|including\s+)*(?:{_WOMEN}|{_MEN})\b", re.IGNORECASE)
+_HARMED = re.compile(rf"\b(?:against|contra)\s+(?:the\s+|las\s+|los\s+)?(?:{_WOMEN}|{_MEN})\b", re.IGNORECASE)
+_ALL_SEXES = re.compile(r"\b(?:all|any|either|every)\s+(?:sex(?:es)?|genders?)\b|\bregardless\s+of\s+(?:sex|gender)\b|\b(?:ambos|todos\s+los)\s+sexos\b", re.IGNORECASE)
+_ALL_AGES = re.compile(r"\b(?:all|any)\s+ages?(?:\s+groups?)?\b|\bregardless\s+of\s+age\b|\btodas\s+las\s+edades\b", re.IGNORECASE)
+_PEOPLE = re.compile(r"\b(?<!those )(?<!these )(?<!same )(?:people|persons|everyone|everybody|anyone|personas|gente|todo\s+el\s+mundo)\b", re.IGNORECASE)
+_AGES = (
+    ("<18", r"(?:under|below|younger\s+than)\s+(?:the\s+age\s+of\s+)?18|<\s*18|minors|juveniles?|child(?:ren)?|kids|ni[nñ]os|menores(?:\s+de\s+(?:18|edad))?"),
+    ("18-24", r"18\s*(?:-|–|to|and|through|a|y)\s*24"), ("25-44", r"25\s*(?:-|–|to|and|through|a|y)\s*44"),
+    ("45-64", r"45\s*(?:-|–|to|and|through|a|y)\s*64"),
+    ("65+", r"65\s*(?:\+|(?:and|or|y|o)\s+(?:over|older|above|up|m[aá]s|mayores))|(?:over|above)\s+65|mayores\s+de\s+65|m[aá]s\s+de\s+65|seniors|elderly"),
+)
+_AGE = [(band, re.compile(rf"(?<![\w-])(?:{rx})(?![\w-])", re.IGNORECASE)) for band, rx in _AGES]
+_YOUNG = re.compile(r"\b(?:girls?|boys?|ni[nñ]as)\b", re.IGNORECASE)
+_ADULT_SEX = re.compile(r"\b(?:wom[ae]n|females?|m[ae]n|males?|mujer(?:es)?|hombres?)\b", re.IGNORECASE)
+_TWO_GROUPS = re.compile(rf"\b(?:{_WOMEN}|{_MEN})\s+(?:and|or|y|o)\s+(?:the\s+|los\s+)?(?:child(?:ren)?|kids|minors|ni[nñ]os|menores|seniors|the\s+elderly)\b|"
+                         rf"\b(?:child(?:ren)?|kids|minors|ni[nñ]os|menores|seniors)\s+(?:and|or|y|o)\s+(?:the\s+|las\s+|los\s+)?(?:{_WOMEN}|{_MEN})\b", re.IGNORECASE)
+_OTHER_AGE = re.compile(r"\b(?:under|over|below|above|younger\s+than|older\s+than|aged?|ages|menores\s+de|mayores\s+de|de)\s+\d{1,2}\b(?!\s*(?:%|percent))|"
+                        r"\b\d{1,2}\s*(?:-|to|a)\s*\d{1,2}\s*(?:years?|a[nñ]os)\b|\b(?:adults?|teen\w*|adultos?|adolescentes?)\b", re.IGNORECASE)
+_FILLER = re.compile(r"\b(?:and|y|what|how|about|qu[eé]|tal|only|just|now|solo|s[oó]lo|solamente|ahora|both|ambos|the|los|las|el|la|de|of|for|in|en|para|by|por|"
+                     r"not|no|people|persons?|personas|group|grupo|aged?|ages|years?|a[nñ]os?|old|or|o|instead|then|please|show|me|break|down|it|that|split|"
+                     r"victims?|v[ií]ctimas?|suspects?|sospechos[oa]s?|arrest\w*|detenid[oa]s?|were|was|compare|vs|versus|entre|among|(?:19|20)\d\d)\b|[^\w]+", re.IGNORECASE)
+
+
+def demographics_asked(message: str) -> dict:
+    """What a message says about who is counted. Keys only for what it names: `sex` and `age_group` (a
+    value, or None for everybody), `by` (breakdowns), `ask` (a question back is needed)."""
+    out: dict = {"by": [d for d, rx in (("sex", _BY_SEX), ("age_group", _BY_AGE), ("race", _BY_RACE)) if rx.search(message)]}
+    text = _INSTEAD.sub(" ", message)
+    if _NOT_JUST.search(text) or _ALL_SEXES.search(text):
+        out["sex"] = None
+    elif _NOT_SEX.search(text):
+        out["ask"] = "exclude"
+    else:
+        named = {"Female" if m["w"] else "Male" for m in _SEXES.finditer(text)}
+        if len(named) == 1:
+            out["sex"] = named.pop()
+        elif named:  # "both men and women": a row for each
+            out["by"] = list(dict.fromkeys(["sex", *out["by"]]))
+    bands = [band for band, rx in _AGE if rx.search(message)]
+    if len(bands) == 1:
+        out["age_group"] = bands[0]
+    elif bands or _OTHER_AGE.search(message):
+        out["ask"] = "ages"
+    elif _ALL_AGES.search(message):
+        out["age_group"] = None
+    elif _YOUNG.search(text) and not _ADULT_SEX.search(text):
+        out["age_group"] = "<18"
+    if _TWO_GROUPS.search(message):
+        out["ask"] = "groups"
+    if _ONE_RACE.search(message):
+        out["ask"] = "race"
+    if _PEOPLE.search(message):  # "people under 18" after a question about women: everybody of that age
+        out.setdefault("sex", None)
+        out.setdefault("age_group", None)
+    return out if len(out) > 1 or out["by"] else {}
+
+
+def only_demographics(message: str) -> bool:
+    """A message that says nothing but who to count ("By sex?", "¿Y hombres?") changes the question before it."""
+    if not demographics_asked(message):
+        return False
+    rest = message
+    for rx in (_BY_SEX, _BY_AGE, _BY_RACE, _ALL_SEXES, _ALL_AGES, *(rx for _, rx in _AGE), _SEXES, _PEOPLE, _FILLER):
+        rest = rx.sub(" ", rest)
+    return not rest.strip()
+
+
+def _whole_years(plan: dict) -> bool:
+    start, end = str(plan.get("time_start") or ""), str(plan.get("time_end") or "")
+    return not (start or end) or start.endswith("-01-01") and end.endswith("-12-31")
+
+
+def _change_people(merged: dict, message: str, previous_question: str | None = None) -> tuple[dict, list[str], str | None]:
+    """Apply what a follow-up says about who is counted: which records, and their sex and age. A new
+    value replaces the old one, and a breakdown by sex or age lifts the old filter on it, unless the
+    message itself keeps one ("women by sex"). Returns the plan, what changed and what to ask."""
+    p, changed = {**merged}, []
+    if not p.get("records_checked") and p.get("dataset") == "demographics" and records_named(str(previous_question or "")) == "arrests":
+        # A conversation begun before arrests were told apart from victims: its records were wrong.
+        merged = {**merged, "dataset": "arrests", "role": None, "about_arrests": True, "about_people": False}
+        p = {**merged}
+    said, named, before = demographics_asked(message), records_named(message), merged.get("dataset")
+    if merged.get("intent") != "data":
+        return p, changed, None
+    if before in ("arrests", "demographics"):  # the records are settled: a leftover flag must not move them ("and in 2022?")
+        p["about_arrests"], p["about_people"] = before == "arrests", before == "demographics"
+    if not said and not named:
+        return p, changed, None
+    if named == "link" and not _ARREST_RATE.search(message):
+        return p, changed, "link"
+    if named == "suspect" and before == "arrests":
+        if merged.get("role") != "suspect":
+            return p, changed, "suspects"
+        named = None  # the arrested suspects the conversation is about
+    if named == "arrests" and before in ("complaints", "demographics", "arrests"):
+        p["dataset"], p["role"] = "arrests", "suspect" if _SUSPECTS.search(message) else None
+    elif named in ("victim", "suspect") and before in ("complaints", "demographics", "arrests"):
+        p["dataset"], p["role"] = "demographics", named
+        if not _whole_years(p):
+            return p, changed, "years"
+    if (p.get("dataset"), p.get("role")) != (before, merged.get("role")):
+        changed.append("records")
+        p["about_arrests"], p["about_people"] = p["dataset"] == "arrests", p["dataset"] == "demographics"
+    if said.get("ask"):
+        return p, changed, said["ask"]
+    if not said:
+        return p, changed, None
+    ds = p.get("dataset")
+    lifts_nothing = not said["by"] and not any(said.get(k) for k in ("sex", "age_group"))
+    if ds not in ("arrests", "demographics"):
+        return p, changed, None if lifts_nothing else "who" if ds == "complaints" else "field"
+    if p.get("metric") in ("arrests_per_100_complaints", "rate_per_100k") and not lifts_nothing or "race" in said["by"] and ds == "arrests":
+        return p, changed, "field"
+    if ds == "arrests" and _HARMED.search(message):
+        return p, changed, "link"
+    dims = [d for d in p.get("dimensions") or [] if d]
+    for key in ("sex", "age_group"):
+        if key in said:
+            p[key] = said[key]
+            dims = [d for d in dims if d != key or key in said["by"]]
+            changed.append(key)
+        elif key in said["by"]:
+            p[key] = None
+    if said["by"]:
+        kept = dims if _ALSO.search(message) else [d for d in dims if d not in ("sex", "age_group", "race")]
+        dims = list(dict.fromkeys([*kept, *said["by"]]))
+        changed.append("dimensions")
+        if len(dims) > 2:
+            return p, changed, "two"
+    p["dimensions"] = dims
+    if not dims and (p.get("metric") == "ranking" or p.get("metric") == "share" and not (p.get("sex") or p.get("age_group"))):
+        p["metric"], p["top_n"], p["sort"] = "count", None, None  # nothing left to rank or to take a share of
+    return p, changed, None
 
 
 def _year_range(years: list[int]) -> tuple[str, str]:
@@ -404,7 +633,10 @@ def merge_follow_up(previous: dict, plan: dict, message: str,
     if _CHART.search(message):
         merged["wants_chart"] = "yes"
         changed.append("chart")
-    return merged, changed
+    merged, people, question = _change_people(merged, message, previous.get("standalone_question"))
+    if question:
+        merged["clarification"] = ask(question, message)
+    return merged, changed + people
 
 
 def shift_year(iso: str, years: int) -> str:

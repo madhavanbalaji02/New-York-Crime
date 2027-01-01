@@ -80,6 +80,8 @@ class Source:
     role: str | None = None
     completed: str | None = None
     premises: str | None = None
+    # How the table writes a sex, where that is not the plan's own word.
+    sex_values: tuple[tuple[str, str], ...] = ()
 
 
 COMPLAINTS = Source(
@@ -91,7 +93,7 @@ ARRESTS = Source(
     "arrests", "a", "count(*)", "arrests", 'a."ARREST_DATE"', 'a."YEAR"',
     'a."CRIME_TYPE_CLEAN"', 'a."CRIME_CATEGORY"', 'a."LAW_CATEGORY"', 'a."BOROUGH"',
     'a."PRECINCT"', 'a."NTA_CODE"', 'a."COUNCIL_DISTRICT"', age_group='a."AGE_GROUP"',
-    sex='a."PERP_SEX"')
+    sex='a."PERP_SEX"', sex_values=(("Female", "F"), ("Male", "M")))
 SHOOTINGS = Source(
     "shooting_incidents", "s", "count(*)", "shooting_incidents", "s.occur_date", "s.year",
     borough="s.borough", precinct="s.precinct", nta="s.nta_code",
@@ -230,12 +232,27 @@ def _filters(src: Source, plan: dict, b: _Builder, start: dt.date, end: dt.date,
             col = getattr(src, key)
             if not col:
                 raise _Unsupported(key)
-            where.append(f"{col} = {b.bind(plan[key])}")
+            where.append(f"{col} = {b.bind(_stored(src, key, plan[key]))}")
     if src.role:
         where.append(f"{src.role} = {b.bind(plan.get('role') or 'victim')}")
     if area:
         where.append(_area_filter(src, b, area))
     return where
+
+
+NOT_RECORDED = "Other or not recorded"  # as the victim and suspect profiles write it
+
+
+def _stored(src: Source, key: str, value):
+    """A plan's value as the table writes it ("Female" is "F" in the arrest records)."""
+    return dict(src.sex_values).get(value, value) if key == "sex" else value
+
+
+def _sex_label(src: Source) -> str | None:
+    if not src.sex_values:
+        return src.sex
+    cases = " ".join(f"WHEN '{raw}' THEN '{word}'" for word, raw in src.sex_values)
+    return f"CASE {src.sex} {cases} ELSE '{NOT_RECORDED}' END"  # "U" and empty: a row, never dropped
 
 
 def _dimension(src: Source, dim: str) -> tuple[str, str, str | None, str]:
@@ -269,7 +286,8 @@ def _dimension(src: Source, dim: str) -> tuple[str, str, str | None, str]:
         return (f"{alias}.{name}", dim, f"JOIN {table} {alias} ON {alias}.{key} = {col}",
                 f"{alias}.{name}")
     col = {"crime_type": src.crime_type, "crime_category": src.category,
-           "law_category": src.law, "age_group": src.age_group, "sex": src.sex,
+           "law_category": src.law, "sex": _sex_label(src),
+           "age_group": f"coalesce({src.age_group}, 'Unknown')" if src is ARRESTS else src.age_group,
            "race": src.race}.get(dim)
     if not col:
         raise _Unsupported(dim)
@@ -526,7 +544,7 @@ def _share(src: Source, plan: dict, b: _Builder, start, end, area, ctx) -> tuple
     if target or crime_share:
         if target:
             skip = tuple(target)
-            cond = " AND ".join(f"{getattr(src, k)} = {b.bind(v)}" for k, v in target.items())
+            cond = " AND ".join(f"{getattr(src, k)} = {b.bind(_stored(src, k, v))}" for k, v in target.items())
         else:
             # "What share of complaints were robberies?": the named types against all types.
             skip = ("crime_types",)
