@@ -303,4 +303,6 @@ Rolling out a change to the host, checking it and rolling it back:
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): every page, how NYPD data differs from Chicago's,
   loading the data, development without Docker, the API and the data sources
+- [docs/AIRFLOW_CREDENTIALS.md](docs/AIRFLOW_CREDENTIALS.md): how the pipeline keeps passwords out
+  of what Airflow stores, and how to change them.
 - [rag/DESIGN.md](rag/DESIGN.md): how the chat assistant works
