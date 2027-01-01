@@ -1300,7 +1300,10 @@ def check_turn(state: dict) -> list[str]:
         return ["the requested place"]
     plan = state.get("plan") or {}
     subway = bool(plan.get("subway_premises")) or plan.get("dataset") == "subway"
-    return gaps(state.get("message") or "", state.get("places") or [], subway, cov, carried=True)
+    message = state.get("message") or ""
+    for gone in state.get("let_go") or []:  # "swap Brooklyn for the Bronx": Brooklyn is not asked for
+        message = re.sub(rf"\b{re.escape(gone)}\b", "it", message, flags=re.IGNORECASE)
+    return gaps(message, state.get("places") or [], subway, cov, carried=True)
 
 
 _FIGURE = re.compile(r"\d")

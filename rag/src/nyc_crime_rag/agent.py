@@ -23,6 +23,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
+from nyc_crime_rag import updates as state_updates
 from nyc_crime_rag import (
     answer_cache,
     contract,
@@ -95,6 +96,7 @@ class Plan(semantic.SemanticFields):
     wants_chart: Literal["auto", "yes", "no"] = "auto"
     refers_to_previous_result: bool = False
     constraints: list[Constraint] = Field(default_factory=list)  # which words ask for what (constraints.py)
+    updates: list[state_updates.Update] = Field(default_factory=list)  # what a follow-up replaces, keeps or removes (updates.py)
     reason: str = ""
 
 
@@ -151,6 +153,7 @@ class State(TypedDict, total=False):
     # per run
     declined: list[dict]  # the limits this turn could not apply (limits.Declined)
     alternative: dict | None  # the wider area offered beside a refusal, never used unasked
+    let_go: list[str]  # places the message names only to replace or remove them (updates.py)
     follow_up: list[str]  # fields a follow-up changed (empty: not a follow-up)
     reuse_places: bool
     semantics: dict  # ResultSemantics.as_dict() of the result
@@ -260,7 +263,7 @@ _RESET = {
     "visit": None, "pattern": None, "semantics": {}, "params": {}, "description": {},
     "validation": {}, "caveats": [], "preset_places": None,
     "quant": {}, "quant_clarify": False, "forecast_exact": [], "derived": [], "lineage": [],
-    "evaluation": [], "partial_note": None, "parts": {}, "declined": [], "alternative": None,
+    "evaluation": [], "partial_note": None, "parts": {}, "let_go": [], "declined": [], "alternative": None,
 }
 
 # Outcomes that commit the turn's proposed conversation state (forecast_slots, last). Every
@@ -477,6 +480,7 @@ async def plan_node(state: State) -> dict:
     # crime types, borough aliases, ranking direction, allowlists (see resolve.py).
     last = state.get("last") or {}
     previous, had = last.get("semantic"), list(last.get("places") or [])
+    change = state_updates.read(previous, message, plan.updates) if previous and not waiting and planned.get("intent") == "data" and not people.only_demographics(message) else None
     if waiting:  # the last question got no figure: its limits still stand
         previous, had = waiting.get("plan"), list(waiting.get("places") or [])
     raw = planned
@@ -489,6 +493,10 @@ async def plan_node(state: State) -> dict:
         waiting and planned.get("intent") == "data" == (previous or {}).get("intent") and not limits.names_subject(message))
     shown, which = (None, None) if waiting or planned.get("intent") != "data" else scope.shown_rows(last.get("shown"), message)
     follow_up = follow_up or bool(previous and (shown or which))
+    if change:
+        return _updated(ctx, previous, had, change, message)
+    told = bool(follow_up and previous and not waiting and not shown and not which and planned.get("intent") == "data" and state_updates.instructs(message)
+                and not people.only_demographics(message) and not semantic._COMPLETED.search(message))  # those two have readers of their own
     keep = limits.still_open(waiting.get("limits") or [], message) if follow_up else []
     if follow_up:
         # The merged plan is checked below: a question about the planner's own reading of a
@@ -540,6 +548,9 @@ async def plan_node(state: State) -> dict:
             # until the user says which, the records stay as they were
             planned |= {k: (previous or {}).get(k) for k in ("dataset", "about_arrests", "about_people", "role")}
         period_note = again.period_note or (period_note if "period" in changed else None)
+        if data and told and not ask:
+            ask = ("I understood only part of that change, so I haven't applied it. Please name the part to change and "
+                   "what it should be, for example the place, the year, the crime type, the sex or the age group.")
         clarification = clarification or ask or again.clarification
         reuse_places = "places" not in changed and bool(had)
         keep = [d for d in keep if not (d.kind == "period" and "period" in changed or d.kind == "place" and "places" in changed
@@ -599,6 +610,16 @@ async def plan_node(state: State) -> dict:
             "turn_slots": new_slots, "preset_places": preset,
             "declined": [dataclasses.asdict(d) for d in declined],
             "quant": req.as_dict() if planned.get("intent") == "forecast" else {}}
+
+
+def _updated(ctx: dict, previous: dict, had: list[dict], change: state_updates.Read, message: str) -> dict:
+    """The plan of the question before with the updates of this message. What it does not name is the same as before."""
+    plan = {**previous, **change.changes, "clarification": None, "scope_note": "", "refers_to_previous_result": True,
+            "language": semantic.language(message), "standalone_question": "The question before, with the changes asked for."}
+    log.info("follow-up: updates %s", change.changed)
+    turn_metrics().set(planner="model", follow_up=True, dataset_version=ctx.get("dataset_version"))
+    return {**_RESET, "plan": plan, "context": ctx, "follow_up": change.changed, "reuse_places": "places" not in change.changed and bool(had),
+            "period_note": None, "turn_slots": {}, "preset_places": None, "quant": {}, "let_go": change.let_go}
 
 
 def _without_limits(ctx: dict, waiting: dict, message: str) -> dict | None:
