@@ -27,8 +27,6 @@ WOMEN, MEN = ARRESTS[4], ARRESTS[5]
 OTHERS = [
     ("How many robbery victims in 2023 were women?", {"dataset": "complaints", "sex": "Female"}, "demographics"),
     ("How old were assault suspects in 2023?", {"dataset": "complaints", "role": "suspect"}, "demographics"),
-    ("How many victims were there of crimes that ended in an arrest in 2023?", {"dataset": "arrests", "about_arrests": True}, "demographics"),
-    ("How many suspects were arrested or named in 2023?", {"dataset": "demographics", "role": "suspect"}, "demographics"),
     ("How many people were shot in 2023?", {"dataset": "shootings"}, "shootings"),
     ("Robberies in 2023", {"dataset": "complaints", "about_people": False}, "complaints"),
     ("Arrests in 2023", {"dataset": "complaints", "about_people": False, "about_arrests": True}, "arrests"),
@@ -53,6 +51,18 @@ def test_arrested_people_are_counted_in_the_arrest_records(question, fields):
 @pytest.mark.parametrize(("question", "fields", "dataset"), OTHERS)
 def test_other_records_stay_what_they_were(question, fields, dataset):
     assert plan(question, fields)["dataset"] == dataset
+
+
+@pytest.mark.parametrize("question", [
+    "How many victims were there of crimes that ended in an arrest in 2023?", "How many suspects were arrested or named in 2023?",
+    "How many suspects were not arrested in 2023?", "How many suspects were never arrested?", "Compare suspects and arrests in 2023",
+    "How many suspects named in complaints were arrested in 2023?", "¿Cuántos sospechosos no fueron arrestados en 2023?",
+    "¿Cuántas víctimas vieron a alguien arrestado en 2023?"])
+@pytest.mark.parametrize("dataset", ["arrests", "complaints", "demographics"])
+def test_what_the_records_do_not_link_is_asked_about(question, dataset):
+    p = plan(question, {"dataset": dataset, "about_arrests": True})
+    assert p["clarification"] == semantic.ask("link", question)
+    assert ("vinculados" in p["clarification"]) == question.startswith("¿")
 
 
 def test_a_short_follow_up_keeps_counting_arrests():

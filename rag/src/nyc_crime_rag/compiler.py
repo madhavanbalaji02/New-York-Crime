@@ -240,6 +240,9 @@ def _filters(src: Source, plan: dict, b: _Builder, start: dt.date, end: dt.date,
     return where
 
 
+NOT_RECORDED = "Other or not recorded"  # as the victim and suspect profiles write it
+
+
 def _stored(src: Source, key: str, value):
     """A plan's value as the table writes it ("Female" is "F" in the arrest records)."""
     return dict(src.sex_values).get(value, value) if key == "sex" else value
@@ -249,7 +252,7 @@ def _sex_label(src: Source) -> str | None:
     if not src.sex_values:
         return src.sex
     cases = " ".join(f"WHEN '{raw}' THEN '{word}'" for word, raw in src.sex_values)
-    return f"CASE {src.sex} {cases} ELSE {src.sex} END"
+    return f"CASE {src.sex} {cases} ELSE '{NOT_RECORDED}' END"  # "U" and empty: a row, never dropped
 
 
 def _dimension(src: Source, dim: str) -> tuple[str, str, str | None, str]:
@@ -283,7 +286,8 @@ def _dimension(src: Source, dim: str) -> tuple[str, str, str | None, str]:
         return (f"{alias}.{name}", dim, f"JOIN {table} {alias} ON {alias}.{key} = {col}",
                 f"{alias}.{name}")
     col = {"crime_type": src.crime_type, "crime_category": src.category,
-           "law_category": src.law, "age_group": src.age_group, "sex": _sex_label(src),
+           "law_category": src.law, "sex": _sex_label(src),
+           "age_group": f"coalesce({src.age_group}, 'Unknown')" if src is ARRESTS else src.age_group,
            "race": src.race}.get(dim)
     if not col:
         raise _Unsupported(dim)

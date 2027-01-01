@@ -465,7 +465,7 @@ async def plan_node(state: State) -> dict:
     if follow_up:
         planned, changed = semantic.merge_follow_up(previous, planned, message,
                                                     types_in=resolve.crime_types_in_text)
-        planned = semantic.normalize(planned, message)
+        planned = semantic.normalize(planned, message, follow_up=True)
         again = resolve.check_plan(planned, message, ctx, today, follow_up=True)
         planned = again.plan
         period_note = again.period_note or (period_note if "period" in changed else None)
