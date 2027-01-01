@@ -494,8 +494,12 @@ async def test_15_logs_carry_no_question_answer_output_or_values(chat, monkeypat
     forbidden = ["75th", "Precinct", "obbery", "December", "2026-12-2", "2026-09-30",
                  FAILED_GENERATION, PROVIDER_MESSAGE, "failed_generation", "SELECT",
                  "likely range", "expected", "Forecast of", *[f"{v:.1f}" for v in EXACT]]
+    # How long a step took is a number too, and by chance one of the forecast's ("ms": 2.5).
+    timed = re.compile(r'("(?:\w+_)?ms": )\d+(?:\.\d+)?')
+    assert "2.5" in timed.sub(r"\1", '"ms": 2.5, "predicted": 2.5') and "2.5" not in timed.sub(r"\1", '"ms": 2.5, "total_ms": 12.5')
+    untimed = timed.sub(r"\1", logged)
     for s in forbidden:
-        assert s not in logged, s
+        assert s not in untimed, s
     assert not any(r.exc_info for r in caplog.records)
 
 
