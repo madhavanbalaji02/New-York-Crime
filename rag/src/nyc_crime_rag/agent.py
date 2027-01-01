@@ -40,6 +40,7 @@ from nyc_crime_rag import (
     semantic,
 )
 from nyc_crime_rag import constraints as constraints_mod
+from nyc_crime_rag import people
 from nyc_crime_rag.charts import build_chart
 from nyc_crime_rag.compiler import (
     Clarify,
@@ -524,7 +525,7 @@ async def plan_node(state: State) -> dict:
                 changed.append("places")
             elif not ask:
                 planned, changed, ask = scope.follow_up(planned, previous, had, changed, message)
-            ask = ask or period_question
+            ask = ask or period_question or people.question(previous or {}, message, scope.spanish(message))
             band, no_band = limits.age_group(message)
             if band or no_band:
                 planned["age_group"] = band
@@ -535,6 +536,8 @@ async def plan_node(state: State) -> dict:
         planned = semantic.normalize(planned, message)
         again = resolve.check_plan(planned, message, ctx, today, follow_up=True)
         planned = again.plan
+        if data and people.unclear(previous or {}, message):  # until the user says which, the records stay as they were
+            planned = {**planned, "dataset": "arrests", "about_arrests": True, "about_people": False, "role": None}
         period_note = again.period_note or (period_note if "period" in changed else None)
         clarification = clarification or ask or again.clarification
         reuse_places = "places" not in changed and bool(had)
@@ -713,6 +716,7 @@ async def route_node(state: State) -> dict:
     if intent == "data" and not plan.get("clarification") and not unresolved:
         had = ((state.get("last") or {}).get("semantic") or {}).get("dimensions") or [] if state.get("follow_up") else []
         plan = semantic.drop_single_values(plan, places, state.get("message", ""), *plan_period(plan, ctx), had=tuple(had))
+        plan = semantic.drop_unasked(plan, state.get("message", ""), had=tuple(had))
     updates: dict = {}
     if intent == "forecast":
         plan, updates = _forecast_gate(state, plan, places, unresolved)

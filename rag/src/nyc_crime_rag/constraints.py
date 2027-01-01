@@ -105,6 +105,11 @@ _HELD = (
     (lambda p: bool(p.get("crime_types")) and set(p["crime_types"]) <= {"Murder", "Negligent Homicide"},
      re.compile(r"\b(?:killed|died|dead(?:ly|liest)?|deaths?|lost\s+(?:their|his|her)\s+li(?:fe|ves)|lives|muertos|murieron|asesinad[oa]s?)\b", re.IGNORECASE)),
     (lambda p: "age_group" in (p.get("dimensions") or []), re.compile(r"\b(?:how\s+old|ages?|old(?:er)?|young(?:er)?|edad(?:es)?)\b", re.IGNORECASE)),
+    (lambda p: p.get("sex") or "sex" in (p.get("dimensions") or []), re.compile(r"\b(?:sexos?|g[eé]neros?)\b", re.IGNORECASE)),
+    *((lambda p, t=t: t in (p.get("crime_types") or []), re.compile(rf"\b(?:{rx})\b", re.IGNORECASE)) for t, rx in {
+        "Robbery": r"robos?|atracos?", "Burglary": r"robos?\s+(?:en|a|de)\s+(?:casas?|viviendas?|domicilios?)|allanamientos?", "Murder": r"asesinatos?|homicidios?",
+        "Rape": r"violaci(?:[oó]n|ones)", "Felony Assault": r"agresi(?:[oó]n|ones)(?:\s+graves?)?", "Grand Larceny": r"hurtos?\s+mayor(?:es)?",
+        "Petit Larceny": r"hurtos?(?:\s+menor(?:es)?)?"}.items()),  # the recorded names, in Spanish
     (lambda p: p.get("dataset") == "arrests", re.compile(r"\b(?:police|cops|officers|(?:taken|took)\s+(?:\w+\s+)?into\s+custody|made)\b", re.IGNORECASE)),
     (lambda p: p.get("area_mode") == "within", re.compile(r"\b(?:overlaps?|straddles?|covers?|spans?|side|part)\b", re.IGNORECASE)),
     (lambda p: bool(p.get("cut_places")), re.compile(r"\b(?:skip(?:ping|s)?|ignor(?:e|es|ing)|omit(?:s|ting)?|dropp?(?:ing)?)\b", re.IGNORECASE)),
