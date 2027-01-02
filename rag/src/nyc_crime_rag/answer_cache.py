@@ -26,7 +26,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from nyc_crime_rag import prompts
+from nyc_crime_rag import prompts, scope
 
 NY = ZoneInfo("America/New_York")
 _SPACE = re.compile(r"\s+")
@@ -43,7 +43,7 @@ TABLE_DDL = """CREATE TABLE IF NOT EXISTS chat_cache (
 )"""
 
 # Bump to invalidate every cached plan and answer after a behaviour change outside the prompts.
-CACHE_SCHEMA = "5"  # 5: "when to go" answers are a fixed limitation or a code-built pattern
+CACHE_SCHEMA = "6"  # 6: answers cover exactly the places and locations asked (scope.py)
 PLAN_FIELDS = ("intent", "dataset", "metric", "dimensions", "time_grain", "comparison", "top_n",
                "sort", "requires_graph_relationships", "law_category", "completed",
                "subway_premises", "role", "age_group", "sex", "shooting_measure", "crime_types",
@@ -57,7 +57,9 @@ def _h(*parts) -> str:
 
 
 def prompt_version() -> str:
-    text = f"{CACHE_SCHEMA}{prompts.PLAN_SYSTEM}{prompts.ANSWER_SYSTEM}{prompts.SQL_SYSTEM_PROMPT}{prompts.CYPHER_SYSTEM}"
+    # Answers written with the scope check off are never replayed with it on, or the reverse.
+    checked = "" if scope.enabled() else "unscoped"
+    text = f"{CACHE_SCHEMA}{checked}{prompts.PLAN_SYSTEM}{prompts.ANSWER_SYSTEM}{prompts.SQL_SYSTEM_PROMPT}{prompts.CYPHER_SYSTEM}"
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 

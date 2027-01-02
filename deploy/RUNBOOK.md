@@ -333,6 +333,10 @@ Record the results in the README's *Measured results* only after a run has actua
 
 ## 7. Rollback
 
+**Check what `:rollback` points to first.** Step 1 sets it only when step 1 was run for this
+release. On 2026-12-31 `nyc-crime-rag:rollback` was a two-week-old image (`919f5a51acd7`), not the
+one in production. For a chat-only release use "Chat service only" below, never the loop.
+
 Roll back whenever any check in step 4 fails, the read-only verifier exits 1, or the error
 rate rises:
 
@@ -347,6 +351,33 @@ docker compose ps
 curl -fsS http://127.0.0.1:8000/health
 curl -fsS http://127.0.0.1:8080/rag-api/health   # the previous chat service has no /health/live
 ```
+
+### Chat service only
+
+Before deploying, keep the image that is **running**, by ID, under a new tag (example: the scope
+release, over commit `07bee88`):
+
+```bash
+RUNNING=$(docker inspect -f '{{.Image}}' nyc_crime_rag)
+echo "$RUNNING"     # 2026-12-31: sha256:5488f8309dd779ee5db190306c1e527922507d0e56542070376d9ea1ce080d81
+TAG=nyc-crime-rag:pre-scope-07bee88
+docker image inspect "$TAG" >/dev/null 2>&1 && echo "STOP: the tag exists" || docker tag "$RUNNING" "$TAG"
+[ "$(docker image inspect -f '{{.Id}}' "$TAG")" = "$RUNNING" ] && echo preserved
+```
+
+To go back, from `~/New-York-Crime/infra`:
+
+```bash
+docker tag nyc-crime-rag:latest nyc-crime-rag:failed-$(date +%Y%m%d)
+docker tag nyc-crime-rag:pre-scope-07bee88 nyc-crime-rag:latest
+docker compose up -d --no-deps --no-build --timeout 45 rag
+docker inspect -f '{{.Image}} {{.State.Health.Status}}' nyc_crime_rag   # the preserved ID, healthy
+```
+
+If only the scope checks misbehave (they refuse good questions), set `SCOPE_CHECK=off` in
+`infra/.env` and run the same `docker compose up` line. That brings back the wrong-area answers
+the checks prevent, so prefer the image rollback unless the new image is needed. After an image
+rollback, answers cached by the old version in the last two days can be replayed again.
 
 The previous Worker. GitHub's `workflow_dispatch` accepts only a branch or tag, not a commit
 SHA, so re-running the deploy workflow cannot target the previous commit. Roll back the

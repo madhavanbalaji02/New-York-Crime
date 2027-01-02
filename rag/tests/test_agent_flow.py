@@ -203,7 +203,9 @@ def _answer_state(**kw) -> dict:
                      "time_start": "2024-01-01", "time_end": "2024-12-31",
                      "crime_types": ["Robbery"], "wants_chart": "no"},
             "context": CTX, "route": "compiled", "places": [BROOKLYN], "language": "sql",
-            "query": "SELECT ...", "columns": ["borough", "robberies"], "rows": rows,
+            "query": "SELECT \"BOROUGH\" AS borough, count(*) AS robberies FROM crime_incidents "
+                     "WHERE \"BOROUGH\" = 'Brooklyn' AND \"YEAR\" = 2024 GROUP BY 1",
+            "columns": ["borough", "robberies"], "rows": rows,
             "outcome": "answered", "turns": []}
     return base | kw
 

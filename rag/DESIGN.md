@@ -435,6 +435,30 @@ Vector search (TEI, with the bge query prefix) over `GlossaryEntry` (top 3) and 
 (resolved place first, otherwise top 2). Used alone for definition questions and as context for
 the others.
 
+### Scope preservation (`scope.py`, code only)
+
+A place or location limit in the question must still be there in the query that ran. The rules
+read the user's own words, not only the planner's version of them:
+
+1. **Plan** (`reconcile`): a precinct, borough, neighborhood, council district or subway limit
+   the planner dropped is put back. A limit the data tools cannot apply gets a question instead.
+2. **Follow-ups** (`follow_up`, `missing_reference`): earlier limits stay until the user changes them.
+3. **Query** (`executed_sql`, `check_turn`): the executed SQL is parsed and every read of the data
+   must carry the requested areas and the subway limit. This covers compiled SQL, model-written
+   SQL and graph queries. A filter counts only for the table or node it applies to: one on an
+   unrelated joined table, on one side of an `OR`, in one `UNION` branch, or on a constant named
+   like an area limits nothing. Several statements, and shapes the reader does not follow, count
+   as unconfirmed.
+4. **Answer** (`answer_problems`): a figure may not be given to an area the query did not cover.
+   Data-only answers state "Area: citywide" when they are citywide.
+5. **Cache** (`replayable`): a stored answer is replayed only if it passes the same checks.
+
+When a check fails, the reply says what could not be confirmed and shows no figure, table or
+query. Unsupported today, so the chat asks: exclusions, "near" an area or the subway, public transit in
+general, named stations, kinds of place other than the subway, parts of a borough, other kinds of
+district, ZIP codes, streets, and an area beside the citywide figure. Not covered by these checks:
+wrong periods, crime types or measures. `SCOPE_CHECK=off` turns the checks off for an emergency.
+
 ### ③ `answer` (evidence → LLM → validator)
 
 **Forecasts are the exception** (since 2026-12-19): an answered forecast is written by code
@@ -679,6 +703,8 @@ forecast day, days ahead, model data date), which is reported but never fails re
   truncated rankings, comparisons, periods, forecast bounds, unsupported claim types, extra keys.
   Resolution (`tests/test_resolve.py`): relative periods in New York time, aliases,
   misspellings, ambiguity, privacy, Spanish.
+- Scope (`tests/test_scope.py`, `test_scope_flow.py`, `test_scope_bypass.py`): limits kept, restored or questioned;
+  queries and answers with a filter removed are refused; citywide questions still pass.
 - **Offline eval** (243 deterministic cases, CI): see [EVALS.md](EVALS.md).
 - **Load and failure tests** (`loadtest/`, the real API with a fake model): overload,
   isolation, disconnects, model 429/timeouts, readiness, graceful shutdown. A short invariant
